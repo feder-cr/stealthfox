@@ -1,0 +1,21 @@
+# wrapper-06: one server operation per API name, and action options read in one place
+
+**Rule.** The server answers the Playwright API call by call, and each option of an action is read once.
+- The server has one operation for each API name, not one Juggler command for each call. A name inside the perimeter is served and any other is refused. The names on the wire are the ones the client sends, read from the client, and are not guessed. The actions of an `ElementHandle` (click, hover, fill, type, press, focus, check, uncheck, `selectOption`, `setInputFiles`) go through `actions`, and `selectOption` keeps its camelCase.
+- `dispatch_event` reads its argument from the envelope `{value, handles}` in one place, `_event_init`.
+- `drop` with an explicit `DataTransfer` is refused. Juggler has no command that injects that payload, and the server does not emulate it with substitute events.
+- `trial` runs the actionability checks and does not act. `force` is passed to every action. `strict` is read in one place, `_act_opts`, and every Locator method sends `strict=True`. When the selector matches several elements, the action fails with an explicit error and does not click the first.
+- `position` is read in one place, `_position`, by the six pointing actions. `button`, `modifiers` and `clickCount` of the pointing actions are read in one place, `_pointer`. `modifiers=["Shift"]` reaches the page as a real Shift. A modifier named by the caller is added to what the keyboard already holds.
+
+**Enforced by.** `tests/test_every_wire_method_is_served_or_refused.py::test_every_send_of_the_client_has_a_channel` and `::test_the_wire_method_budget_matches_the_code` fail when a method the client sends is neither served nor refused. `tests/test_an_element_handle_serves_every_method_of_the_client.py::test_the_client_s_method_is_on_the_table_and_not_a_gap` and `::test_a_call_of_the_client_is_not_answered_as_a_gap` fail when a method of the client is missing from the handle table. `tests/test_element_handle_actions.py::test_every_action_that_takes_an_element_forwards_it` fails when an action takes an element and does not pass it on. `tests/test_strict_and_force.py::test_only_one_place_in_the_server_names_these_options` fails when `trial`, `strict` or `force` is read outside `_act_opts`. `::test_every_operation_that_can_carry_these_options_does` fails when a new action does not pass the options. `::test_strict_reaches_the_place_that_can_refuse` and `::test_an_ambiguous_selector_under_strict_does_not_retry_until_timeout` fail when an ambiguous selector stops being refused. `::test_force_skips_the_actionability_states` fails when `force` is dropped. `tests/test_trial_does_not_act.py::test_a_trial_performs_the_checks_and_NOT_the_action` and `::test_a_trial_checks_the_hit_target_too` fail when a trial acts, or stops checking. `tests/test_pointer_position.py::test_an_explicit_position_reaches_the_event` fails when `position` is lost on the way to the page. `tests/test_mouse.py::test_click_with_modifier_keys` fails when a modifier does not reach the page. `tests/test_every_refusal_is_declared.py::test_every_declared_refusal_is_still_refused` fails when `drop` stops being refused.
+
+**Why.** A Playwright call is higher than a Juggler command: one `click` is several commands, and the server has to serve the whole path of an action. A wire name that is guessed breaks the call. An option that is accepted by the API and read by nobody does nothing without an error: a `strict` that nobody reads makes a locator click the first of two buttons, and a lost `position` drops every click on the geometric centre.
+
+**Files.** `src/invisible_playwright/_juggler/server.py`, `src/invisible_playwright/_juggler/perimeter.py`, `src/invisible_playwright/_pw/_impl/_locator.py`.
+
+**Don't.**
+- Map an API call to a single Juggler command, or guess a name on the wire.
+- Forward the raw argument of `dispatch_event` without decoding the envelope.
+- Emulate `drop` with substitute events.
+- Read `trial`, `strict` or `force` in more than one place, or click the first of several matched elements.
+- Remove `position` from a pointing action, or read `button` of a pointing action in more than one place.
