@@ -5,7 +5,8 @@ browser a user runs. The reference of these twins is the official retail build, 
 element, the tooltip against the pointer) are read in the same way on both sides, from chrome scope through Marionette; the page and its input are driven by one small interface (``Driver``):
 ``goto``, ``eval`` (a JavaScript expression of the top document, as JSON), ``move``, ``click`` (the point of the top document, CSS pixels), ``wait_for_timeout`` and ``chrome``.
 
-WHERE THE RETAIL BINARY COMES FROM. The file named by the environment variable ``INVPW_RETAIL_FIREFOX`` (the path of ``firefox`` or ``firefox.exe``): a missing variable or file is RED, never a skip.
+WHERE THE RETAIL BINARY COMES FROM. The file named by the environment variable ``INVPW_RETAIL_FIREFOX`` (the path of ``firefox.exe`` on Windows, of ``firefox`` on Linux, where the reference is Mozilla's own Linux 159 build, fetched and verified the same way
+and extracted to ``<work>/extracted/firefox/firefox``): a missing variable or file is RED ("MISSING REFERENCE, reference unavailable"), never a skip. The launcher is the same on both: no ``.exe``, the display is the job's (xvfb-run on Linux).
 The leg of the row ``wrapper.e2e.stock_twin`` puts it there with the mechanism the retail captures already use, in the repository oss-invisible/core: ``scripts/retail/firefox_build.py fetch
 --version 159.0 --work DIR`` (it downloads ``Firefox Setup 159.0.exe`` and SHA256SUMS and SHA256SUMS.asc from archive.mozilla.org, checks the signature against the release key committed in
 ``captures/runner/``, checks the installer's sha256 against SHA256SUMS, extracts it with 7z and writes DIR/build.json with the path of firefox.exe).
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from _stock_twin import MARIONETTE_ARGS, SCALES_JS, Chrome
+from _stock_twin import MARIONETTE_ARGS, SCALES_JS, BrokenControl, Chrome
 from _waits import wait_until
 from _window_origin import CASES, DEADLINE_S, launch_case
 
@@ -136,6 +137,12 @@ return JSON.stringify({ok: true});
 """
 
 
+SIZE_JS = """
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+return JSON.stringify({outer: [win.outerWidth, win.outerHeight], inner: [win.innerWidth, win.innerHeight]});
+"""
+
+
 class RetailSession:
     """Retail Firefox 159 with Marionette, headed, one profile; closed with its whole tree."""
 
@@ -170,6 +177,18 @@ class RetailSession:
             self._marionette.call("Marionette:SetContext", {"value": context})
             self._context = context
         return self._marionette.call(command, params)
+
+    def set_window_size(self, outer: Tuple[float, float]) -> Dict[str, Any]:
+        """Sets the window's outer size to ``outer`` (CSS pixels of the chrome), at the origin of the screen, and reads back the sizes the chrome window answers."""
+        self.call("content", "WebDriver:SetWindowRect", {"x": 0, "y": 0, "width": int(outer[0]), "height": int(outer[1])})
+        read = SIZE_JS
+        out: Dict[str, Any] = {}
+        for _ in range(int(DEADLINE_S * 10)):
+            out = json.loads(self.call("chrome", "WebDriver:ExecuteScript", {"script": read, "args": []})["value"])
+            if out["outer"] == [outer[0], outer[1]]:
+                break
+            time.sleep(0.1)
+        return out
 
     def __exit__(self, *exc) -> None:
         if self._marionette is not None:
@@ -228,14 +247,24 @@ class RetailDriver(Driver):
 
 
 def run_retail_twin(case: str, firefox_binary: str, measure: Callable[[Driver], Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """(retail's record, ours): the same ``measure(driver)`` on retail Firefox 159 first and on our engine second, one browser at a time. Needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 for ours."""
+    """(retail's record, ours): the same ``measure(driver)`` on our engine and on the retail reference, one browser at a time. Needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 for ours.
+
+    Ours goes first, for its window: the retail window is given the SAME outer size as ours (the maximized window of the case's declared screen, as ``launch_case`` makes it, read from the
+    chrome window's ``outerWidth`` and ``outerHeight``), and the inner sizes both chrome windows answer are compared before anything is measured: when they differ the verdict is BROKEN CONTROL,
+    not a finding about ours. Both sizes are in each record (``scales.chrome_outer``, ``scales.chrome_inner``), with the size the retail window was asked (``scales.window_asked_outer``)."""
     executable = retail_executable()
-    with RetailSession(executable, CASES[case][0]) as session:
-        retail = measure(RetailDriver(session))
     with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
         chrome = Chrome()
         try:
             ours = measure(PlaywrightDriver(browser.new_page(), chrome))
         finally:
             chrome.close()
+    asked = ours["scales"]["chrome_outer"]
+    with RetailSession(executable, CASES[case][0]) as session:
+        got = session.set_window_size((asked[0], asked[1]))
+        if got.get("outer") != asked or got.get("inner") != ours["scales"]["chrome_inner"]:
+            raise BrokenControl("BROKEN CONTROL, no finding about ours: the retail window was asked the outer size of ours %r and answers outer %r and inner %r; ours has inner %r (case %s)"
+                                % (asked, got.get("outer"), got.get("inner"), ours["scales"]["chrome_inner"], case))
+        retail = measure(RetailDriver(session))
+    retail["scales"]["window_asked_outer"] = asked
     return retail, ours
