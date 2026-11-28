@@ -58,7 +58,7 @@ DIMENSIONS = {
     "gfx_feature_status": (P + "gfx.feature_status",),
     "screen_panel": (P + "screen.width", P + "screen.height", P + "screen.avail_device_width",
                      P + "screen.avail_device_height", "layout.css.devPixelsPerPx"),
-    "dpr": ("layout.css.devPixelsPerPx", P + "screen.frame_border", P + "screen.popup_ui"),
+    "dpr": ("layout.css.devPixelsPerPx", P + "screen.frame_border", P + "screen.popup_ui", P + "screen.popup_client_top"),
     "cores": (P + "hw_concurrency",),
     "audio": (P + "audio.sample_rate", P + "audio.output_latency_ms", P + "audio.max_channel_count"),
     "codecs": ("media.av1.enabled", "media.encoder.webm.enabled", "media.mp4.enabled", "media.webm.enabled",
@@ -83,8 +83,6 @@ EXCLUDED = {
 #: height as well as from the scale (declared_maximized_ui: compact when the work area is short in CSS px).
 DERIVED = {
     P + "screen.maximized_ui": "screen_panel",
-    P + "screen.ui_normal": "dpr",
-    P + "screen.ui_compact": "dpr",
 }
 #: What the candidate run visits: the smallest set that reaches every one of these dimensions' values.
 CANDIDATE_DIMENSIONS = ("webgl_renderer", "dpr")
