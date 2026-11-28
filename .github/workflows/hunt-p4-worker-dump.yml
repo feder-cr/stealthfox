@@ -125,6 +125,7 @@ jobs:
           # SEM_NOGPFAULTERRORBOX (0x0002), and a child inherits its parent's error mode. tests/conftest.py clears that bit in every pytest process
           # when this is set, and prints the mode it found.
           INVPW_HUNT_CLEAR_GPFAULT_ERROR_MODE: "1"
+          INVPW_HUNT_ERROR_MODE_LOG: ${{ runner.temp }}/invpw-evidence/hunt-p4/error-mode.log
           # An iteration takes ~780 s: none starts with less than this left, so no iteration is cut by the budget (round 1 cut 3, read as deaths).
           HUNT_ITERATION_S: "900"
         run: |

@@ -71,6 +71,19 @@ def _watchdog_open():
 
 
 def pytest_configure(config):
+    # HUNT ONLY (hunt/p4-worker-dump, round 2): WER does not run for a process whose error mode carries SEM_NOGPFAULTERRORBOX (0x0002), and a
+    # child inherits its parent's error mode; round 1 saw 3 access violations and no dump. Each pytest process (the controller and every xdist
+    # worker) says the mode it was born with and clears that bit, so a crash reaches WER and its LocalDumps.
+    if os.name == "nt" and os.environ.get("INVPW_HUNT_CLEAR_GPFAULT_ERROR_MODE") == "1":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        born = kernel32.GetErrorMode()
+        kernel32.SetErrorMode(born & ~0x0002)
+        line = "[hunt] pid %d error mode born 0x%04x, now 0x%04x\n" % (os.getpid(), born, kernel32.GetErrorMode())
+        sys.stderr.write(line)
+        if os.environ.get("INVPW_HUNT_ERROR_MODE_LOG"):
+            with open(os.environ["INVPW_HUNT_ERROR_MODE_LOG"], "a", encoding="utf-8") as log:
+                log.write(line)
     # TEMPORARY, with tests/_crash_cores.py (the -11 at the exit of the security state's generate): on Linux every engine of the run, the core's launches
     # included, inherits a core limit equal to the hard one, so a crash leaves a core in $INVPW_CORE_DIR (kernel.core_pattern on the e2e jobs).
     import _crash_cores
