@@ -1,0 +1,155 @@
+"""What the stock twins share: the same steps on Playwright's own Firefox and on our engine, one browser at a time, and a record of each.
+
+A twin test measures a relation (the dropdown of a select against its element, the drop of a real drag, what an observer reads of a scrolled frame) and its
+verdict is "the same as stock Firefox with stock Playwright", never a number of ours: an expected value comes from a capture of retail or from stock in the same job.
+
+HOW STOCK RUNS. The mechanism is the one of the fake web (``scripts/run_fakeweb.py``, ``tests/fakeweb/profile_p2.py::run_on_stock``): the stock Playwright client
+(``playwright.sync_api``, imported by name: the fork's guard forbids a static import), ``p.firefox.launch()``, which starts Playwright's own Firefox build that
+``python -m playwright install firefox`` put on the runner. That is a row with ``"stock_firefox": true`` of ``ci/required-suites.json``, whose leg the gate gives the
+archives, checked against ``ci/py-lock/playwright-browsers.json``. Stock goes FIRST and is closed before ours starts (ci-release-18: one browser at a time). The stock
+part runs in a thread of its own (a sync client keeps its loop marked as running in its thread, and ours is a sync client too).
+
+THE SAME WINDOW. Stock is launched headless with the display scale of the case as ``layout.css.devPixelsPerPx`` (the pref ours is launched with for the same case: the scale
+is then the one of the page AND of the browser chrome) and a context viewport of the inner size retail reads at that case (``RETAIL_CASES``: the maximized window's
+``innerWidth`` x ``innerHeight``). Ours is the maximized window of the same case (``_window_origin.launch_case``).
+
+THE RECORD. Each twin saves, for each browser, what it measured with the scales that could make the two differ: ``scales.page`` (``window.devicePixelRatio`` of the page, its
+inner size, ``screen.width/height``: the DECLARED ones of ours) and ``scales.chrome`` read from chrome scope through Marionette (``devicePixelRatio`` of the browser window,
+the inner and outer size of the window, and the REAL scale of the screen: ``nsIScreen.contentsScaleFactor`` and ``defaultCSSScaleFactor``, ``windowUtils.displayDPI``). The failure message
+prints both records whole. A stock browser that cannot be driven (no Marionette, no dropdown, no drag) is a BROKEN CONTROL: red, and the message says it is no finding about ours.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+from typing import Any, Callable, Dict, List, Tuple
+
+from _popup_geometry import in_a_thread_of_its_own
+from _window_origin import CASES, launch_case
+from test_the_maximized_window_frames_and_popups_read_retail_e2e import CASES as RETAIL_CASES
+
+MARIONETTE_ARGS = ["-marionette", "-remote-allow-system-access"]
+
+SCALES_JS = """
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+const screen = Cc["@mozilla.org/gfx/screenmanager;1"].getService(Ci.nsIScreenManager).primaryScreen;
+return JSON.stringify({
+  chrome_devicePixelRatio: win.devicePixelRatio,
+  chrome_inner: [win.innerWidth, win.innerHeight],
+  chrome_outer: [win.outerWidth, win.outerHeight],
+  real_screen_contentsScaleFactor: screen.contentsScaleFactor,
+  real_screen_defaultCSSScaleFactor: screen.defaultCSSScaleFactor,
+  real_displayDPI: win.windowUtils.displayDPI,
+});
+"""
+PAGE_SCALES = """() => ({devicePixelRatio: window.devicePixelRatio, inner: [innerWidth, innerHeight], screen: [screen.width, screen.height]})"""
+
+
+class BrokenControl(AssertionError):
+    """Stock Firefox could not be driven through the steps: not a finding about ours."""
+
+
+class Chrome:
+    """Chrome scope of the browser below this process, through Marionette (the route of ``test_software_compositing_is_declared_e2e.py``)."""
+
+    def __init__(self) -> None:
+        import webfont_probe
+
+        self._m = webfont_probe._Marionette(webfont_probe.marionette_active_port())
+        self._m.call("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {}}})
+        self._m.call("Marionette:SetContext", {"value": "chrome"})
+
+    def script(self, script: str, args: Tuple[Any, ...] = ()) -> Dict[str, Any]:
+        return json.loads(self._m.call("WebDriver:ExecuteScript", {"script": script, "args": list(args)})["value"])
+
+    def scales(self, page) -> Dict[str, Any]:
+        """The record of the scales: the page's (declared) and the chrome's, with the real ones of the screen."""
+        out = {"page": page.evaluate(PAGE_SCALES)}
+        out.update(self.script(SCALES_JS))
+        return out
+
+    def close(self) -> None:
+        self._m.close()
+
+
+def stock_client():
+    """The stock Playwright client, imported by name."""
+    try:
+        return importlib.import_module("playwright.sync_api").sync_playwright
+    except ImportError as exc:      # a broken environment, not a reason to skip: a skipped gate checks nothing
+        raise BrokenControl("the stock Playwright client is missing (%s): install the wrapper with its dev extra" % exc) from exc
+
+
+def viewport(case: str) -> Dict[str, int]:
+    """The inner size retail reads for the maximized window of ``case``, CSS pixels."""
+    maximized = RETAIL_CASES[case]["maximized"]
+    return {"width": int(maximized["iw"]), "height": int(maximized["ih"])}
+
+
+def _on_stock(case: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Dict[str, Any]:
+    def run() -> Dict[str, Any]:
+        sync_playwright = stock_client()
+        with sync_playwright() as p:
+            browser = p.firefox.launch(headless=True, args=MARIONETTE_ARGS,
+                                       firefox_user_prefs={"layout.css.devPixelsPerPx": CASES[case][0], "marionette.port": 0})
+            chrome = None
+            try:
+                page = browser.new_context(viewport=viewport(case)).new_page()
+                chrome = Chrome()
+                return measure(page, chrome)
+            finally:
+                if chrome is not None:
+                    chrome.close()
+                browser.close()
+
+    try:
+        return in_a_thread_of_its_own(run)
+    except BrokenControl:
+        raise
+    except Exception as exc:
+        raise BrokenControl("BROKEN CONTROL, no finding about ours: stock Firefox (Playwright's own build) could not be driven through the steps of %s: %s: %s"
+                            % (case, type(exc).__name__, exc)) from exc
+
+
+def _on_ours(case: str, firefox_binary: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Dict[str, Any]:
+    with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
+        chrome = Chrome()
+        try:
+            return measure(browser.new_page(), chrome)
+        finally:
+            chrome.close()
+
+
+def run_twin(case: str, firefox_binary: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """(stock's record, ours): the same ``measure(page, chrome)`` on Playwright's own Firefox first and on our engine second. Needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1."""
+    stock = _on_stock(case, measure)
+    ours = _on_ours(case, firefox_binary, measure)
+    return stock, ours
+
+
+def both(case: str, stock: Dict[str, Any], ours: Dict[str, Any]) -> str:
+    """The two records whole, for the message of a red twin."""
+    return "\n  case %s\n  stock: %s\n  ours:  %s" % (case, json.dumps(stock, sort_keys=True), json.dumps(ours, sort_keys=True))
+
+
+def differences(stock: Any, ours: Any, tolerances: Dict[str, float] = None, path: str = "") -> List[str]:
+    """Every place where the two records differ, as ``path: stock X, ours Y``. A number differs by more than the tolerance of its key (the last name of its path; 0 when none);
+    everything else must be equal."""
+    tolerances = tolerances or {}
+    out: List[str] = []
+    if isinstance(stock, dict) and isinstance(ours, dict):
+        for key in sorted(set(stock) | set(ours)):
+            if key not in stock or key not in ours:
+                out.append("%s.%s: only %s has it" % (path, key, "stock" if key in stock else "ours"))
+            else:
+                out += differences(stock[key], ours[key], tolerances, "%s.%s" % (path, key))
+    elif isinstance(stock, list) and isinstance(ours, list) and len(stock) == len(ours):
+        for i, (a, b) in enumerate(zip(stock, ours)):
+            out += differences(a, b, tolerances, "%s[%d]" % (path, i))
+    elif isinstance(stock, (int, float)) and isinstance(ours, (int, float)) and not isinstance(stock, bool) and not isinstance(ours, bool):
+        tolerance = tolerances.get(path.rsplit(".", 1)[-1].split("[", 1)[0], 0.0)
+        if abs(stock - ours) > tolerance:
+            out.append("%s: stock %r, ours %r (tolerance %r)" % (path, stock, ours, tolerance))
+    elif stock != ours:
+        out.append("%s: stock %r, ours %r" % (path, stock, ours))
+    return out

@@ -1,41 +1,37 @@
-"""What a frame of another site sees of the top viewport while the top scrolls: ``IntersectionObserver`` and lazy loading follow the page's own geometry.
+"""What a frame of another site sees of the top viewport while the top scrolls, and when a lazy frame loads, is what stock Firefox with stock Playwright sees.
 
 A frame of another site runs in another process. It does not know where it is in the window: the parent tells it, as a matrix and as the part of the top viewport
 that shows the frame (the remote document's visible rect). ``IntersectionObserver`` of a document in that frame, and the ``loading=lazy`` frames inside it,
 read that rect. If the matrix the parent sends is moved from the real chrome offset to the declared one and the rect is not moved with it, the frame sees the
-viewport shifted: its observer reports a ratio that is not the visible part of the frame, and a lazy frame loads too early or too late. Both are readable by any
-page, and both have a right answer that does not depend on the window: what the top page itself reads of its own frame box.
+viewport shifted: its observer reports a ratio that is not the visible part of the frame, and a lazy frame loads too early or too late. Both are readable by any page.
 
-HOW STOCK FIREFOX IS COMPARED. The wrapper's e2e jobs do not install Playwright's own Firefox: only the rows with ``stock_firefox`` in ``ci/required-suites.json``
-(``wrapper.e2e.fakeweb`` and the host oracle) do, and they compare through ``scripts/``, not through a test of ``tests/``. So these tests do NOT run stock; they
-compare with the value stock Firefox gives by its algorithm, computed from geometry the page reads (a ratio is the visible height over the frame height;
-``rootBounds`` is null for a frame of another site, ``DOMIntersectionObserver.cpp``, ``isSimilarOrigin``; a nested lazy frame in a frame of another site loads when
-its box meets the remote visible rect, which is not widened by the lazy margin, ``ComputeTheIntersection`` step 5, while a lazy frame of the top document
-loads 600 CSS pixels before the viewport, ``dom.lazy-loading.margin.*``). A stock leg needs a row with ``stock_firefox`` and its legs in the gate.
+THE VERDICT IS "THE SAME AS STOCK" (``_stock_twin``): Playwright's own Firefox, driven by the stock Playwright client, does the same steps first, on the same local pages, at the same
+window size and scale; ours must read what stock reads, step by step. No expected value is computed here: not a ratio from geometry, not a margin of a pref.
 
-  1. The intersection of a frame, per display case (the four of the window tests). The top page is tall and holds a frame of another site, 300x300, at document y 1000.
-     The frame's page has a box ``#t`` of 300x300. Its script makes a NEW ``IntersectionObserver`` (threshold [0]) at every look, whose first callback always comes,
-     and reports ``isIntersecting``, ``intersectionRatio``, ``rootBounds``, ``boundingClientRect`` and ``intersectionRect``. The top scrolls (``scrollTo``) so that the frame's top
-     sits at a chosen place in the viewport: 100 (all visible), -50, -150, -250 (the top part clipped), -320 (all above, none visible), the viewport height less 60 (the bottom part
-     clipped), the viewport height plus 20 (all below), and 100 again. At each step the page's own ``getBoundingClientRect`` of the frame and ``clientHeight`` give the
-     expected visible height; the reading is waited for until it equals that, within one CSS pixel (scroll and box are snapped to device pixels), and the last one is
-     asserted: ``isIntersecting`` is whether any height is visible, the ratio is the visible height over 300, ``rootBounds`` is null, the box is 300x300, and the
-     intersection rect starts at the clipped height and is as high as the visible part. A frame that thinks the viewport starts a few pixels higher or lower reads another ratio.
-  2. Lazy frames, per display case. (a) A ``loading=lazy`` frame of another site in the top document, at document y 4000: it is not requested while its top is 640 CSS
-     pixels below the viewport, and is requested when it is 560 below. (b) A ``loading=lazy`` frame of a third site INSIDE a frame of another site, at y 200 of that frame,
-     which is itself at document y 4000: it is not requested while its top is 24 CSS pixels below the viewport's bottom edge, and is requested when it is 24 above it.
-     The "not requested" side is watched for 1.5 s, the requested side is waited for; the server's own record of requests says what was asked.
+  1. The intersection of a frame, per display case (the four of the window tests). The top page is tall and holds a frame of another site, 300x300, at document y 1000. The frame's
+     page has a box ``#t`` of 300x300. Its script makes a NEW ``IntersectionObserver`` (threshold [0]) at every look, whose first callback always comes, and reports ``isIntersecting``,
+     ``intersectionRatio``, ``rootBounds`` and the ``intersectionRect``. The top scrolls (``scrollTo``) so that the frame's top sits at a chosen place in the viewport: 100 (all visible), -50,
+     -150, -250 (the top part clipped), -320 (all above: none visible), the viewport height less 60 (the bottom part clipped), the viewport height plus 20 (all below), and 100 again. At each step
+     the test waits until the top's own ``getBoundingClientRect`` of the frame is where the scroll put it, and then until two looks of the frame, 100 ms apart, agree. Ours equals stock's at every
+     step: ``isIntersecting``, ``rootBounds`` (null for a frame of another site), the ratio within a CSS pixel of the frame's height, and the intersection rectangle within a CSS pixel. The step "all above"
+     is the one the candidate showed different.
+  2. Lazy frames, per display case. (a) A ``loading=lazy`` frame of another site in the top document, at document y 4000, with its top 640 CSS pixels below the viewport and then 560: whether it was
+     requested at each. (b) A ``loading=lazy`` frame of a third site INSIDE a frame of another site, at y 200 of that frame, which is itself at document y 4000, with its top 24 CSS pixels below the
+     viewport's bottom edge and then 24 above it: whether it was requested at each. The server's own record of requests says what was asked (the requests of each browser have a path of their own). The
+     "not yet" side is watched for 1.5 s, the "near" side is waited for up to 6 s; ours equals stock's in every one of them.
 
-The engine that answers these values is not released yet: with a matrix moved and a rect not moved, the ratios and the lazy loads are off, so this test is RED there,
-on purpose. It enters the suite with the engine release.
+The record also has the scales of each browser (page and chrome ``devicePixelRatio``, and the real scale of the screen from chrome scope).
+
+The engine that answers these values is not released yet: with a matrix moved and a rect not moved, the readings and the lazy loads differ from stock's, so this test is RED there, on purpose.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 import pytest
 from _fission_frames import Sites, wait_frame
-from _window_origin import CASES, DEADLINE_S, launch_case, observe, wait_for
+from _stock_twin import Chrome, both, differences, run_twin
+from _window_origin import CASES, DEADLINE_S, observe, settled, wait_for
 
 pytestmark = pytest.mark.e2e
 
@@ -43,9 +39,10 @@ FRAME_SIZE = 300
 #: The frame's top in the top document, in CSS pixels.
 IO_TOP = 1000
 LAZY_TOP = 4000
-#: One CSS pixel in the visible height: scroll and boxes are snapped to device pixels.
+#: One CSS pixel: scroll and boxes are snapped to device pixels.
 TOLERANCE_PX = 1.0
 WATCH_S = 1.5
+NEAR_WAIT_S = 6
 
 TOP_IO = """<!doctype html><meta charset=utf-8><title>io</title>
 <style>html,body{margin:0;padding:0}body{height:4000px}
@@ -69,6 +66,11 @@ LOOK = """() => new Promise(resolve => {
 
 TOP_BOX = """() => { const r = document.getElementById('f').getBoundingClientRect(); return {top: r.top, vh: document.documentElement.clientHeight}; }"""
 
+FRAME_LAZY_HOST = """<!doctype html><meta charset=utf-8><title>host</title>
+<style>html,body{margin:0;padding:0}iframe{position:absolute;left:0;top:200px;width:100px;height:50px;border:0}</style>
+<body><iframe loading=lazy src="%s"></iframe>"""
+
+LEAF = "<!doctype html><meta charset=utf-8><title>leaf</title><body>leaf"
 
 
 def _top_lazy(height: int, loading: str, src: str) -> str:
@@ -79,65 +81,9 @@ def _top_lazy(height: int, loading: str, src: str) -> str:
             '<body><iframe id=f loading=%s src="%s"></iframe>' % (LAZY_TOP, height, loading, src))
 
 
-FRAME_LAZY_HOST = """<!doctype html><meta charset=utf-8><title>host</title>
-<style>html,body{margin:0;padding:0}iframe{position:absolute;left:0;top:200px;width:100px;height:50px;border:0}</style>
-<body><iframe loading=lazy src="%s"></iframe>"""
-
-LEAF = "<!doctype html><meta charset=utf-8><title>leaf</title><body>leaf"
-
-
-def _expected(step_top: float, vh: float) -> Dict[str, float]:
-    """What the observer of a 300x300 frame reports when the frame's top is ``step_top`` below the top of a viewport ``vh`` high, from geometry alone."""
-    shown_top = max(step_top, 0.0)
-    shown_bottom = min(step_top + FRAME_SIZE, vh)
-    visible = max(0.0, shown_bottom - shown_top)
-    return {"visible": visible, "ratio": visible / FRAME_SIZE, "inter_y": shown_top - step_top}
-
-
-def _matches(reading: Dict[str, Any], expected: Dict[str, float]) -> bool:
-    ratio_tolerance = TOLERANCE_PX / FRAME_SIZE + 0.001
-    if abs(reading["ratio"] - expected["ratio"]) > ratio_tolerance:
-        return False
-    if reading["isIntersecting"] != (expected["visible"] > 0):
-        return False
-    return expected["visible"] == 0 or (reading["inter"] is not None and abs(reading["inter"]["h"] - expected["visible"]) <= TOLERANCE_PX
-                                        and abs(reading["inter"]["y"] - expected["inter_y"]) <= TOLERANCE_PX)
-
-
-def _steps(vh: float) -> List[Tuple[str, float]]:
-    return [("all visible", 100), ("top 50 clipped", -50), ("top 150 clipped", -150), ("top 250 clipped", -250), ("all above", -320),
-            ("bottom 240 clipped", vh - 60), ("all below", vh + 20), ("all visible again", 100)]
-
-
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_the_intersection_of_a_frame_of_another_site_follows_the_scroll_of_the_top(firefox_binary, case):
-    with Sites() as sites:
-        sites.route("A", "/page", lambda handler: TOP_IO % sites.url("B", "/io"))
-        sites.route("B", "/io", FRAME_IO)
-        with launch_case(firefox_binary, case) as browser:
-            page = browser.new_page()
-            page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
-            frame = wait_frame(page, sites.origin["B"], "/io", seconds=DEADLINE_S)
-            wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
-            vh = page.evaluate(TOP_BOX)["vh"]
-            for name, step_top in _steps(vh):
-                page.evaluate("(y) => window.scrollTo(0, y)", IO_TOP - step_top)
-                seen: Dict[str, Optional[Dict[str, Any]]] = {"reading": None, "box": None}
-
-                def right() -> bool:
-                    box = page.evaluate(TOP_BOX)
-                    seen["box"] = box
-                    seen["reading"] = frame.evaluate(LOOK)
-                    return _matches(seen["reading"], _expected(box["top"], box["vh"]))
-
-                wait_for(page, right)
-                reading, box = seen["reading"], seen["box"]
-                expected = _expected(box["top"], box["vh"])
-                where = "%s, step %r (the frame's top is %.2f in a viewport %r high): the frame read %r, from geometry the page expects %r" % (
-                    case, name, box["top"], box["vh"], reading, expected)
-                assert _matches(reading, expected), where
-                assert reading["rootBounds"] is None, "%s; rootBounds of a frame of another site is null in stock Firefox" % where
-                assert (reading["box"]["w"], reading["box"]["h"]) == (FRAME_SIZE, FRAME_SIZE), "%s; the box of the target is 300x300 in the frame's own space" % where
+def _steps_of(vh: float) -> List[List[Any]]:
+    return [["all visible", 100], ["top 50 clipped", -50], ["top 150 clipped", -150], ["top 250 clipped", -250], ["all above", -320],
+            ["bottom 240 clipped", vh - 60], ["all below", vh + 20], ["all visible again", 100]]
 
 
 def _scroll_so_that_the_frame_top_is(page, frame_top: float, to: float) -> None:
@@ -145,44 +91,87 @@ def _scroll_so_that_the_frame_top_is(page, frame_top: float, to: float) -> None:
     page.evaluate("(y) => window.scrollTo(0, y)", frame_top - to)
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_a_lazy_frame_loads_when_it_meets_the_viewport_it_is_told_about(firefox_binary, case):
+def _intersection(sites, page, chrome: Chrome, tag: str) -> Dict[str, Any]:
+    page.goto(sites.url("A", "/io-" + tag), wait_until="load", timeout=30000)
+    frame = wait_frame(page, sites.origin["B"], "/io", seconds=DEADLINE_S)
+    wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
+    scales = chrome.scales(page)
+    vh = page.evaluate(TOP_BOX)["vh"]
+    steps: Dict[str, Any] = {}
+    for name, step_top in _steps_of(vh):
+        page.evaluate("(y) => window.scrollTo(0, y)", IO_TOP - step_top)
+        wait_for(page, lambda: abs(page.evaluate(TOP_BOX)["top"] - step_top) <= TOLERANCE_PX)
+        reading = settled(page, lambda: frame.evaluate(LOOK))
+        inter = reading["inter"] or {"y": 0, "h": 0}
+        steps[name] = {"top": round(page.evaluate(TOP_BOX)["top"]), "isIntersecting": reading["isIntersecting"], "ratio": round(reading["ratio"], 4),
+                       "rootBounds": reading["rootBounds"], "box": [reading["box"]["w"], reading["box"]["h"]], "inter_y": round(inter["y"], 2), "inter_h": round(inter["h"], 2)}
+    return {"scales": scales, "measured": {"viewport_height": vh, "steps": steps}}
+
+
+def _lazy(sites, page, chrome: Chrome, tag: str) -> Dict[str, Any]:
+    """Whether each lazy frame was requested at each distance. The requests of one browser have a path with its tag, so the other's do not count."""
+    measured: Dict[str, Any] = {}
+    page.goto(sites.url("A", "/lazy-top-" + tag), wait_until="load", timeout=30000)
+    scales = chrome.scales(page)
+    vh = page.evaluate(TOP_BOX)["vh"]
+
+    def requested_top() -> int:
+        return len(sites.seen("B", "/leaf-top-" + tag))
+
+    _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh + 640)
+    measured["top_640_below"] = observe(page, requested_top, WATCH_S)[-1] > 0
+    _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh + 560)
+    measured["top_560_below"] = wait_for(page, lambda: requested_top() >= 1, NEAR_WAIT_S)
+
+    page.goto(sites.url("A", "/lazy-nested-" + tag), wait_until="load", timeout=30000)
+    wait_frame(page, sites.origin["B"], "/host-" + tag, seconds=DEADLINE_S)
+    vh = page.evaluate(TOP_BOX)["vh"]
+
+    def requested_nested() -> int:
+        return len(sites.seen("C", "/leaf-nested-" + tag))
+
+    # the lazy frame is at y 200 of its host: its top is 24 below the bottom edge of the viewport when the host's top is vh - 200 + 24
+    _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh - 200 + 24)
+    measured["nested_24_below"] = observe(page, requested_nested, WATCH_S)[-1] > 0
+    _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh - 200 - 24)
+    measured["nested_24_above"] = wait_for(page, lambda: requested_nested() >= 1, NEAR_WAIT_S)
+    return {"scales": scales, "measured": measured}
+
+
+def _register(sites: Sites, tag: str) -> None:
+    sites.route("A", "/io-" + tag, lambda handler: TOP_IO % sites.url("B", "/io"))
+    sites.route("A", "/lazy-top-" + tag, lambda handler: _top_lazy(100, "lazy", sites.url("B", "/leaf-top-" + tag)))
+    sites.route("A", "/lazy-nested-" + tag, lambda handler: _top_lazy(FRAME_SIZE, "eager", sites.url("B", "/host-" + tag)))
+    sites.route("B", "/leaf-top-" + tag, LEAF)
+    sites.route("B", "/host-" + tag, lambda handler: FRAME_LAZY_HOST % sites.url("C", "/leaf-nested-" + tag))
+    sites.route("C", "/leaf-nested-" + tag, LEAF)
+
+
+def _twin(case: str, firefox_binary: str, monkeypatch, steps) -> Any:
+    """Stock first, ours second, each on pages of its own tag. The browsers are told apart by the order: the first call is stock's."""
+    monkeypatch.setenv("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")      # the chrome-scope reads of the record
     with Sites() as sites:
-        sites.route("A", "/lazy-top", lambda handler: _top_lazy(100, "lazy", sites.url("B", "/leaf-top")))
-        sites.route("A", "/lazy-nested", lambda handler: _top_lazy(FRAME_SIZE, "eager", sites.url("B", "/host")))
-        sites.route("B", "/leaf-top", LEAF)
-        sites.route("B", "/host", lambda handler: FRAME_LAZY_HOST % sites.url("C", "/leaf-nested"))
-        sites.route("C", "/leaf-nested", LEAF)
-        with launch_case(firefox_binary, case) as browser:
-            page = browser.new_page()
+        order = iter(("stock", "ours"))
+        for tag in ("stock", "ours"):
+            _register(sites, tag)
+        stock, ours = run_twin(case, firefox_binary, lambda page, chrome: steps(sites, page, chrome, next(order)))
+    return stock, ours
 
-            # (a) a lazy frame of another site in the top document: 600 CSS pixels before the viewport (dom.lazy-loading.margin.*)
-            page.goto(sites.url("A", "/lazy-top"), wait_until="load", timeout=30000)
-            vh = page.evaluate(TOP_BOX)["vh"]
 
-            def requested_top() -> int:
-                return len(sites.seen("B", "/leaf-top"))
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_intersection_of_a_frame_of_another_site_is_what_stock_reads(firefox_binary, monkeypatch, case):
+    stock, ours = _twin(case, firefox_binary, monkeypatch, _intersection)
+    differing = differences(stock["measured"], ours["measured"],
+                            {"ratio": TOLERANCE_PX / FRAME_SIZE + 0.001, "inter_y": TOLERANCE_PX, "inter_h": TOLERANCE_PX, "top": TOLERANCE_PX, "viewport_height": 0.0}, "measured")
+    assert not differing, (
+        "%s: what the frame of another site reads of the scrolled top is not what stock reads (a step reads the ratio, isIntersecting, rootBounds and the intersection rectangle):\n  %s%s"
+        % (case, "\n  ".join(differing), both(case, stock, ours)))
 
-            _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh + 640)
-            assert observe(page, requested_top, WATCH_S) == [0], (
-                "%s: a lazy frame of another site whose top is 640 CSS pixels below the viewport (the margin is 600) was requested" % case)
-            _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh + 560)
-            assert wait_for(page, lambda: requested_top() >= 1), (
-                "%s: a lazy frame of another site whose top is 560 CSS pixels below the viewport (the margin is 600) was not requested in %d s" % (case, DEADLINE_S))
 
-            # (b) a lazy frame inside a frame of another site: its box meets the remote visible rect, no margin
-            page.goto(sites.url("A", "/lazy-nested"), wait_until="load", timeout=30000)
-            wait_frame(page, sites.origin["B"], "/host", seconds=DEADLINE_S)
-            vh = page.evaluate(TOP_BOX)["vh"]
-
-            def requested_nested() -> int:
-                return len(sites.seen("C", "/leaf-nested"))
-
-            # the lazy frame is at y 200 of its host: its top is 24 below the bottom edge of the viewport when the host's top is vh - 176
-            _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh - 200 + 24)
-            assert observe(page, requested_nested, WATCH_S) == [0], (
-                "%s: a lazy frame inside a frame of another site whose top is 24 CSS pixels below the bottom edge of the top viewport was requested" % case)
-            _scroll_so_that_the_frame_top_is(page, LAZY_TOP, vh - 200 - 24)
-            assert wait_for(page, lambda: requested_nested() >= 1), (
-                "%s: a lazy frame inside a frame of another site whose top is 24 CSS pixels above the bottom edge of the top viewport was not requested in %d s"
-                % (case, DEADLINE_S))
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_a_lazy_frame_loads_when_it_does_on_stock(firefox_binary, monkeypatch, case):
+    stock, ours = _twin(case, firefox_binary, monkeypatch, _lazy)
+    differing = differences(stock["measured"], ours["measured"], {}, "measured")
+    assert not differing, (
+        "%s: a lazy frame is requested at another distance than on stock (requested or not, at the four distances):\n  %s%s"
+        % (case, "\n  ".join(differing), both(case, stock, ours)))

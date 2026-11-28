@@ -55,6 +55,12 @@ EXCLUDED = {
         (_BOTH, "wrapper.e2e.ab_host: the host oracle has its own row and job (e2e-host-* in e2e.yml)"),
     "tests/test_ab_host_crash_linux_e2e.py":
         (_BOTH, "wrapper.e2e.ab_host_crash: the host oracle's recorder on a launch that dies on purpose has its own row (Linux only) and runs in the host oracle's job"),
+    "tests/test_a_drag_from_the_top_into_a_frame_of_another_site_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin: the same steps on Playwright's own Firefox and on ours (the stock twin), which only the legs of that row install; the whole-suite rows have no stock Firefox"),
+    "tests/test_a_select_dropdown_opens_at_its_element_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin: the same steps on Playwright's own Firefox and on ours (the stock twin), which only the legs of that row install; the whole-suite rows have no stock Firefox"),
+    "tests/test_intersection_and_lazy_loading_in_a_frame_of_another_site_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin: the same steps on Playwright's own Firefox and on ours (the stock twin), which only the legs of that row install; the whole-suite rows have no stock Firefox"),
     "tests/test_a_proxy_that_cannot_carry_udp_leaks_nothing_direct_e2e.py":
         (_BOTH, "wrapper.e2e.udp.exit: the lab's exit is an address held on lo as root (Linux only), run in the root step"),
     "tests/test_the_whole_udp_chain_by_name_e2e.py::test_a_turn_srflx_by_name_arrives_through_the_relay_before_the_tick":
@@ -91,7 +97,7 @@ EXCLUDED = {
         (("windows",), "skips on Windows: the Linux text path"),
 }
 #: Changed by hand, together with the list above: an exclusion is a test the candidate does not run, and it may not be added in silence.
-EXCLUDED_COUNT = 21
+EXCLUDED_COUNT = 24
 
 
 @functools.lru_cache(maxsize=None)

@@ -1,49 +1,43 @@
-"""The dropdown of a ``<select>`` opens on the real screen at the element the page showed, in the top document and in a frame of another site.
+"""The dropdown of a ``<select>`` opens at its element as it does on stock Firefox with stock Playwright, in the top document and in a frame of another site.
 
 THIS IS A PRODUCT MEASUREMENT, NOT A PAGE-VISIBLE ONE. A page cannot read where a dropdown opens. But the engine declares to the content process the window origin and the
 chrome offset the page reads (not the host's), and the chrome actors of the browser that anchor a popup on screen (the select dropdown, the autocomplete list, the pickers,
 the form validation bubble) compute their anchor in the content process with ``windowUtils.getElementBoundingScreenRect``: the declared window origin plus the box of the
 element. The parent then opens the popup at those numbers, on the REAL screen. Unless the parent maps the declared point back to the real one, the dropdown opens away
-from its element by the difference between the declared window and the real one, and a person who uses the browser sees it (and, in a frame of another process, by the
-declared chrome offset too: the matrix of that process).
+from its element by the difference between the declared window and the real one (and, in a frame of another process, by the declared chrome offset too: the matrix of that process).
 
-What it does, per display case (the four of the window tests): the browser is launched with Marionette (``-marionette -remote-allow-system-access``, the route of
+THE VERDICT IS "THE SAME AS STOCK". The relation that is measured is not a number of ours: stock Firefox (Playwright's own build, driven by the stock Playwright client, ``_stock_twin``)
+does the same steps first, on the same local pages, at the same window size and the same scale, and ours must give the same relation. What stock does with the popup (a
+margin, a flip, a rounding) is then in both, and what differs is ours.
+
+What it does, per display case (the four of the window tests), on each browser: it is launched with Marionette (``-marionette -remote-allow-system-access``, the route of
 ``test_software_compositing_is_declared_e2e.py``), so the test can read the chrome of the browser. A page of the top site has a ``<select>`` (160x28 at (30, 20)) and a frame
 of another site, 420x200 at (30, 120), with the same ``<select>`` at (40, 20) of its document. For each of the two selects:
 
-  * the client's own click (``locator.click``, the mouse the client sends) opens the dropdown, and the test waits for the menulist popup of ``ContentSelectDropdown`` to be ``open``;
-  * from chrome, two rectangles are read, in the CSS pixels of the chrome: the popup's real screen rectangle (``popup.getOuterScreenRect()``, the bounds of the popup's
-    own widget) and the select's REAL screen rectangle, computed in the parent from the real geometry of the browser: the content-area rectangle of the ``<browser>`` plus
-    the select's rectangle in the page (the page's own ``getBoundingClientRect``, plus the frame's box for the second one), converted with the chrome window's
-    ``windowUtils.toScreenRectInCSSUnits`` (the widget of the window as it really is);
-  * the popup is anchored below the element: its left is the element's left and its top is the element's bottom, each within ONE device pixel (``1 / devicePixelRatio`` CSS
-    pixels of the chrome window), and the frame's popup is anchored as the top one is (offset to the element within one device pixel of the top's offset), so a CSS margin of the
-    popup, if the build has one, is not mistaken for a displacement.
+  * the client's own click (``locator.click``) opens the dropdown, and the test waits for the menulist popup of ``ContentSelectDropdown`` to be ``open``;
+  * from chrome, two rectangles are read, in the CSS pixels of the chrome: the popup's real screen rectangle (``popup.getOuterScreenRect()``, the bounds of the popup's own widget)
+    and the select's REAL screen rectangle, computed in the parent from the real geometry of the browser: the content-area rectangle of the ``<browser>`` plus the select's rectangle
+    in the page (the page's own ``getBoundingClientRect``, plus the frame's box for the second one), converted with the chrome window's ``windowUtils.toScreenRectInCSSUnits``;
+  * ``dx`` and ``dy`` are the popup's left less the element's left and the popup's top less the element's bottom, in DEVICE pixels (the chrome's CSS pixels times the chrome's
+    ``devicePixelRatio``, so the two browsers are compared in one unit); ours equals stock's within ONE device pixel, in the top document and in the frame.
 
-RED WITHOUT THE MAP OF THE POPUPS (design §3). Once the content process is told the declared window origin and the declared chrome offset, ``getElementBoundingScreenRect``
-answers declared screen coordinates, and ``SelectParent`` opens the popup at them. The real window is not at the declared place (on Windows the real chrome has other
-heights; on Linux the window manager's frame and the host's chrome are not retail's), so the popup lands at the real screen rectangle shifted by (declared - real) and its left
-or top is more than a device pixel from the element's. With the map, ``p_real = p_decl - (W_decl - W_real) - d`` in the parent, the two rectangles agree. This test is what shows
-the shift in the top document (the window origin) and in the frame (the window origin and the matrix).
+THE RECORD (``_stock_twin``): for each browser, the rectangles, and the scales: the page's ``devicePixelRatio`` (declared), the chrome's ``devicePixelRatio``, and the real scale of the screen
+read from chrome (``nsIScreen.contentsScaleFactor``, ``defaultCSSScaleFactor``, ``displayDPI``). The element's rectangle is computed in the chrome's CSS pixels from the page's CSS pixels,
+so a page whose scale is not the chrome's puts the element at the wrong place by their ratio: the record also keeps ``element_scaled`` (the page's rectangle times page ratio over chrome ratio)
+and the ``dx``/``dy`` against it, so a red twin shows whether a scale mismatch between the page's CSS pixels and the chrome's is what moves the popup.
 
-The autocomplete popup is not measured: it needs a form-history entry written to the profile from chrome and a typed field, and nothing in this suite says that the engine
-keeps form history on; a test that skips there is red in the verdict.
-
-The engine that answers these values is not released yet: this test is red on an engine that declares the window origin without the map, on purpose. It enters the suite with it.
+The engine that answers these values is not released yet: this test is red on an engine that declares the window origin without the map of the popups, on purpose.
 """
 from __future__ import annotations
 
-import json
-import time
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 
 import pytest
 from _fission_frames import Sites, wait_frame
-from _window_origin import CASES, DEADLINE_S, launch_case, wait_for
+from _stock_twin import Chrome, both, differences, run_twin
+from _window_origin import CASES, DEADLINE_S, wait_for
 
 pytestmark = pytest.mark.e2e
-
-MARIONETTE_ARGS = ["-marionette", "-remote-allow-system-access"]
 
 TOP = """<!doctype html><meta charset=utf-8><title>select</title>
 <style>html,body{margin:0;padding:0}
@@ -86,91 +80,76 @@ return JSON.stringify({state: popup.state});
 """
 
 
-def _marionette():
-    import webfont_probe
-
-    m = webfont_probe._Marionette(webfont_probe.marionette_active_port())
-    m.call("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {}}})
-    m.call("Marionette:SetContext", {"value": "chrome"})
-    return m
-
-
-def _script(marionette, script: str, args=()) -> Dict[str, Any]:
-    return json.loads(marionette.call("WebDriver:ExecuteScript", {"script": script, "args": list(args)})["value"])
-
-
-def _wait_state(page, marionette, state: str) -> Dict[str, Any]:
+def _wait_state(page, chrome: Chrome, state: str) -> Dict[str, Any]:
     """The popup's state once it is ``state`` (open or closed), polled; the last reading at the deadline."""
     seen: Dict[str, Any] = {}
 
     def look() -> bool:
-        seen.update(_script(marionette, POPUP_STATE_JS))
+        seen.update(chrome.script(POPUP_STATE_JS))
         return seen["state"] == state
 
     wait_for(page, look, DEADLINE_S)
     return seen
 
 
-def _measure(page, marionette, rect: Dict[str, float]) -> Dict[str, Any]:
-    """Opens nothing: reads the open popup and the select's real screen rectangle, both in CSS pixels of the chrome."""
-    read = _script(marionette, MEASURE_JS, [rect])
-    # the popup's widget may still be sizing itself: read until two looks agree
-    end = time.monotonic() + DEADLINE_S
-    while True:
+def _measure(page, chrome: Chrome, rect: Dict[str, float]) -> Dict[str, Any]:
+    """Opens nothing: reads the open popup and the select's real screen rectangle, both in CSS pixels of the chrome, once two looks agree."""
+    read = chrome.script(MEASURE_JS, (rect,))
+    for _ in range(int(DEADLINE_S * 10)):
         page.wait_for_timeout(100)
-        again = _script(marionette, MEASURE_JS, [rect])
-        if again == read or time.monotonic() >= end:
+        again = chrome.script(MEASURE_JS, (rect,))
+        if again == read:
             return again
         read = again
+    return read
 
 
-def _anchor_offset(read: Dict[str, Any]) -> Tuple[float, float]:
-    """(popup left - element left, popup top - element bottom), CSS pixels of the chrome."""
-    return (read["popup"]["left"] - read["element"]["left"], read["popup"]["top"] - read["element"]["bottom"])
+def _relation(read: Dict[str, Any], page_dpr: float) -> Dict[str, Any]:
+    """The rectangles and the relation between them: dx and dy in device pixels of the chrome, and the same against the element scaled by page ratio over chrome ratio."""
+    chrome_dpr = read["dpr"]
+    element, popup = read["element"], read["popup"]
+    ratio = page_dpr / chrome_dpr
+    scaled_left = element["left"] * ratio
+    scaled_bottom = element["bottom"] * ratio
+    return {"element": element, "popup": popup,
+            "dx": round((popup["left"] - element["left"]) * chrome_dpr, 3), "dy": round((popup["top"] - element["bottom"]) * chrome_dpr, 3),
+            "dx_scaled": round((popup["left"] - scaled_left) * chrome_dpr, 3), "dy_scaled": round((popup["top"] - scaled_bottom) * chrome_dpr, 3)}
+
+
+def _steps(sites, page, chrome: Chrome) -> Dict[str, Any]:
+    """What one browser does: click each select, read the popup against its element, close it. {"scales": ..., "measured": {top, frame}}."""
+    page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
+    frame = wait_frame(page, sites.origin["B"], "/select", seconds=DEADLINE_S)
+    wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
+    scales = chrome.scales(page)
+    top_rect = page.evaluate(SELECT_BOX)
+    frame_origin = page.evaluate(FRAME_BOX)
+    in_frame = frame.evaluate(SELECT_BOX)
+    frame_rect = {"x": frame_origin["x"] + in_frame["x"], "y": frame_origin["y"] + in_frame["y"], "w": in_frame["w"], "h": in_frame["h"]}
+    measured: Dict[str, Any] = {}
+    for name, document, rect in (("top", page, top_rect), ("frame", frame, frame_rect)):
+        document.locator("#s").click()
+        opened = _wait_state(page, chrome, "open")
+        assert opened["state"] == "open", "the dropdown did not open after a click on the select of the %s document (popup state %r)" % (name, opened)
+        measured[name] = _relation(_measure(page, chrome, rect), scales["page"]["devicePixelRatio"])
+        chrome.script(CLOSE_JS)
+        closed = _wait_state(page, chrome, "closed")
+        assert closed["state"] == "closed", "the dropdown of the %s document did not close (popup state %r)" % (name, closed)
+    return {"scales": scales, "measured": measured}
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_a_select_dropdown_opens_at_its_element(firefox_binary, monkeypatch, case):
-    monkeypatch.setenv("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")      # the chrome-scope reads below
-    marionette = None
-    reads: Dict[str, Dict[str, Any]] = {}
+def test_a_select_dropdown_opens_at_its_element_as_on_stock(firefox_binary, monkeypatch, case):
+    monkeypatch.setenv("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")      # the chrome-scope reads
     with Sites() as sites:
         sites.route("A", "/page", lambda handler: TOP % sites.url("B", "/select"))
         sites.route("B", "/select", FRAME)
-        try:
-            with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
-                page = browser.new_page()
-                page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
-                frame = wait_frame(page, sites.origin["B"], "/select", seconds=DEADLINE_S)
-                wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
-                marionette = _marionette()
+        stock, ours = run_twin(case, firefox_binary, lambda page, chrome: _steps(sites, page, chrome))
+    # one device pixel of the chrome: the popup's position is rounded once, the element's once
+    relation = lambda record: {name: {key: value[key] for key in ("dx", "dy", "dx_scaled", "dy_scaled")} for name, value in record["measured"].items()}  # noqa: E731
+    differing = differences(relation(stock), relation(ours), {"dx": 1.0, "dy": 1.0, "dx_scaled": 1.0, "dy_scaled": 1.0}, "measured")
+    assert not differing, (
+        "%s: the dropdown of ours is not where stock's is against its element (dx, dy in device pixels of each chrome, both measured against the element's real rectangle):\n  %s%s"
+        % (case, "\n  ".join(differing), both(case, stock, ours)))
 
-                top_rect = page.evaluate(SELECT_BOX)
-                frame_origin = page.evaluate(FRAME_BOX)
-                in_frame = frame.evaluate(SELECT_BOX)
-                frame_rect = {"x": frame_origin["x"] + in_frame["x"], "y": frame_origin["y"] + in_frame["y"], "w": in_frame["w"], "h": in_frame["h"]}
 
-                for name, document, rect in (("top", page, top_rect), ("frame", frame, frame_rect)):
-                    document.locator("#s").click()
-                    opened = _wait_state(page, marionette, "open")
-                    assert opened["state"] == "open", "%s, %s document: the dropdown did not open after a click on the select (popup state %r)" % (case, name, opened)
-                    reads[name] = _measure(page, marionette, rect)
-                    _script(marionette, CLOSE_JS)
-                    closed = _wait_state(page, marionette, "closed")
-                    assert closed["state"] == "closed", "%s, %s document: the dropdown did not close (popup state %r)" % (case, name, closed)
-        finally:
-            if marionette is not None:
-                marionette.close()
-
-    for name, read in reads.items():
-        tolerance = 1.0 / read["dpr"] + 0.01
-        left, top = _anchor_offset(read)
-        assert abs(left) <= tolerance and abs(top) <= tolerance, (
-            "%s, %s document: the dropdown opened at (left %r, top %r) on the real screen and the select's real rectangle is %r: left is off by %r and top (against the "
-            "element's bottom) by %r CSS pixels of the chrome, one device pixel is %r (the popup is %r)"
-            % (case, name, read["popup"]["left"], read["popup"]["top"], read["element"], left, top, tolerance, read["popup"]))
-    top_offset, frame_offset = _anchor_offset(reads["top"]), _anchor_offset(reads["frame"])
-    tolerance = 1.0 / reads["top"]["dpr"] + 0.01
-    assert abs(frame_offset[0] - top_offset[0]) <= tolerance and abs(frame_offset[1] - top_offset[1]) <= tolerance, (
-        "%s: the dropdown of the select in the frame is anchored %r from its element, the one of the top document %r: a frame of another process is shifted from the top by %r"
-        % (case, frame_offset, top_offset, (frame_offset[0] - top_offset[0], frame_offset[1] - top_offset[1])))

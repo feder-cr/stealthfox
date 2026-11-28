@@ -1,24 +1,28 @@
-"""A real drag from the top document into a frame of another site drops on the element under the cursor, and ``dragend`` says where the drag ended.
+"""A real drag from the top document into a frame of another site ends as it does on stock Firefox with stock Playwright.
 
 The drag-and-drop points cross the process boundary as whole numbers: the parent sends the drop point to the frame's process, and the end point of the drag
 to the source's. If either one is off by the offset between the window's real chrome and its declared chrome, the frame's element under the cursor is not the
-element that gets the drop, and ``dragend`` carries a point that is not the last one the drag reported. Both are values a page reads. The expected values
-do not depend on the window: they are the page's own geometry.
+element that gets the drop, and ``dragend`` carries a point that is not the last one the drag reported.
 
-What it does, per display case (the four of the window tests), with the client's own mouse (``page.mouse.move``, ``down``, ``move`` in steps, ``up``): a page of
-the top site holds a draggable box at its top left and, lower right, a frame of another site, 400x300 at (200, 100). The frame holds two boxes, 120x120, at (40, 60)
-(``target``) and (220, 60) (``other``). The mouse goes down on the box, moves in twelve steps to the centre of ``target`` (300, 220 in the top document) and goes up.
+THE VERDICT IS "THE SAME AS STOCK" (``_stock_twin``): Playwright's own Firefox, driven by the stock Playwright client, does the same drag first, on the same local pages, at the same
+window size and scale, and ours must read what stock reads. What the page reads is the relation, and no number of ours is its expected value.
 
-  * the frame hears ONE ``drop``; the element it is dispatched at is ``target``, and it is the element ``document.elementFromPoint`` finds at the ``clientX/Y`` the
-    event carries (the element under the cursor, read by the frame itself); and the point it carries is the centre of ``target`` within one CSS pixel (the point is
-    in device pixels, which at a fractional scale are not whole CSS pixels);
-  * the top document hears ``dragend``; its ``clientX/Y`` equal EXACTLY the ``clientX/Y`` of the last ``drag`` event the same document heard. A drag whose end
-    point is moved by the offset reads a ``dragend`` that is not where the drag was last seen. The test is red if they differ by one.
+What it does, per display case (the four of the window tests), on each browser, with the client's own mouse (``page.mouse.move``, ``down``, ``move`` in steps, ``up``): a page of the top
+site holds a draggable box at its top left and, lower right, a frame of another site, 400x300 at (200, 100). The frame holds two boxes, 120x120, at (40, 60) (``target``) and (220, 60)
+(``other``). The mouse goes down on the box, moves in twelve steps to the centre of ``target`` (300, 220 in the top document) and goes up. The record, from the page's own events:
 
-Both are checked with the numbers the page read printed in the message.
+  * ``dragstarts``: how many ``dragstart`` the top document heard;
+  * ``drops``: how many ``drop`` events the frame heard, the id of the element each was dispatched at, the id of ``document.elementFromPoint`` at the event's ``clientX/Y`` (the element
+    under the cursor), and the client point it carries;
+  * ``dragover``: whether the frame heard any (a count of them depends on the speed of the machine, so it is a yes or no in the verdict, and the count is in the record);
+  * ``end_minus_last``: ``dragend``'s ``clientX/Y`` less the last ``drag`` event's, in the top document (a drag whose end point is moved by the offset reads a ``dragend`` that is not where
+    the drag was last seen: stock's difference is whatever it is, and ours is the same, exactly).
 
-The engine that answers these values is not released yet: with the real chrome offset in the points the drop target or ``dragend`` is off, so this test is RED on
-the engine of the pin where they differ, on purpose. It enters the suite with the engine release.
+Ours equals stock in the dragstart count, the drop count and the element each drop reaches and the one under the cursor, within one CSS pixel in the client point of the drop, exactly in
+``end_minus_last``. The record also has the scales of each browser (page and chrome ``devicePixelRatio``, and the real scale of the screen from chrome scope), printed when it differs.
+
+The engine that answers these values is not released yet: with the real chrome offset in the points the drop target or ``dragend`` is off, so this test is RED on the engine of the pin
+where they differ, on purpose. It enters the suite with the engine release.
 """
 from __future__ import annotations
 
@@ -26,7 +30,8 @@ from typing import Any, Dict, List
 
 import pytest
 from _fission_frames import Sites, wait_frame
-from _window_origin import CASES, DEADLINE_S, launch_case, wait_for
+from _stock_twin import Chrome, both, differences, run_twin
+from _window_origin import CASES, DEADLINE_S, wait_for
 
 pytestmark = pytest.mark.e2e
 
@@ -75,37 +80,43 @@ def _drag(page) -> None:
     page.mouse.up()
 
 
+def _steps(sites, page, chrome: Chrome) -> Dict[str, Any]:
+    """What one browser does and what the page reads of it. {"scales": ..., "measured": {...}}."""
+    page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
+    frame = wait_frame(page, sites.origin["B"], "/drop", seconds=DEADLINE_S)
+    wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
+    origin = page.evaluate("() => { const r = document.getElementById('f').getBoundingClientRect(); return [r.left, r.top]; }")
+    assert tuple(origin) == FRAME_AT, "the frame is at %r in the top document, the test placed it at %r" % (origin, FRAME_AT)
+    scales = chrome.scales(page)
+
+    _drag(page)
+
+    wait_for(page, lambda: page.evaluate("() => window.__drag.end") is not None or page.evaluate("() => window.__drag.starts") == 0, 10)
+    wait_for(page, lambda: len(frame.evaluate("() => window.__drop.drops")) >= 1, 5)       # stock may drop nothing: then the wait ends and the record says so
+    drag: Dict[str, Any] = page.evaluate("() => window.__drag")
+    drops: List[Dict[str, Any]] = frame.evaluate("() => window.__drop.drops")
+    overs = frame.evaluate("() => window.__drop.overs")
+    last = drag["drags"][-1] if drag["drags"] else None
+    end = drag["end"]
+    return {"scales": scales,
+            "measured": {"dragstarts": drag["starts"], "drops": len(drops), "drop_at": [d["at"] for d in drops], "drop_under": [d["under"] for d in drops],
+                         "drop_client": [[d["cx"], d["cy"]] for d in drops], "dragover": overs > 0, "dragovers": overs,
+                         "end_minus_last": [end["cx"] - last["cx"], end["cy"] - last["cy"]] if (end and last) else None, "drag_events": len(drag["drags"])}}
+
+
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_a_drag_from_the_top_into_a_frame_of_another_site(firefox_binary, case):
+def test_a_drag_from_the_top_into_a_frame_of_another_site_ends_as_on_stock(firefox_binary, monkeypatch, case):
+    monkeypatch.setenv("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")      # the chrome-scope reads of the record
     with Sites() as sites:
         sites.route("A", "/page", lambda handler: TOP % sites.url("B", "/drop"))
         sites.route("B", "/drop", FRAME)
-        with launch_case(firefox_binary, case) as browser:
-            page = browser.new_page()
-            page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
-            frame = wait_frame(page, sites.origin["B"], "/drop", seconds=DEADLINE_S)
-            wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
-            origin = page.evaluate("() => { const r = document.getElementById('f').getBoundingClientRect(); return [r.left, r.top]; }")
-            assert tuple(origin) == FRAME_AT, "%s: the frame is at %r in the top document, the test placed it at %r" % (case, origin, FRAME_AT)
-
-            _drag(page)
-
-            wait_for(page, lambda: page.evaluate("() => window.__drag.end") is not None and len(frame.evaluate("() => window.__drop.drops")) >= 1)
-            drag: Dict[str, Any] = page.evaluate("() => window.__drag")
-            drops: List[Dict[str, Any]] = frame.evaluate("() => window.__drop.drops")
-            overs = frame.evaluate("() => window.__drop.overs")
-
-            assert drag["starts"] == 1, "%s: the drag started %r times (dragstart), once is a drag (%r)" % (case, drag["starts"], drag)
-            assert len(drops) == 1, "%s: the frame heard %d drops (%d dragovers), one is a drop (%r)" % (case, len(drops), overs, drops)
-            drop = drops[0]
-            assert drop["under"] == drop["at"] == "target", (
-                "%s: the drop was dispatched at %r, the element under the cursor (elementFromPoint of the event's clientX/Y) is %r, and the cursor is over 'target' "
-                "(the drop carries client point (%r, %r), the centre of target is %r)" % (case, drop["at"], drop["under"], drop["cx"], drop["cy"], TARGET_IN_FRAME))
-            assert abs(drop["cx"] - TARGET_IN_FRAME[0]) <= 1 and abs(drop["cy"] - TARGET_IN_FRAME[1]) <= 1, (
-                "%s: the drop carries client point (%r, %r) in the frame, the cursor was released over %r" % (case, drop["cx"], drop["cy"], TARGET_IN_FRAME))
-
-            assert drag["drags"], "%s: the source heard no drag event before dragend (%r)" % (case, drag)
-            last, end = drag["drags"][-1], drag["end"]
-            assert (end["cx"], end["cy"]) == (last["cx"], last["cy"]), (
-                "%s: dragend carries client point (%r, %r), the last drag event carried (%r, %r), they must be equal exactly (%d drag events; dragend %r; last %r)"
-                % (case, end["cx"], end["cy"], last["cx"], last["cy"], len(drag["drags"]), end, last))
+        stock, ours = run_twin(case, firefox_binary, lambda page, chrome: _steps(sites, page, chrome))
+    # the count of dragovers and of drag events depends on the machine's speed: they are in the record, not in the verdict
+    left_out = ("dragovers", "drag_events")
+    stock_m = {k: v for k, v in stock["measured"].items() if k not in left_out}
+    ours_m = {k: v for k, v in ours["measured"].items() if k not in left_out}
+    # the point of a drop is a device pixel, rounded to CSS: one CSS pixel; everything else exactly
+    differing = differences(stock_m, ours_m, {"drop_client": 1.0}, "measured")
+    assert not differing, (
+        "%s: the drag of ours does not end as stock's does (dragend less the last drag event, the drop target, the drop count):\n  %s%s"
+        % (case, "\n  ".join(differing), both(case, stock, ours)))
