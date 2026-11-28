@@ -121,8 +121,16 @@ jobs:
           INVPW_TEST_WATCHDOG_FILE: ${{ runner.temp }}/e2e-watchdog.log
           # No iteration of the row STARTS after this many seconds of the loop (70 minutes); the end of the budget is only the job's own end, not a verdict.
           HUNT_BUDGET_S: "4200"
+          # Round 1 (run 46178829833) saw 3 worker deaths by access violation and NO dump: WER is not called for a process whose error mode carries
+          # SEM_NOGPFAULTERRORBOX (0x0002), and a child inherits its parent's error mode. tests/conftest.py clears that bit in every pytest process
+          # when this is set, and prints the mode it found.
+          INVPW_HUNT_CLEAR_GPFAULT_ERROR_MODE: "1"
+          # An iteration takes ~780 s: none starts with less than this left, so no iteration is cut by the budget (round 1 cut 3, read as deaths).
+          HUNT_ITERATION_S: "900"
         run: |
           # A hunt reports, it does not judge: a failing iteration (the row is red when the worker dies) is the thing hunted, never a red step.
+          # GitHub runs this with bash -e: a red iteration must not end the loop (round 1 ended at the first death).
+          set +e
           set -uo pipefail
           hunt="$RUNNER_TEMP/invpw-evidence/hunt-p4"
           dumps="$RUNNER_TEMP/invpw-evidence/dumps/python"
@@ -134,7 +142,7 @@ jobs:
           }
           start=$SECONDS
           n=0
-          while [ $((SECONDS - start)) -lt "$HUNT_BUDGET_S" ]; do
+          while [ $((SECONDS - start + HUNT_ITERATION_S)) -le $((HUNT_BUDGET_S + 180)) ]; do
             n=$((n + 1))
             t0=$SECONDS
             left=$((HUNT_BUDGET_S + 180 - (t0 - start)))
