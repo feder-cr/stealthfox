@@ -127,9 +127,9 @@ def run_twin(case: str, firefox_binary: str, measure: Callable[[Any, Chrome], Di
     return stock, ours
 
 
-def both(case: str, stock: Dict[str, Any], ours: Dict[str, Any]) -> str:
-    """The two records whole, for the message of a red twin."""
-    return "\n  case %s\n  stock: %s\n  ours:  %s" % (case, json.dumps(stock, sort_keys=True), json.dumps(ours, sort_keys=True))
+def both(case: str, stock: Dict[str, Any], ours: Dict[str, Any], reference: str = "stock") -> str:
+    """The two records whole, for the message of a red twin (``reference`` names the first: stock, or retail)."""
+    return "\n  case %s\n  %s: %s\n  ours:  %s" % (case, reference, json.dumps(stock, sort_keys=True), json.dumps(ours, sort_keys=True))
 
 
 def differences(stock: Any, ours: Any, tolerances: Dict[str, float] = None, path: str = "") -> List[str]:

@@ -1,0 +1,241 @@
+"""The retail reference of the chrome-scope twins: RETAIL Firefox 159, driven by Marionette alone (no Playwright), headed on the job's display; and one driver for it and for ours.
+
+Playwright's own Firefox is not a reference for the popups the browser chrome opens (a select dropdown, a tooltip): nothing says its build takes ``-marionette``, and it is not the
+browser a user runs. The reference of these twins is the official retail build, the one the capture rounds of RetailCaptures measured. The chrome-scope relations (the popup against its
+element, the tooltip against the pointer) are read in the same way on both sides, from chrome scope through Marionette; the page and its input are driven by one small interface (``Driver``):
+``goto``, ``eval`` (a JavaScript expression of the top document, as JSON), ``move``, ``click`` (the point of the top document, CSS pixels), ``wait_for_timeout`` and ``chrome``.
+
+WHERE THE RETAIL BINARY COMES FROM. The file named by the environment variable ``INVPW_RETAIL_FIREFOX`` (the path of ``firefox`` or ``firefox.exe``): a missing variable or file is RED, never a skip.
+The leg of the row ``wrapper.e2e.stock_twin`` puts it there with the mechanism the retail captures already use, in the repository oss-invisible/core: ``scripts/retail/firefox_build.py fetch
+--version 159.0 --work DIR`` (it downloads ``Firefox Setup 159.0.exe`` and SHA256SUMS and SHA256SUMS.asc from archive.mozilla.org, checks the signature against the release key committed in
+``captures/runner/``, checks the installer's sha256 against SHA256SUMS, extracts it with 7z and writes DIR/build.json with the path of firefox.exe).
+
+HOW IT IS LAUNCHED (what ``scripts/retail/window_geometry/run_scale.py`` does for the captures): ``firefox -no-remote -profile <empty directory> -marionette``, with ``-remote-allow-system-access`` for the
+chrome scope; the profile holds only ``user.js`` with ``marionette.port`` 0 (a free port, written to ``MarionetteActivePort``) and ``layout.css.devPixelsPerPx`` (the display scale of the case, the pref
+ours and stock are launched with), and the prefs that stop the first-run pages. No policy file. The browser is closed with its whole tree when the block ends.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from _stock_twin import MARIONETTE_ARGS, SCALES_JS, Chrome
+from _waits import wait_until
+from _window_origin import CASES, DEADLINE_S, launch_case
+
+ENV_VARIABLE = "INVPW_RETAIL_FIREFOX"
+
+#: What the profile of the retail browser holds besides the two prefs of the case: the first-run pages and the updater are off, nothing else.
+PROFILE_PREFS = {
+    "marionette.port": 0,
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.aboutwelcome.enabled": False,
+    "browser.startup.page": 0,
+    "browser.startup.homepage": "about:blank",
+    "startup.homepage_welcome_url": "",
+    "startup.homepage_override_url": "",
+    "browser.startup.homepage_override.mstone": "ignore",
+    "datareporting.policy.dataSubmissionPolicyBypassNotification": True,
+    "toolkit.telemetry.reportingpolicy.firstRun": False,
+    "app.update.auto": False,
+    "app.update.checkInstallTime": False,
+    "browser.tabs.warnOnClose": False,
+}
+
+PAGE_SCALES_EXPR = "({devicePixelRatio: window.devicePixelRatio, inner: [innerWidth, innerHeight], screen: [screen.width, screen.height]})"
+
+
+class MissingReference(AssertionError):
+    """No retail binary to compare with: red, and no finding about ours."""
+
+
+def retail_executable() -> str:
+    path = os.environ.get(ENV_VARIABLE, "")
+    if not path or not Path(path).is_file():
+        raise MissingReference("MISSING REFERENCE, no finding about ours: %s names no retail Firefox 159 (%r). The leg of the row wrapper.e2e.stock_twin installs it with "
+                               "oss-invisible/core scripts/retail/firefox_build.py fetch --version 159.0 and sets the variable to the path of firefox.exe" % (ENV_VARIABLE, path))
+    return path
+
+
+def _user_js(prefs: Dict[str, Any]) -> str:
+    return "".join("user_pref(%s, %s);\n" % (json.dumps(name), json.dumps(value)) for name, value in sorted(prefs.items()))
+
+
+class Driver:
+    """What a twin does with a page, on any browser. ``chrome.script(js, args)`` is chrome scope through Marionette."""
+
+    chrome: Any
+
+    def goto(self, url: str) -> None:
+        raise NotImplementedError
+
+    def eval(self, expression: str) -> Any:
+        """The value of a JavaScript expression in the top document (a JSON-able value)."""
+        raise NotImplementedError
+
+    def move(self, x: float, y: float, steps: int = 1) -> None:
+        raise NotImplementedError
+
+    def click(self, x: float, y: float) -> None:
+        raise NotImplementedError
+
+    def wait_for_timeout(self, ms: int) -> None:
+        raise NotImplementedError
+
+    def scales(self) -> Dict[str, Any]:
+        """The record of the scales: the page's (declared) and the chrome's, with the real ones of the screen."""
+        out = {"page": self.eval(PAGE_SCALES_EXPR)}
+        out.update(self.chrome.script(SCALES_JS))
+        return out
+
+
+class PlaywrightDriver(Driver):
+    """Ours: a page of the wrapper's client, and the chrome of the engine through Marionette."""
+
+    def __init__(self, page, chrome: Chrome) -> None:
+        self.page, self.chrome = page, chrome
+
+    def goto(self, url: str) -> None:
+        self.page.goto(url, wait_until="load", timeout=30000)
+
+    def eval(self, expression: str) -> Any:
+        return self.page.evaluate("() => (%s)" % expression)
+
+    def move(self, x: float, y: float, steps: int = 1) -> None:
+        self.page.mouse.move(x, y, steps=steps)
+
+    def click(self, x: float, y: float) -> None:
+        self.page.mouse.click(x, y)
+
+    def wait_for_timeout(self, ms: int) -> None:
+        self.page.wait_for_timeout(ms)
+
+
+class RetailChrome:
+    def __init__(self, session: "RetailSession") -> None:
+        self._session = session
+
+    def script(self, script: str, args: Tuple[Any, ...] = ()) -> Dict[str, Any]:
+        return json.loads(self._session.call("chrome", "WebDriver:ExecuteScript", {"script": script, "args": list(args)})["value"])
+
+
+#: Moves and presses at a point of the browser's content, from chrome, through the widget: a point of the top document (CSS pixels) plus the content area's own place in the window.
+SEND_JS = """
+const [type, x, y, button, clicks] = arguments;
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+const b = win.gBrowser.selectedBrowser.getBoundingClientRect();
+win.focus();
+win.windowUtils.sendMouseEvent(type, b.left + x, b.top + y, button, clicks, 0, false, 0, 0, true);
+return JSON.stringify({ok: true});
+"""
+
+
+class RetailSession:
+    """Retail Firefox 159 with Marionette, headed, one profile; closed with its whole tree."""
+
+    def __init__(self, executable: str, dpr: float) -> None:
+        self.executable, self.dpr = executable, dpr
+        self._context: Optional[str] = None
+        self._process: Optional[subprocess.Popen] = None
+        self._profile: Optional[str] = None
+        self._marionette = None
+
+    def __enter__(self) -> "RetailSession":
+        import webfont_probe
+
+        self._profile = tempfile.mkdtemp(prefix="invpw-retail-")
+        prefs = dict(PROFILE_PREFS)
+        prefs["layout.css.devPixelsPerPx"] = str(self.dpr)
+        Path(self._profile, "user.js").write_text(_user_js(prefs), encoding="utf-8")
+        env = dict(os.environ, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS="1", MOZ_CRASHREPORTER_DISABLE="1")
+        self._process = subprocess.Popen([self.executable, "-no-remote", "-profile", self._profile] + MARIONETTE_ARGS + ["about:blank"], env=env,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            port = webfont_probe.marionette_active_port(Path(self._profile), timeout=120)
+            self._marionette = webfont_probe._Marionette(port)
+            self._marionette.call("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {}}})
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def call(self, context: str, command: str, params: Dict[str, Any]) -> Any:
+        if self._context != context:
+            self._marionette.call("Marionette:SetContext", {"value": context})
+            self._context = context
+        return self._marionette.call(command, params)
+
+    def __exit__(self, *exc) -> None:
+        if self._marionette is not None:
+            self._marionette.close()
+        if self._process is not None:
+            try:
+                import psutil
+
+                root = psutil.Process(self._process.pid)
+                for child in root.children(recursive=True):
+                    try:
+                        child.kill()
+                    except psutil.Error:
+                        pass
+                root.kill()
+            except Exception:       # the process is gone already
+                pass
+            try:
+                self._process.wait(30)
+            except Exception:
+                pass
+        if self._profile is not None:
+            shutil.rmtree(self._profile, ignore_errors=True)
+
+
+class RetailDriver(Driver):
+    def __init__(self, session: RetailSession) -> None:
+        self.session = session
+        self.chrome = RetailChrome(session)
+
+    def goto(self, url: str) -> None:
+        self.session.call("content", "WebDriver:Navigate", {"url": url})
+        wait_until(lambda: self.eval("document.readyState") == "complete", DEADLINE_S, lambda: self.wait_for_timeout(100))
+
+    def eval(self, expression: str) -> Any:
+        value = self.session.call("content", "WebDriver:ExecuteScript", {"script": "return JSON.stringify(%s);" % expression, "args": []})["value"]
+        return json.loads(value) if value is not None else None
+
+    def _send(self, kind: str, x: float, y: float, button: int = 0, clicks: int = 0) -> None:
+        self.chrome.script(SEND_JS, (kind, x, y, button, clicks))
+
+    def move(self, x: float, y: float, steps: int = 1) -> None:
+        # the pointer comes to the point in ``steps`` moves from the last one it made (a move to the point it is on makes no event, as on every browser)
+        last = getattr(self, "_at", (x - 1, y - 1))
+        for i in range(1, steps + 1):
+            self._send("mousemove", last[0] + (x - last[0]) * i / steps, last[1] + (y - last[1]) * i / steps)
+        self._at = (x, y)
+
+    def click(self, x: float, y: float) -> None:
+        self.move(x, y)
+        self._send("mousedown", x, y, 0, 1)
+        self._send("mouseup", x, y, 0, 1)
+
+    def wait_for_timeout(self, ms: int) -> None:
+        time.sleep(ms / 1000.0)
+
+
+def run_retail_twin(case: str, firefox_binary: str, measure: Callable[[Driver], Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """(retail's record, ours): the same ``measure(driver)`` on retail Firefox 159 first and on our engine second, one browser at a time. Needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 for ours."""
+    executable = retail_executable()
+    with RetailSession(executable, CASES[case][0]) as session:
+        retail = measure(RetailDriver(session))
+    with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
+        chrome = Chrome()
+        try:
+            ours = measure(PlaywrightDriver(browser.new_page(), chrome))
+        finally:
+            chrome.close()
+    return retail, ours
