@@ -32,6 +32,7 @@ EXPECTED = {
     "wrapper.e2e.compositing": {"runner_image": WIN2022},
     "wrapper.e2e.fakeweb": {"stock_firefox": True, "extra_steps": ["fakeweb_profiles"]},
     "wrapper.e2e.securitystate": {"core_dumps": "invpw-cores"},
+    "wrapper.e2e.stock_twin": {"stock_firefox": True},
     "wrapper.e2e.suite.linux.1": {"run": "suite_run"},
     "wrapper.e2e.suite.linux.2": {"run": "suite_run"},
     "wrapper.e2e.suite.linux.3": {"run": "suite_run"},
