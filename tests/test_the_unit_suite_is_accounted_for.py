@@ -47,6 +47,7 @@ ONE_SYSTEM = {
     "tests/test_juggler_posix_pipe.py": "linux",
     "tests/test_prefs_composition_arm_on_windows.py": "windows",
     "tests/test_reaper_on_windows.py": "windows",
+    "tests/test_every_pytest_process_clears_the_gp_fault_error_box_on_windows.py": "windows",
 }
 
 
