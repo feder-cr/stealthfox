@@ -4,7 +4,7 @@
 - The server writes `user.js` with `write_user_js` before it starts the browser, and launches with `-profile`. `Browser.enable` takes no pref. All prefs of the browser go through the profile.
 - The session keys that are not prefs (the typing seed and the keyboard layout) are taken out of the prefs before `write_user_js` (`op_launch` in `server.py`). Nothing of them is written to the profile.
 - `build_prefs` in `_session.py` composes the prefs of a session. The proxy does not go through it.
-- The `Browser.set*Override` commands run when the context is created, in `_apply_context_options`, before the first page, so the first page already sees them.
+- The `Browser.set*Override` commands run when the context is created, in `_apply_context_options`, before the first page, so the first page already sees them. The timezone is one of them: `timezoneId` goes out as `Browser.setTimezoneOverride` with the other entries of `ENGINE_OPTIONS` in `server.py`.
 - The persistent context has the same parameters as the default context, locale and timezone included. An empty timezone is left out.
 - `Browser.setDefaultViewport` carries `viewportSize` and `screenSize`. The screen comes from the `screen` option, which the wrapper takes from the profile with `context_geometry`. `deviceScaleFactor` is sent when present and `isMobile` when true.
 - `colorScheme`, `reducedMotion` and `forcedColors` of a context go to the engine with `Browser.setColorScheme`, `Browser.setReducedMotion` and `Browser.setForcedColors`. The value `no-override` is not sent, and the context keeps what the identity declares. `emulate_media` forwards only the fields that were asked for, `contrast` included.

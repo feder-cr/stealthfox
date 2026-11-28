@@ -1,7 +1,7 @@
 # wrapper-03: every engine goes through the seal check, before and after the launch
 
 **Rule.** No binary starts without being checked against the seal, and a running engine is checked again from outside the process.
-- Every engine of the wrapper is resolved by `_engine.resolve_executable()`. It is called by `launcher.py` (sync), `async_api.py` (async), `CommonLaunch` in `_session.py` and `_juggler/remote.py`.
+- Every launch of the wrapper resolves its engine with `_engine.resolve_executable()`. It is called by `launcher.py` (sync), `async_api.py` (async), `CommonLaunch` in `_session.py` and `_juggler/remote.py`. `invisible-playwright fetch` launches nothing: it calls `ensure_binary`, which verifies what it downloads.
 - Without `binary_path=` it calls `ensure_binary(seal=)`. With `binary_path=` it skips the download but still calls `verify_engine`. The caller then needs an `INVISIBLE_SEAL_FILE` made for that binary; without it the wrapper refuses.
 - After the launch `assert_wire_version(browser)` compares the version the engine reports over the protocol with the seal. It reads `browser.version`, cached from the initializer, so it costs no round trip. A different version raises `EngineMismatch` and names `python -m invisible_playwright fetch`. A missing or empty version is no evidence and is never read as a match.
 - The check runs on the `launch()` path and in the remote server. It does not run on the persistent context, which has no `Browser`.
