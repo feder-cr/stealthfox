@@ -28,7 +28,9 @@ not the chrome's puts the element at the wrong place by their ratio: the record 
 shows whether a scale mismatch between the page's CSS pixels and the chrome's is what moves the popup.
 
 THE DIAGNOSIS (``_popup_evidence``): for each select, every failure of the steps and the verdict of the twin carry the click (CSS point, and the point the driver sent with its unit and its device point),
-the scales, the select's box in its own document and, for the frame, the frame element's box in the top document, ``mozInnerScreenX/Y`` of the top and of the frame, and the popup's state after the click, at
+the scales, the select's box in its own document and, for the frame, the frame element's box in the top document, ``mozInnerScreenX/Y`` of the top and of the frame, whether the window was the active one and
+had the focus when the click was sent and after it (chrome ``Services.focus.activeWindow``, ``document.hasFocus()``, the browsing context's ``isActive``, the content document's ``hasFocus()`` and ``visibilityState``, the
+driver's ack of the click), and the popup's state after the click, at
 the deadline and at a second look (a short wait on the same condition). The same record is written for every case, green or red, to ``$RUNNER_TEMP/invpw-evidence/popup-diagnostics/<case>-<browser>.json`` (the folder every job uploads), so
 a green run leaves the numbers to compare with a red one. Without browsers: ``test_the_select_twin_says_what_it_clicked_and_where.py``.
 
@@ -40,7 +42,7 @@ from typing import Any, Dict
 
 import pytest
 from _fission_frames import Sites
-from _popup_evidence import Diagnostics, click_record, look_at_geometry
+from _popup_evidence import Diagnostics, click_record, look_at_activation, look_at_geometry
 from _retail_reference import Driver, run_retail_twin
 from _stock_twin import both, differences
 from _window_origin import CASES, DEADLINE_S, wait_for
@@ -155,8 +157,10 @@ def _steps(sites, driver: Driver, case: str = "unknown") -> Dict[str, Any]:
             entry = diagnostics.entry(name)
             entry.update(look_at_geometry(driver, in_frame=name == "frame"))
             point = (rect["x"] + rect["w"] / 2, rect["y"] + rect["h"] / 2)
+            entry["activation_at_click"] = look_at_activation(driver)
             driver.click(*point)
             entry["click"] = click_record(driver, point)
+            entry["activation_after_click"] = look_at_activation(driver)
             opened = _wait_state(driver, "open")
             entry["popup"] = {"after_click": opened["after_click"], "at_deadline": opened["at_deadline"], "looks": opened["looks"]}
             if opened["state"] != "open":

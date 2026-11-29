@@ -7,6 +7,9 @@ element's box was in its document and in the window, and what the popup was doin
   * ``scales``: the record of ``Driver.scales()`` (the page's and the chrome's ``devicePixelRatio`` and the real scale of the screen), once per browser;
   * ``select_rect``: ``getBoundingClientRect`` of the element inside its own document, and, for an element of a frame, ``iframe_rect``: the frame element's box in the top document;
   * ``mozInnerScreen``: ``window.mozInnerScreenX/Y`` of the top document and, for a frame, of the frame's document;
+  * ``activation_at_click`` and ``activation_after_click``: whether the window was the active one, and had the focus, when the click was sent and right after (``look_at_activation``): chrome
+    ``Services.focus.activeWindow === win``, ``win.document.hasFocus()``, the browsing context's ``isActive`` (``win.gBrowser.selectedBrowser.browsingContext.isActive``), the top content document's
+    ``hasFocus()`` and ``visibilityState``, and the driver's ack of the click when it has one (``last_click_ack``); a popup that does not open for a window that was not active is not a popup that is at the wrong place;
   * ``popup``: the state after the click (the first look), the last look of the wait (at the deadline) and, when the popup did not reach the state, a second look (the select test: a short wait on the same condition, so that a popup that comes late is seen to come late).
 
 A read that fails is recorded in ``errors`` and never raised: the diagnosis must not replace the finding. The record is in the message of the failure and, on a runner (``RUNNER_TEMP`` set), in
@@ -35,6 +38,20 @@ FRAME_GEOMETRY_JS = """(() => {
   const e = document.getElementById(%(select)s); const b = e ? e.getBoundingClientRect() : null;
   return {select: b && {x: b.x, y: b.y, w: b.width, h: b.height}, mozInnerScreen: [window.mozInnerScreenX, window.mozInnerScreenY], scroll: [window.scrollX, window.scrollY]};
 })()"""
+
+
+#: Chrome scope: the window's activation and focus, and the browsing context of the selected tab. ``win`` is the most recent browser window, as every chrome script of the twins reads it.
+ACTIVATION_JS = """
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+return JSON.stringify({
+  active_window: Services.focus.activeWindow === win,
+  window_has_focus: win.document.hasFocus(),
+  browsing_context_is_active: win.gBrowser.selectedBrowser.browsingContext.isActive,
+});
+"""
+
+#: The top content document, read through the driver (``driver.eval``): the same expression on every driver.
+CONTENT_ACTIVATION_JS = """(() => ({hasFocus: document.hasFocus(), visibilityState: document.visibilityState}))()"""
 
 
 def _failed(exc: BaseException) -> str:
@@ -66,6 +83,24 @@ def look_at_geometry(driver: Any, in_frame: bool, select_id: str = "s", frame_id
             out["errors"]["frame_document"] = _failed(exc)
             out["select_rect"] = None
             out["mozInnerScreen"]["frame"] = None
+    if not out["errors"]:
+        del out["errors"]
+    return out
+
+
+def look_at_activation(driver: Any) -> Dict[str, Any]:
+    """The window's activation and focus now: the chrome's (``ACTIVATION_JS``), the top content document's (``CONTENT_ACTIVATION_JS``) and the driver's ack of the click, when it keeps one
+    (``last_click_ack``, None otherwise). A read that fails leaves its part out and says why in ``errors``; the diagnosis never replaces the finding."""
+    out: Dict[str, Any] = {"errors": {}}
+    try:
+        out["chrome"] = driver.chrome.script(ACTIVATION_JS)
+    except Exception as exc:        # noqa: BLE001
+        out["errors"]["chrome"] = _failed(exc)
+    try:
+        out["content"] = driver.eval(CONTENT_ACTIVATION_JS)
+    except Exception as exc:        # noqa: BLE001
+        out["errors"]["content"] = _failed(exc)
+    out["click_ack"] = getattr(driver, "last_click_ack", None)
     if not out["errors"]:
         del out["errors"]
     return out

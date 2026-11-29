@@ -42,6 +42,10 @@ class FakeChrome:
         if script == select_twin.CLOSE_JS:
             d.popup = "closed"
             return {"state": "closed"}
+        if script == _popup_evidence.ACTIVATION_JS:
+            if d.activation_fails:
+                raise RuntimeError("chrome is gone")
+            return {"active_window": d.active, "window_has_focus": d.active, "browsing_context_is_active": d.active}
         if script == select_twin.POPUP_STATE_JS:
             return {"state": d.popup}
         if script == select_twin.MEASURE_JS:
@@ -55,8 +59,10 @@ class FakeChrome:
 class FakeDriver:
     """A browser that opens the dropdown of the selects named in ``opens`` and answers the reads of the twin with fixed numbers."""
 
-    def __init__(self, kind: str = "ours", opens=("top", "frame"), shift: float = 0.0, frame_fails: bool = False) -> None:
+    def __init__(self, kind: str = "ours", opens=("top", "frame"), shift: float = 0.0, frame_fails: bool = False, active: bool = True, activation_fails: bool = False) -> None:
         self.kind, self.opens, self.shift, self.frame_fails = kind, set(opens), shift, frame_fails
+        self.active, self.activation_fails = active, activation_fails
+        self.events: list = []        # what the driver was asked, in order: "activation" and "click"
         self.now = 0.0
         self.popup = "closed"
         self.last_click = None
@@ -70,6 +76,11 @@ class FakeDriver:
                 "real_screen_contentsScaleFactor": 1.0, "real_screen_defaultCSSScaleFactor": SCALE, "real_displayDPI": 144.0}
 
     def eval(self, expression: str) -> Any:
+        if expression == _popup_evidence.CONTENT_ACTIVATION_JS:
+            self.events.append("activation")
+            if self.activation_fails:
+                raise RuntimeError("the page is gone")
+            return {"hasFocus": self.active, "visibilityState": "visible" if self.active else "hidden"}
         return {"select": SELECT_BOX, "iframe": IFRAME_BOX, "mozInnerScreen": TOP_INNER, "scroll": [0, 0]}
 
     def eval_in_frame(self, expression: str) -> Any:
@@ -78,6 +89,7 @@ class FakeDriver:
         return {"select": FRAME_SELECT_BOX, "mozInnerScreen": FRAME_INNER, "scroll": [0, 0]}
 
     def click(self, x: float, y: float) -> None:
+        self.events.append("click")
         self.last_click = {"point": [x, y], "unit": "CSS pixels of the page, as page.mouse.click sends them", "device": [x * SCALE, y * SCALE]}
         name = "top" if y < 100 else "frame"
         if name in self.opens:
@@ -297,3 +309,55 @@ def test_the_evidence_folder_is_the_one_every_job_uploads():
     assert _popup_evidence.EVIDENCE_FOLDER == _watchdog_log.EVIDENCE_FOLDER
     diagnostics = _popup_evidence.Diagnostics(CASE, "retail")
     assert diagnostics.path({"RUNNER_TEMP": "/runner/tmp"}) == Path("/runner/tmp") / "invpw-evidence" / "popup-diagnostics" / ("%s-retail.json" % CASE)
+
+
+# ---- the window's activation and focus at the click --------------------------------------------------------------------------------------------------------------------------------------
+
+ACTIVE = {"chrome": {"active_window": True, "window_has_focus": True, "browsing_context_is_active": True}, "content": {"hasFocus": True, "visibilityState": "visible"}, "click_ack": None}
+
+
+def test_every_select_records_the_activation_and_focus_of_the_window_before_the_click_and_after_it(monkeypatch):
+    monkeypatch.delenv("RUNNER_TEMP", raising=False)
+    driver = FakeDriver(opens=("top",))
+    with pytest.raises(AssertionError) as red:
+        select_twin._steps(NoSites(), driver, CASE)
+    record = _diagnostics_of(str(red.value))
+    assert record["element"] == "frame"
+    assert record["activation_at_click"] == ACTIVE and record["activation_after_click"] == ACTIVE
+    assert driver.events[:3] == ["activation", "click", "activation"], "the first look is taken before the click is sent: %r" % driver.events
+
+
+def test_a_window_that_was_not_active_at_the_click_says_so_for_each_part_in_the_record_of_a_failed_select(monkeypatch):
+    monkeypatch.delenv("RUNNER_TEMP", raising=False)
+    with pytest.raises(AssertionError) as red:
+        select_twin._steps(NoSites(), FakeDriver(opens=(), active=False), CASE)
+    record = _diagnostics_of(str(red.value))
+    assert record["activation_at_click"]["chrome"] == {"active_window": False, "window_has_focus": False, "browsing_context_is_active": False}
+    assert record["activation_at_click"]["content"] == {"hasFocus": False, "visibilityState": "hidden"}
+
+
+def test_the_ack_of_the_click_is_recorded_when_the_driver_has_one_and_none_when_it_has_not():
+    driver = FakeDriver()
+    assert _popup_evidence.look_at_activation(driver)["click_ack"] is None
+    driver.last_click_ack = {"id": 7, "ok": True}
+    assert _popup_evidence.look_at_activation(driver)["click_ack"] == {"id": 7, "ok": True}
+
+
+def test_a_read_of_the_activation_that_fails_is_recorded_and_never_raised():
+    got = _popup_evidence.look_at_activation(FakeDriver(activation_fails=True))
+    assert set(got["errors"]) == {"chrome", "content"} and "RuntimeError: chrome is gone" in got["errors"]["chrome"] and "the page is gone" in got["errors"]["content"], got
+    assert "chrome" not in got and "content" not in got
+
+
+def test_the_record_of_a_run_that_passes_has_the_activation_of_each_select(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    select_twin._steps(NoSites(), FakeDriver(), CASE)
+    saved = json.loads(next(Path(tmp_path).rglob("*.json")).read_text(encoding="utf-8"))
+    for name in ("top", "frame"):
+        assert saved["elements"][name]["activation_at_click"] == ACTIVE and saved["elements"][name]["activation_after_click"] == ACTIVE, name
+
+
+def test_the_chrome_script_reads_the_four_things_the_diagnosis_names():
+    for needle in ("Services.focus.activeWindow === win", "win.document.hasFocus()", "win.gBrowser.selectedBrowser.browsingContext.isActive"):
+        assert needle in _popup_evidence.ACTIVATION_JS, needle
+    assert "document.hasFocus()" in _popup_evidence.CONTENT_ACTIVATION_JS and "document.visibilityState" in _popup_evidence.CONTENT_ACTIVATION_JS
