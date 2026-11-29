@@ -131,6 +131,29 @@ def verdict(js: str, data: Dict[str, Any], runs_on_retail: bool, where: str) -> 
     return problems
 
 
+def async_problems(js: str, data: Dict[str, Any], runs_on_retail: bool, where: str) -> List[str]:
+    """Code that runs on retail or stock Firefox and synthesizes input from chrome must say ``isAsyncEnabled: true`` in the options of the call.
+
+    With the default (false) the event goes through ``widget->DispatchEvent`` and never through APZ (nsContentUtils.cpp 10552-10560 at FIREFOX_159_0_RELEASE), has no layers id, and
+    ``EventStateManager::DispatchCrossProcessEvent`` (EventStateManager.cpp 2199) gives it to the top process: a frame in another process never gets it. The options dictionary is the
+    parameter whose type ends in ``Options`` in the extracted signature; it has to be a literal that carries the field as ``true``."""
+    if not runs_on_retail:
+        return []
+    methods, problems = data["mozilla"]["window"]["methods"], []
+    for m in _SYNTH.finditer(js):
+        params = methods.get(m.group(1), {}).get("params", [])
+        index = next((i for i, p in enumerate(params) if p[1].endswith("Options")), None)
+        if index is None:
+            continue
+        args = _call_args(js, m.end() - 1)
+        options = args[index] if index < len(args) else ""
+        if not re.search(r"\bisAsyncEnabled\s*:\s*true\b", options):
+            problems.append("%s: %s is called without isAsyncEnabled: true in its options (%r): the event goes through the widget, has no layers id, and reaches the top process instead of a frame in "
+                            "another process. Add isAsyncEnabled: true to the options literal (Mozilla's EventUtils.js asyncEnabled sets it); rule: input synthesized from chrome on retail or stock "
+                            "reaches a frame of another process" % (where, m.group(1), options))
+    return problems
+
+
 def _strings(tree: ast.AST) -> List[Tuple[int, str]]:
     """The string constants of a module, docstrings left out (a docstring is prose that may name what a test refuses)."""
     docs = set()
@@ -182,7 +205,9 @@ def scan(parsed: Dict[Path, ast.AST], data: Dict[str, Any]) -> Tuple[List[str], 
     for path, tree in parsed.items():
         for line, text in _strings(tree):
             seen += len(calls_in(text, data))
-            problems += verdict(text, data, path in retail, "%s:%d" % (path.relative_to(ROOT).as_posix(), line))
+            where = "%s:%d" % (path.relative_to(ROOT).as_posix(), line)
+            problems += verdict(text, data, path in retail, where)
+            problems += async_problems(text, data, path in retail, where)
     return problems, seen
 
 
@@ -283,3 +308,28 @@ def test_the_send_js_of_the_retail_reference_is_mozillas_synthesizemouseevent_wi
     assert {"button", "clickCount", "inputSource"} <= fields, calls
     assert verdict(_retail_reference.SEND_JS, data, True, "SEND_JS") == []
     assert "windowUtils.sendMouseEvent" not in _retail_reference.SEND_JS
+
+
+def test_the_old_send_js_without_the_async_field_is_red_and_it_is_green_with_it():
+    old = ("win.synthesizeMouseEvent(type, b.left + x, b.top + y, {button, clickCount: clicks, modifiers: 0, inputSource: 1}, "
+           "{ignoreRootScrollFrame: false, isDOMEventSynthesized: true});")
+    problems = async_problems(old, api(), True, "old")
+    assert len(problems) == 1 and "isAsyncEnabled: true" in problems[0] and "synthesizeMouseEvent" in problems[0], problems
+    assert async_problems(old.replace("isDOMEventSynthesized: true", "isDOMEventSynthesized: true, isAsyncEnabled: true"), api(), True, "new") == []
+    assert len(async_problems(old.replace("isDOMEventSynthesized: true", "isAsyncEnabled: false"), api(), True, "false")) == 1
+    assert len(async_problems("win.synthesizeMouseEvent('mousemove', 1, 2, {button: 0}, opts);", api(), True, "variable")) == 1
+    assert len(async_problems("win.synthesizeMouseEvent('mousemove', 1, 2, {button: 0});", api(), True, "none")) == 1
+
+
+def test_code_that_drives_only_our_engine_is_not_asked_for_the_async_field():
+    assert async_problems("win.synthesizeMouseEvent('mousemove', 1, 2, {button: 0}, {});", api(), False, "ours") == []
+
+
+def test_the_async_field_is_a_field_of_mozillas_options_in_the_extracted_data():
+    assert "isAsyncEnabled" in api()["mozilla"]["window"]["dictionaries"]["SynthesizeMouseEventOptions"]
+
+
+def test_the_send_js_of_the_retail_reference_reaches_a_frame_of_another_process():
+    import _retail_reference
+
+    assert async_problems(_retail_reference.SEND_JS, api(), True, "SEND_JS") == []
