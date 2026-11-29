@@ -20,9 +20,11 @@ prints both records whole. A stock browser that cannot be driven (no Marionette,
 """
 from __future__ import annotations
 
+import fnmatch
 import importlib
 import json
 import os
+import re
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -210,3 +212,50 @@ def differences(stock: Any, ours: Any, tolerances: Dict[str, float] = None, path
     elif stock != ours:
         out.append("%s: stock %r, ours %r" % (path, stock, ours))
     return out
+
+
+#: The two reasons a field of a stock twin's record can be left out of the comparison with stock (the retail capture of the case decides it instead).
+IN_PROCESS_FRAME = "in-process frame in stock"
+SYNTHETIC_DRAG = "synthetic drag in stock"
+REASONS = {
+    IN_PROCESS_FRAME: "stock Playwright's Firefox sets fission.webContentIsolationStrategy=0, so its cross-site frame shares the top's process and ours is in another process: a field that depends on "
+                      "the frame being in another process is not what stock reads",
+    SYNTHETIC_DRAG: "stock's drag is Juggler's synthetic one: no OLE drag loop, so no timer-driven drag event and no buttons held, and nothing a real drag has beyond the events themselves",
+}
+
+
+def canonical(path: str, root: str) -> str:
+    """``path`` of a difference less its root, with every list index as ``[]``: ``drag drop.top.once[3].buttons`` is ``top.once[].buttons`` for the root ``drag drop``."""
+    rest = path[len(root):].lstrip(".") if path.startswith(root) else path
+    return re.sub(r"\[\d+\]", "[]", rest)
+
+
+def leaf_paths(node: Any, prefix: str = "") -> List[str]:
+    """The canonical path of every leaf of a record (what a declared field has to name to exist in it)."""
+    if isinstance(node, dict):
+        return [p for k, v in node.items() for p in leaf_paths(v, "%s.%s" % (prefix, k) if prefix else str(k))] or [prefix]
+    if isinstance(node, list):
+        return [p for v in node for p in leaf_paths(v, prefix + "[]")] or [prefix + "[]"]
+    return [prefix]
+
+
+def stale_entries(declared: Mapping[str, str], *records: Any) -> List[str]:
+    """The declared fields (a pattern of canonical paths, ``*`` for any run of characters) that name nothing in any of ``records``, and the reasons that are not one of ``REASONS``."""
+    paths = [p for record in records for p in leaf_paths(record)]
+    out = ["%s names no field of the record" % field for field in declared if not any(fnmatch.fnmatchcase(p, field) for p in paths)]
+    return out + ["%s has the reason %r, which is not one of %s" % (field, why, sorted(REASONS)) for field, why in declared.items() if why not in REASONS]
+
+
+def split_differences(stock: Any, ours: Any, declared: Mapping[str, str], tolerances: Dict[str, float] = None, path: str = "") -> Tuple[List[str], List[str]]:
+    """``(red, recorded)``: the differences of ``differences`` split by the declared list of the twin. A difference at a declared field is recorded (with its reason, for the report) and does not
+    decide the verdict; every other one is red. ``declared`` maps a pattern of canonical paths (``canonical``) to one of ``REASONS``."""
+    red: List[str] = []
+    recorded: List[str] = []
+    for difference in differences(stock, ours, tolerances, path):
+        where = canonical(difference.split(": ", 1)[0], path)
+        why = next((reason for field, reason in declared.items() if fnmatch.fnmatchcase(where, field)), None)
+        if why is None:
+            red.append(difference)
+        else:
+            recorded.append("%s [recorded, not compared: %s]" % (difference, why))
+    return red, recorded

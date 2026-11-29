@@ -20,6 +20,10 @@ window size and scale; ours must read what stock reads, step by step. No expecte
      viewport's bottom edge and then 24 above it: whether it was requested at each. The server's own record of requests says what was asked (the requests of each browser have a path of their own). The
      "not yet" side is watched for 1.5 s, the "near" side is waited for up to 6 s; ours equals stock's in every one of them.
 
+THE TWIN RULE (``DECLARED``): stock's cross-site frame is in the top's process (stock Playwright's Firefox sets ``fission.webContentIsolationStrategy=0``) and ours is not. A field of a step that
+depends on that is in the record and not compared with stock, and the retail capture decides it. Nothing is declared yet: ``box`` (the size of ``boundingClientRect``) is compared. Moving it is one
+line of ``DECLARED`` (``"steps.*.box*": IN_PROCESS_FRAME``), and ``recorded_differences`` of the report lists what differs there.
+
 The record also has the scales of each browser (page and chrome ``devicePixelRatio``, and the real scale of the screen from chrome scope).
 
 The engine that answers these values is not released yet: with a matrix moved and a rect not moved, the readings and the lazy loads differ from stock's, so this test is RED there, on purpose.
@@ -30,7 +34,7 @@ from typing import Any, Dict, List
 
 import pytest
 from _fission_frames import Sites, wait_frame
-from _stock_twin import Chrome, both, differences, run_twin
+from _stock_twin import Chrome, both, run_twin, split_differences
 from _window_origin import CASES, DEADLINE_S, observe, settled, wait_for
 
 pytestmark = pytest.mark.e2e
@@ -42,6 +46,9 @@ LAZY_TOP = 4000
 #: One CSS pixel: scroll and boxes are snapped to device pixels.
 TOLERANCE_PX = 1.0
 WATCH_S = 1.5
+#: The fields of a step of the intersection record that are recorded and not compared with stock, with the reason (``_stock_twin.REASONS``): a pattern of canonical paths of ``measured``
+#: (``steps.*.box*``), and ``IN_PROCESS_FRAME`` or ``SYNTHETIC_DRAG``. Empty for now: the boundingClientRect of the observer's entry (``box``) is compared.
+DECLARED: Dict[str, str] = {}
 NEAR_WAIT_S = 6
 
 TOP_IO = """<!doctype html><meta charset=utf-8><title>io</title>
@@ -159,11 +166,14 @@ def _twin(case: str, firefox_binary: str, monkeypatch, steps) -> Any:
     return stock, ours
 
 
+TOLERANCES = {"ratio": TOLERANCE_PX / FRAME_SIZE + 0.001, "inter_y": TOLERANCE_PX, "inter_h": TOLERANCE_PX, "top": TOLERANCE_PX, "viewport_height": 0.0}
+
+
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_the_intersection_of_a_frame_of_another_site_is_what_stock_reads(firefox_binary, monkeypatch, case):
+def test_the_intersection_of_a_frame_of_another_site_is_what_stock_reads(firefox_binary, monkeypatch, case, record_property):
     stock, ours = _twin(case, firefox_binary, monkeypatch, _intersection)
-    differing = differences(stock["measured"], ours["measured"],
-                            {"ratio": TOLERANCE_PX / FRAME_SIZE + 0.001, "inter_y": TOLERANCE_PX, "inter_h": TOLERANCE_PX, "top": TOLERANCE_PX, "viewport_height": 0.0}, "measured")
+    differing, recorded = split_differences(stock["measured"], ours["measured"], DECLARED, TOLERANCES, "measured")
+    record_property("recorded_differences", "\n".join(recorded))
     assert not differing, (
         "%s: what the frame of another site reads of the scrolled top is not what stock reads (a step reads the ratio, isIntersecting, rootBounds and the intersection rectangle):\n  %s%s"
         % (case, "\n  ".join(differing), both(case, stock, ours)))
@@ -172,7 +182,7 @@ def test_the_intersection_of_a_frame_of_another_site_is_what_stock_reads(firefox
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_a_lazy_frame_loads_when_it_does_on_stock(firefox_binary, monkeypatch, case):
     stock, ours = _twin(case, firefox_binary, monkeypatch, _lazy)
-    differing = differences(stock["measured"], ours["measured"], {}, "measured")
+    differing = split_differences(stock["measured"], ours["measured"], {}, {}, "measured")[0]
     assert not differing, (
         "%s: a lazy frame is requested at another distance than on stock (requested or not, at the four distances):\n  %s%s"
         % (case, "\n  ".join(differing), both(case, stock, ours)))

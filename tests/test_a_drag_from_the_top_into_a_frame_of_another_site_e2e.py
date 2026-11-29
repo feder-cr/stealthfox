@@ -13,10 +13,14 @@ site holds a draggable box at its top left, a drop box in the top document (120x
 on a fresh load of the page, to the centre of the drop box of the top document (80, 260). Both pages record every drag event they hear (``_drag_record``): for ``dragstart`` and ``drag``
 at the source, ``dragenter``, ``dragover``, ``dragleave`` and ``drop`` where the drag goes, and ``dragend`` at the source, the type, the target's id, the id of the element under the cursor, the
 client and screen points, ``buttons``, ``mozInputSource``, ``dataTransfer.types``, ``effectAllowed``, ``dropEffect``, ``mozUserCancelled``, whether ``mozSourceNode`` is null and ``isTrusted``;
-that ``drag`` fired at the source at least once (its count is timer-driven, as dragover's: in the record, not in the verdict); the ``dragend`` point; and ``dragend``'s client point less the last ``drag``'s (a drag whose end point is moved by the offset reads a ``dragend``
-that is not where the drag was last seen: stock's difference is whatever it is, and ours is the same, exactly).
+the ``dragend`` point; and ``dragend``'s client point less the last ``drag``'s.
 
-Ours equals stock in every field that is the same on every machine, within one CSS pixel in a client point, and through the relation of the screen point to the client point (stock's window
+THE TWIN RULE (``_drag_record.DECLARED``): stock's frame is in-process (stock Playwright's Firefox sets ``fission.webContentIsolationStrategy=0``) and its drag is Juggler's synthetic one, so
+the buttons, ``drag`` at the source (count and presence), the ``dragend`` point less the last ``drag`` and, in the frame, ``effectAllowed``, ``dropEffect`` and ``mozSourceNode`` are in the record
+and NOT compared with stock: the report of the test lists what differs there (``recorded_differences``), and the retail capture (the round ``drag`` of the core's window-geometry workflow) decides
+them. Routing and targets, client points, ``rel``, types, trusted, the input source, and the effects of the top document are compared.
+
+Ours equals stock in every compared field, within one CSS pixel in a client point, and through the relation of the screen point to the client point (stock's window
 stands where it stands and ours where it declares, so the screen numbers themselves are in the record and not in the verdict; ``_drag_record`` says why, field by field). The record also has
 the scales of each browser (page and chrome ``devicePixelRatio``, and the real scale of the screen from chrome scope), printed when it differs.
 
@@ -28,7 +32,7 @@ from __future__ import annotations
 from typing import Any, Dict, Tuple
 
 import pytest
-from _drag_record import RECORDER_JS, read_events, read_record, verdict
+from _drag_record import RECORDER_JS, read_events, read_record, recorded, verdict
 from _fission_frames import Sites, wait_frame
 from _stock_twin import Chrome, run_twin
 from _window_origin import CASES, DEADLINE_S, wait_for
@@ -105,12 +109,13 @@ def _steps(sites, page, chrome: Chrome) -> Dict[str, Any]:
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_a_drag_from_the_top_into_a_frame_of_another_site_ends_as_on_stock(firefox_binary, monkeypatch, case):
+def test_a_drag_from_the_top_into_a_frame_of_another_site_ends_as_on_stock(firefox_binary, monkeypatch, case, record_property):
     monkeypatch.setenv("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")      # the chrome-scope reads of the record
     with Sites() as sites:
         sites.route("A", "/page", lambda handler: TOP % sites.url("B", "/drop"))
         sites.route("B", "/drop", FRAME)
         stock, ours = run_twin(case, firefox_binary, lambda page, chrome: _steps(sites, page, chrome))
     for kind in DROPS:
+        record_property("recorded_differences_%s" % kind, "\n".join(recorded(stock["measured"][kind], ours["measured"][kind], "%s drop" % kind)))
         message = verdict(case, kind, stock["measured"][kind], ours["measured"][kind])
         assert not message, message
