@@ -1,4 +1,3 @@
-import faulthandler
 import http.server
 import os
 import random
@@ -10,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import _stack_watchdog
 from _servers import LocalServer
 from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a_test_made_are_closed_with_it  # noqa: F401  (autouse)
 
@@ -95,13 +95,13 @@ def pytest_runtest_setup(item):
         return
     handle = _watchdog_open()
     if handle is not None:
-        handle.write("\n--- %s ---\n" % item.nodeid)
-        faulthandler.dump_traceback_later(_WATCHDOG_S, repeat=True, file=handle)
+        # A Python thread that holds the GIL, not faulthandler.dump_traceback_later: that one copies the frames of every thread without the GIL and crashed a worker (tests/_stack_watchdog.py).
+        _stack_watchdog.arm(item.nodeid, _WATCHDOG_S, file=handle)
 
 
 def pytest_runtest_teardown(item, nextitem):
     if _watchdog_handle is not None:
-        faulthandler.cancel_dump_traceback_later()
+        _stack_watchdog.cancel()
 
 
 @pytest.hookimpl(wrapper=True)
@@ -129,7 +129,7 @@ def pytest_collection_modifyitems(config, items):
 def pytest_unconfigure(config):
     global _watchdog_handle
     if _watchdog_handle is not None:
-        faulthandler.cancel_dump_traceback_later()
+        _stack_watchdog.cancel()
         _watchdog_handle.close()
         _watchdog_handle = None
 
