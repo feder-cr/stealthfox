@@ -25,6 +25,15 @@ VISITS = tuple((dpr, seed) for dpr in gate.DPRS for seed in gate.SEEDS)
 SMALL = {dpr: 6 for dpr in gate.DPRS}
 
 
+@pytest.fixture(autouse=True)
+def no_declared_differences(tmp_path_factory, monkeypatch):
+    """The visits of these tests are fake pages: the real rows of ci/ab-oracle-expected.json (what the persona seeds 6 and 63 read) are not theirs. The rows are tested in
+    tests/test_ab_oracle_declared_differences.py."""
+    empty = tmp_path_factory.mktemp("declared") / "ab-oracle-expected.json"
+    empty.write_text(json.dumps({"format": ab.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    monkeypatch.setattr(ab, "EXPECTED_FILE", empty)
+
+
 def items(seed=11):
     """A visit of the page: nested objects, an image, a list, and a diag. value. The visit of seed 0 also has the second launch on a reused profile, under relaunch."""
     out = {
@@ -280,7 +289,7 @@ def test_a_run_whose_engine_cannot_be_fetched_is_red_and_says_why(tmp_path, monk
         raise RuntimeError("the release index is down")
 
     monkeypatch.setattr(ab, "fetch_published", broken)
-    rc = ab.run("cand", tmp_path / "cand.seal.json", "leg", tmp_path / "out", "firefox-68")
+    rc = ab.run("cand", tmp_path / "cand.seal.json", "linux-x86_64", tmp_path / "out", "firefox-68")
     out = capsys.readouterr().out
     assert rc == 1 and "FAIL RuntimeError: the release index is down" in out
     assert (tmp_path / "out" / "diff.json").is_file()
@@ -563,7 +572,7 @@ def test_a_pull_request_that_touches_no_oracle_runs_the_default_seeds():
 
 
 @pytest.mark.parametrize("path,only", [
-    ("scripts/ci_host_gate.py", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/exceptions.json", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/page/index.html", "AB_ORACLE_PR_SEEDS"),
+    ("scripts/ci_host_gate.py", "AB_ORACLE_PR_SEEDS"), ("ci/ab-oracle-expected.json", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/exceptions.json", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/page/index.html", "AB_ORACLE_PR_SEEDS"),
     ("tests/test_ab_oracle.py", "AB_ORACLE_PR_SEEDS"), ("tests/test_ab_oracle_e2e.py", "AB_ORACLE_PR_SEEDS"),
     ("scripts/ci_ab_network.py", "AB_NETWORK_PR_SEEDS"), ("ci/ab-network-volatile.json", "AB_NETWORK_PR_SEEDS"), ("tests/test_ab_network_e2e.py", "AB_NETWORK_PR_SEEDS"),
     ("scripts/ci_ab_host.py", "AB_HOST_PR_SEEDS"), ("ci/ab-host-expected.json", "AB_HOST_PR_SEEDS"), ("tests/test_ab_host.py", "AB_HOST_PR_SEEDS"),

@@ -29,6 +29,13 @@ the two values and the seed. It is also red when a visit is missing on one side,
 visit compares fewer leaves than MIN_LEAVES says: a page that dumped less than the host gate's
 own reference would pass anything.
 
+DECLARED DIFFERENCES. ci/ab-oracle-expected.json (format ab-oracle-expected/1) lists, one row per os x seed x dpr x leaf, the differences between the published engine and the candidate that a
+release is known to make, each with the two values and the reason. They are applied to the A/B only, never to the A/A (the engine against itself has none). A difference is allowed only
+when a row matches it exactly: the same os (the leg's), seed, dpr and leaf, and both values. Any other difference is red, and so is a row that does not show in the run (its os, a visit the
+run made, and no matching difference): it is STALE and the verdict says "remove it". The rows say what the published engine reads and what the candidate reads, never a tag: when the published set
+moves to the release that holds the candidate's work, the two sides agree on those leaves, every row is stale, and the stale check forces them out. A row for a visit this run did not make (another
+shard, another seed set) is not judged here.
+
     python ci_ab_oracle.py run <candidate-firefox> --candidate-seal gate.seal.json \\
         --leg linux-x86_64 --out ab-oracle [--engine-tag <the set's tag>] [--seed-set candidate|final] [--shard i/n]
     python ci_ab_oracle.py run --published-binary <firefox> --leg linux-x86_64 --out ab-oracle --limit 2   (the A/A alone)
@@ -89,6 +96,12 @@ import ci_published_set as published_set  # noqa: E402
 import persona_cover as personas  # noqa: E402
 
 FORMAT = "ab-oracle/1"
+EXPECTED_FORMAT = "ab-oracle-expected/1"
+EXPECTED_FILE = Path(__file__).resolve().parents[1] / "ci" / "ab-oracle-expected.json"
+#: What a row of the file has, and nothing else.
+EXPECTED_KEYS = ("id", "os", "seed", "dpr", "leaf", "published", "candidate", "reason")
+#: The legs the gate runs, and the os a row names for each.
+LEG_OS = {"linux-x86_64": "linux", "win-x86_64": "windows"}
 #: The control side is the PUBLISHED SET (scripts/ci_published_set.py): the wrapper the index published last, the core that wrapper pins, and the engine that core's seal pins, in a venv
 #: of their own. The variable names that venv's python; the job sets it (or the oracle's test makes the venv from the run's wheelhouse). No tag is written in this file: the engine the
 #: candidate is held to is the one the set carries, so a new release is the new baseline.
@@ -198,8 +211,68 @@ def tab_crashes(leaves: dict) -> list:
     return [(launch, f.get("error"), f.get("step")) for (_second, launch), f in sorted(found.items())]
 
 
+def os_of_leg(leg: str) -> str:
+    """The os a row of the declared differences names for this leg ("linux-x86_64" is linux, "win-x86_64" is windows); any other leg is refused."""
+    if leg not in LEG_OS:
+        raise SystemExit("--leg is one of %s, not %r: the declared differences are per os" % ("/".join(sorted(LEG_OS)), leg))
+    return LEG_OS[leg]
+
+
+def load_expected(path: Path | None = None) -> list:
+    """The rows of ci/ab-oracle-expected.json (EXPECTED_FILE when no path is given). Refused: another format, a row that does not have exactly EXPECTED_KEYS, an os that is not
+    linux or windows, an empty reason, two rows with one id or with one (os, seed, dpr, leaf)."""
+    path = Path(path or EXPECTED_FILE)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("format") != EXPECTED_FORMAT:
+        raise SystemExit("%s is not an %s file" % (path, EXPECTED_FORMAT))
+    rows, ids, places = document["differences"], set(), set()
+    for row in rows:
+        if sorted(row) != sorted(EXPECTED_KEYS):
+            raise SystemExit("%s: the row %r has the keys %s, it must have exactly %s" % (path, row.get("id"), sorted(row), sorted(EXPECTED_KEYS)))
+        if row["os"] not in LEG_OS.values():
+            raise SystemExit("%s: the row %r names the os %r, it is linux or windows" % (path, row["id"], row["os"]))
+        if not str(row["reason"]).strip():
+            raise SystemExit("%s: the row %r has no reason" % (path, row["id"]))
+        place = (row["os"], row["seed"], row["dpr"], row["leaf"])
+        if row["id"] in ids or place in places:
+            raise SystemExit("%s: the row %r is declared twice (by id, or by os, seed, dpr and leaf)" % (path, row["id"]))
+        ids.add(row["id"])
+        places.add(place)
+    return rows
+
+
+def _same_value(a, b) -> bool:
+    """Equal as JSON says it (1 is not true, a list is its elements in order)."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def declared_covers(entry: dict, os_name: str, diff: dict) -> bool:
+    """A row covers a difference only when os, seed, dpr, leaf and BOTH values are the row's."""
+    return (entry["os"] == os_name and entry["seed"] == diff["seed"] and entry["dpr"] == diff["dpr"] and entry["leaf"] == diff["leaf"]
+            and _same_value(entry["published"], diff["a"]) and _same_value(entry["candidate"], diff["b"]))
+
+
+def apply_declared(differences: list, declared: list, os_name: str, seen: set, expected) -> tuple:
+    """(the differences no row covers, the differences the rows cover with the id of the row, the stale rows).
+
+    A row is judged only when it names this os and a visit this run asked for and both sides have (`seen`); it is stale when no difference of the run is exactly its own."""
+    left, covered, stale = list(differences), [], []
+    for entry in declared:
+        visit = (entry["dpr"], entry["seed"])
+        if entry["os"] != os_name or visit not in expected or visit not in seen:
+            continue
+        hit = [d for d in left if declared_covers(entry, os_name, d)]
+        if not hit:
+            stale.append(entry)
+        for d in hit:
+            left.remove(d)
+            covered.append(dict(d, id=entry["id"]))
+    return left, covered, stale
+
+
 def compare_visits(a: dict, b: dict, noise: list, min_leaves: dict | None = None,
-                   expected: tuple | None = None, relaunch: tuple | None = None) -> dict:
+                   expected: tuple | None = None, relaunch: tuple | None = None,
+                   declared: list | None = None, os_name: str | None = None) -> dict:
     """a and b map (dpr, seed) to the items of that visit (as the dump returns them).
 
     Returns the report: {"verdict": "green"|"red", "problems": [str], "differences":
@@ -208,7 +281,12 @@ def compare_visits(a: dict, b: dict, noise: list, min_leaves: dict | None = None
     fewest leaves a visit of that dpr may compare; `expected` is the visits both sides must have
     (default: every seed at every DPR of the host gate). `relaunch` is the visits that were launched twice on one profile (default: those of RELAUNCH_SEED among the expected ones): each side must have the
     second launch's leaves (prefix `relaunch.`) in them, as many as the floor, counted apart (report["relaunch"]), and a side must not have them in a visit that
-    was not asked to."""
+    was not asked to.
+
+    `declared` is the rows of ci/ab-oracle-expected.json, applied only with the `os_name` of the leg: the A/B passes them, the A/A never does. A difference that a row covers exactly
+    is not a problem and is listed in report["declared"] with the row's id; a row that this run does not show is a problem (stale) and its id is in report["stale"]."""
+    if declared and os_name is None:
+        raise ValueError("declared differences are per os: say which (os_name)")
     min_leaves = MIN_LEAVES if min_leaves is None else min_leaves
     if expected is None:
         expected = tuple((dpr, seed) for dpr in gate.DPRS for seed in gate.SEEDS)
@@ -268,10 +346,14 @@ def compare_visits(a: dict, b: dict, noise: list, min_leaves: dict | None = None
         " (the %d leaves of this visit that the tab could not read, or that only the other side has, are not compared)" % cascade[visit_name(c["dpr"], c["seed"])]
         if visit_name(c["dpr"], c["seed"]) in cascade else "") for c in crashes]
     problems = tab_lines + problems  # the tab crash is the first line of the verdict, before anything it caused
+    covered, stale = [], []
+    if declared:
+        differences, covered, stale = apply_declared(differences, declared, os_name, {k for k in a if k in b}, expected)
+        problems += ["the declared difference %r (%s) does not show in this run: it is stale, remove it" % (e["id"], e["reason"]) for e in stale]
     for d in differences:
         problems.append("seed %d dpr %s %s: %s" % (d["seed"], d["dpr"], d["leaf"], d["what"]))
     return {"verdict": "red" if problems else "green", "problems": problems, "differences": differences, "tab_crashes": crashes,
-            "compared": compared, "relaunch": relaunched, "excused": excused}
+            "compared": compared, "relaunch": relaunched, "excused": excused, "declared": covered, "stale": [e["id"] for e in stale]}
 
 
 # -
@@ -298,8 +380,9 @@ def unpack(document: dict) -> dict:
 
 
 def judge(published: dict, candidate: dict, noise: list, extra_problems=(), expected: tuple | None = None,
-          relaunch: tuple | None = None) -> dict:
-    report = compare_visits(published, candidate, noise, expected=expected, relaunch=relaunch)
+          relaunch: tuple | None = None, declared: list | None = None, os_name: str | None = None) -> dict:
+    """The verdict on two sets of visits. `declared` and `os_name` are the A/B's: the rows of ci/ab-oracle-expected.json and the os of the leg; the A/A is judged without them."""
+    report = compare_visits(published, candidate, noise, expected=expected, relaunch=relaunch, declared=declared, os_name=os_name)
     if extra_problems:
         crashed = [x for x in report["problems"] if x.startswith(TAB_CRASH)]  # a tab that died is named before the exit code of the dump it left
         report["problems"] = crashed + list(extra_problems) + report["problems"][len(crashed):]
@@ -318,6 +401,11 @@ def print_report(report: dict, published: str, other: str = CANDIDATE, title: st
              report["excused"]))
     if report.get("relaunch"):
         print("second launch on a reused profile, leaves per visit: %s" % ", ".join("%s %d" % kv for kv in sorted(report["relaunch"].items())))
+    if report.get("declared"):
+        print("%d differences declared in ci/ab-oracle-expected.json (the A/B only), each one exactly as its row says:" % len(report["declared"]))
+        for d in report["declared"]:
+            print("DECLARED %s seed %d dpr %s leaf %s: %s | %s" % (d["id"], d["seed"], d["dpr"], d["leaf"],
+                                                                 json.dumps(d["a"], sort_keys=True)[:80], json.dumps(d["b"], sort_keys=True)[:80]))
     for d in report["differences"][:PRINT_LIMIT]:
         print("DIFF seed %d dpr %s leaf %s: %s %s | %s %s" % (d["seed"], d["dpr"], d["leaf"], published,
                                                               json.dumps(d["a"], sort_keys=True)[:160],
@@ -477,7 +565,7 @@ def run(candidate: str, candidate_seal: Path, leg: str, out: Path, engine_tag: s
     finally:
         shutil.rmtree(work, ignore_errors=True)
     noise = gate.load_exceptions().get("noise", [])
-    report = judge(dumps[engine_tag], dumps[CANDIDATE], noise, problems, expected=tuple(visits))
+    report = judge(dumps[engine_tag], dumps[CANDIDATE], noise, problems, expected=tuple(visits), declared=load_expected(), os_name=os_of_leg(leg))
     report.update(format=FORMAT, engine=engine_tag, leg=leg, seconds=round(time.time() - started),
                   visits=["%d@%s" % (seed, dpr) for dpr, seed in visits])
     write_json(out / "diff.json", report)
@@ -538,7 +626,7 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
         if candidate is None:
             return 0
         cand, pc = _dump_visits(CANDIDATE, candidate, candidate_seal, leg, visits, work, out, "dump-%s.json" % CANDIDATE)
-        report = judge(first, cand, noise, pc, expected=expected)
+        report = judge(first, cand, noise, pc, expected=expected, declared=load_expected(), os_name=os_of_leg(leg))
         report.update(format=FORMAT, engine=engine_tag, leg=leg, seconds=round(time.time() - started), visits=asked)
         write_json(out / "diff.json", report)
         print_report(report, engine_tag)
@@ -571,7 +659,8 @@ def run_clean(leg: str, out: Path, engine_tag: str, visits: list, published: tup
     return 1 if problems else 0
 
 
-def recompare(directory: Path, engine_tag: str, visits: list | None = None, a_a: bool = False) -> int:
+def recompare(directory: Path, engine_tag: str, visits: list | None = None, a_a: bool = False, leg: str | None = None) -> int:
+    """`leg` (default: the os this runs on) says which rows of the declared differences apply to the A/B; the A/A takes none."""
     visits = select_visits() if visits is None else visits
     published = unpack(json.loads((directory / dump_name(engine_tag)).read_text(encoding="utf-8")))
     if a_a:
@@ -582,7 +671,8 @@ def recompare(directory: Path, engine_tag: str, visits: list | None = None, a_a:
         print_report(report, engine_tag, engine_tag + "-again", "AB ORACLE A/A")
         return 0 if report["verdict"] == "green" else 2
     candidate = unpack(json.loads((directory / ("dump-%s.json" % CANDIDATE)).read_text(encoding="utf-8")))
-    report = judge(published, candidate, gate.load_exceptions().get("noise", []), expected=tuple(visits))
+    leg = leg or ("win-x86_64" if sys.platform == "win32" else "linux-x86_64")
+    report = judge(published, candidate, gate.load_exceptions().get("noise", []), expected=tuple(visits), declared=load_expected(), os_name=os_of_leg(leg))
     report.update(format=FORMAT, engine=engine_tag, visits=["%d@%s" % (seed, dpr) for dpr, seed in visits])
     write_json(directory / "diff.json", report)
     print_report(report, engine_tag)
@@ -628,6 +718,7 @@ def main(argv=None) -> int:
     c.add_argument("--shard")
     c.add_argument("--limit", type=int)
     c.add_argument("--a-a", action="store_true", help="compare the two dumps of the published engine (the control)")
+    c.add_argument("--leg", help="the leg the dumps are of, which says the os of the declared differences (default: this machine's)")
     args = ap.parse_args(argv)
     if args.cmd == "touched":
         import ci_ab_pr_seeds as pr
@@ -639,7 +730,7 @@ def main(argv=None) -> int:
     if args.cmd == "clean":
         return run_clean(args.leg, args.out, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit))
     if args.cmd == "compare":
-        return recompare(args.directory, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit), args.a_a)
+        return recompare(args.directory, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit), args.a_a, args.leg)
     if args.published_seal and not args.published_binary:
         ap.error("--published-seal goes with --published-binary")
     if args.candidate:
