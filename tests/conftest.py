@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import _stack_watchdog
+import _watchdog_log
 from _servers import LocalServer
 from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a_test_made_are_closed_with_it  # noqa: F401  (autouse)
 
@@ -42,9 +43,7 @@ from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a
 # under pytest. A file survives the kill and gets uploaded as an artifact on
 # CI.
 _WATCHDOG_S = float(os.environ.get("INVPW_TEST_WATCHDOG_S", "150"))
-_WATCHDOG_FILE = os.environ.get(
-    "INVPW_TEST_WATCHDOG_FILE",
-    str(Path(tempfile.gettempdir()) / "invpw-e2e-watchdog.log"))
+_WATCHDOG_FILE = _watchdog_log.default_log_path(os.environ, tempfile.gettempdir())
 _watchdog_handle = None
 
 
@@ -60,6 +59,7 @@ def _watchdog_open():
     if _watchdog_handle is not None or _WATCHDOG_S <= 0:
         return _watchdog_handle
     try:
+        os.makedirs(os.path.dirname(_WATCHDOG_FILE) or ".", exist_ok=True)
         _watchdog_handle = open(_WATCHDOG_FILE, "a", buffering=1, encoding="utf-8")
     except OSError:
         # A watchdog that fails the suite over its OWN problem is worse than
