@@ -3,12 +3,12 @@
 Stock Playwright's Firefox sets ``fission.webContentIsolationStrategy=0``, so its cross-site frame shares the top's process; ours is in another process. A field that depends on the frame being in
 another process (or on stock's drag being Juggler's synthetic one) is not what stock reads and so is not compared with stock: the retail capture of the case decides it. The mechanism is
 ``_stock_twin.split_differences`` with a declared list per twin (a pattern of canonical paths of the record, and the reason: ``IN_PROCESS_FRAME`` or ``SYNTHETIC_DRAG``). The twins that have a list:
-the drag twin (``_drag_record.DECLARED``, tested in ``test_the_drag_twin_records_every_event_the_page_reads.py``) and the intersection twin (``DECLARED`` of its file, empty until the verdict of the
-observer says which of its fields depend on the process). The select and the tooltip twins compare with retail, not with stock, and have no list.
+the drag twin (``_drag_record.DECLARED``, tested in ``test_the_drag_twin_records_every_event_the_page_reads.py``) and the intersection twin (``DECLARED`` of its file, the ``box`` of the two steps where the frame is
+fully out of view, which Mozilla's code reads empty in a fission frame). The select and the tooltip twins compare with retail, not with stock, and have no list.
 
 Known-bad input: the old comparison (``differences``) turned every field that differs into a red, so a declared field that differs was red and nothing said why. Green: a declared field that differs is
 recorded with its reason and the verdict stays green; a field that is not declared and differs is red; a list that names a field the record does not have, or a reason that is not one of the two,
-is red; and moving ``boundingClientRect`` of the intersection twin under the rule is one line of its list.
+is red; and the ``boundingClientRect`` of the intersection twin is declared for the out-of-view steps only.
 """
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ pytestmark = pytest.mark.unit
 
 
 def _measured() -> Dict[str, Any]:
-    """The shape of ``measured`` of the intersection twin: the viewport height and, per step, what the observer of the frame read."""
+    """The shape of ``measured`` of the intersection twin: the viewport height and, per step (the names of the twin's own steps), what the observer of the frame read."""
     step = {"top": 100, "isIntersecting": True, "ratio": 1.0, "rootBounds": None, "box": [300, 300], "inter_y": 0, "inter_h": 300}
-    return {"viewport_height": 700, "steps": {"visible": copy.deepcopy(step), "above": dict(copy.deepcopy(step), isIntersecting=False, ratio=0.0, inter_h=0)}}
+    return {"viewport_height": 700, "steps": {name: copy.deepcopy(step) for name, _ in intersection._steps_of(700)}}
 
 
 def test_a_declared_field_that_differs_is_green_and_recorded_with_its_reason():
@@ -69,29 +69,40 @@ def test_a_list_that_names_a_missing_field_or_a_reason_that_is_not_declared_is_r
 
 # ---- the intersection twin -------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-def test_the_intersection_twin_declares_nothing_yet_and_its_list_is_well_formed():
-    assert isinstance(intersection.DECLARED, dict)
-    assert intersection.DECLARED == {}, "boundingClientRect is compared until the verdict of the observer moves it; move it with one line of DECLARED"
-    assert stale_entries(intersection.DECLARED, _measured()) == []
+OUT_OF_VIEW = ("all above", "all below")
 
 
-def test_the_bounding_client_rect_of_the_intersection_is_compared_now_and_moves_with_one_line():
+def test_the_intersection_twin_declares_the_box_of_the_out_of_view_steps_and_its_list_is_well_formed():
+    assert intersection.DECLARED == {"steps.all above.box*": IN_PROCESS_FRAME, "steps.all below.box*": IN_PROCESS_FRAME}, "the box of the steps where the frame is fully out of view is declared, and nothing else"
+    assert stale_entries(intersection.DECLARED, _measured()) == [], "a declared step that the twin does not have is a stale line"
+    names = [name for name, _ in intersection._steps_of(700)]
+    assert all(name in names for name in OUT_OF_VIEW)
+
+
+@pytest.mark.parametrize("step", OUT_OF_VIEW)
+def test_an_empty_bounding_client_rect_of_a_frame_out_of_view_is_recorded_and_not_red(step):
     stock, ours = _measured(), _measured()
-    ours["steps"]["above"]["box"] = [300, 0]
+    ours["steps"][step]["box"] = [0, 0]
     red, recorded = split_differences(stock, ours, intersection.DECLARED, intersection.TOLERANCES, "measured")
-    assert len(red) == 1 and "measured.steps.above.box[1]" in red[0] and recorded == [], (red, recorded)
-    moved = dict(intersection.DECLARED, **{"steps.*.box*": IN_PROCESS_FRAME})
-    assert stale_entries(moved, _measured()) == []
-    red, recorded = split_differences(stock, ours, moved, intersection.TOLERANCES, "measured")
-    assert red == [] and len(recorded) == 1 and IN_PROCESS_FRAME in recorded[0], (red, recorded)
+    assert red == [] and len(recorded) == 2 and all(IN_PROCESS_FRAME in r and step in r for r in recorded), (red, recorded)
+    red_old, _ = split_differences(stock, ours, {}, intersection.TOLERANCES, "measured")
+    assert len(red_old) == 2, "on the old list (nothing declared) the same difference is red"
 
 
-@pytest.mark.parametrize("field,value", [("isIntersecting", False), ("ratio", 0.5), ("rootBounds", {"x": 0}), ("inter_y", 40), ("inter_h", 10), ("top", 140)])
-def test_every_other_field_of_the_intersection_is_red_even_when_the_box_is_moved_under_the_rule(field, value):
+@pytest.mark.parametrize("step", [name for name, _ in intersection._steps_of(700) if name not in OUT_OF_VIEW])
+def test_the_bounding_client_rect_of_a_step_where_the_frame_is_in_view_stays_compared(step):
     stock, ours = _measured(), _measured()
-    ours["steps"]["visible"][field] = value
-    moved = {"steps.*.box*": IN_PROCESS_FRAME}
-    red, _ = split_differences(stock, ours, moved, intersection.TOLERANCES, "measured")
+    ours["steps"][step]["box"] = [300, 0]
+    red, recorded = split_differences(stock, ours, intersection.DECLARED, intersection.TOLERANCES, "measured")
+    assert len(red) == 1 and "measured.steps.%s.box[1]" % step in red[0] and recorded == [], (red, recorded)
+
+
+@pytest.mark.parametrize("step", OUT_OF_VIEW)
+@pytest.mark.parametrize("field,value", [("isIntersecting", False), ("ratio", 0.5), ("rootBounds", {"x": 0}), ("inter_y", 40), ("inter_h", 10), ("top", 140)])
+def test_every_other_field_of_an_out_of_view_step_is_red(step, field, value):
+    stock, ours = _measured(), _measured()
+    ours["steps"][step][field] = value
+    red, _ = split_differences(stock, ours, intersection.DECLARED, intersection.TOLERANCES, "measured")
     assert red and field in red[0], red
 
 

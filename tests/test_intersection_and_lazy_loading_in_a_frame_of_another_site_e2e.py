@@ -21,8 +21,12 @@ window size and scale; ours must read what stock reads, step by step. No expecte
      "not yet" side is watched for 1.5 s, the "near" side is waited for up to 6 s; ours equals stock's in every one of them.
 
 THE TWIN RULE (``DECLARED``): stock's cross-site frame is in the top's process (stock Playwright's Firefox sets ``fission.webContentIsolationStrategy=0``) and ours is not. A field of a step that
-depends on that is in the record and not compared with stock, and the retail capture decides it. Nothing is declared yet: ``box`` (the size of ``boundingClientRect``) is compared. Moving it is one
-line of ``DECLARED`` (``"steps.*.box*": IN_PROCESS_FRAME``), and ``recorded_differences`` of the report lists what differs there.
+depends on that is in the record and not compared with stock, and the retail capture decides it. Declared: ``box`` (the size of ``boundingClientRect``) of the two steps where the frame is fully out of
+view ("all above", "all below"). In Mozilla's code a fission frame scrolled fully out of view reads an empty ``boundingClientRect``: DOMIntersectionObserver.cpp 792-794 returns early when there is no
+in-process root frame, after the transform chain HitTestingTreeNode.cpp 298-328, BrowserChild.cpp 3751-3778 and UnitTransforms.h 343-351; Mozilla's own web-platform meta
+(testing/web-platform/meta/intersection-observer/cross-origin-iframe.sub.html.ini) marks that out-of-view step FAIL under fission. Stock's frame is in-process, so it reads the rectangle, and ours,
+as every retail fission frame, does not. The ``box`` of the steps where the frame is in view stays compared (both sides agree there), and so does every other field of every step.
+``recorded_differences`` of the report lists what differs in the declared fields.
 
 The record also has the scales of each browser (page and chrome ``devicePixelRatio``, and the real scale of the screen from chrome scope).
 
@@ -34,7 +38,7 @@ from typing import Any, Dict, List
 
 import pytest
 from _fission_frames import Sites, wait_frame
-from _stock_twin import Chrome, both, run_twin, split_differences
+from _stock_twin import IN_PROCESS_FRAME, Chrome, both, run_twin, split_differences
 from _window_origin import CASES, DEADLINE_S, observe, settled, wait_for
 
 pytestmark = pytest.mark.e2e
@@ -47,8 +51,11 @@ LAZY_TOP = 4000
 TOLERANCE_PX = 1.0
 WATCH_S = 1.5
 #: The fields of a step of the intersection record that are recorded and not compared with stock, with the reason (``_stock_twin.REASONS``): a pattern of canonical paths of ``measured``
-#: (``steps.*.box*``), and ``IN_PROCESS_FRAME`` or ``SYNTHETIC_DRAG``. Empty for now: the boundingClientRect of the observer's entry (``box``) is compared.
-DECLARED: Dict[str, str] = {}
+#: (``steps.all above.box*``), and ``IN_PROCESS_FRAME`` or ``SYNTHETIC_DRAG``. The boundingClientRect of the observer's entry (``box``) at the two steps where the frame is fully out of view is
+#: the empty rectangle of a fission frame (DOMIntersectionObserver.cpp 792-794, early return with no in-process root frame; HitTestingTreeNode.cpp 298-328, BrowserChild.cpp 3751-3778,
+#: UnitTransforms.h 343-351; Mozilla's web-platform meta cross-origin-iframe.sub.html.ini marks the step FAIL under fission) and the whole rectangle in stock's in-process frame: recorded, and the
+#: retail capture decides it. The step names are those of ``_steps_of``.
+DECLARED: Dict[str, str] = {"steps.all above.box*": IN_PROCESS_FRAME, "steps.all below.box*": IN_PROCESS_FRAME}
 NEAR_WAIT_S = 6
 
 TOP_IO = """<!doctype html><meta charset=utf-8><title>io</title>
