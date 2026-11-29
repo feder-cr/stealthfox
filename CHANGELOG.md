@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.61.0] - 2026-11-29
+
+### Changed
+- Pins invisible-core 71.84.0 on the engine firefox-71 (Firefox 159.0).
+- The window origin is declared by the core, and the screen coordinates a page reads go through it, in the top document and in an
+  out-of-process frame of another site: such a frame used to read the top document's origin without its own position.
+- The end point of a drag is mapped through the window of the drag source, and tooltips and autoscroll open at the real pointer.
+- A popup's position and outer size are set when it opens by Firefox's own rule, and a positioned popup is kept on the declared screen by
+  Firefox's own clamp; the core no longer declares a popup position.
+- The height of the maximized browser chrome follows Firefox's toolbar density rule, and the window frame is computed from the system
+  metrics at the declared scale: at 125% the bar above the page is 106 device pixels, as in retail Firefox 159, where 0.60.0 declared 107.
+- The core accepts exactly the display scales Windows offers (100% to 500%), and refuses a scale the declared screen does not offer.
+
+### Fixed
+- The load of a frame waits for the processes below it, a navigation that does not create a new document no longer releases a frame, and
+  the ready of a page is told once, after its document.
+- Drag and drop driven by the client reaches a frame of another site: the drag has one session, owned by the browser process, as a real
+  drag does; `dragend` ends at the screen point of the declared window, the drag events carry the buttons held, and `drag` fires at the
+  source.
+- A select dropdown opened by a click no longer closes on that click's own release: menus close on the next press or wheel, as with a
+  real mouse, never on a release or a move.
+- `wait_for_selector(state="hidden")` returns at once when nothing matches and never returns a handle, as stock Playwright does.
+- A font face that our text code used after it could be released (a dangling HarfBuzz face pointer) is now held by its own type.
+- Through a UDP proxy, an IPv6 socket reaches its IPv4 relay after the association too.
+
 ## [0.60.0] - 2026-11-27
 
 ### Changed
