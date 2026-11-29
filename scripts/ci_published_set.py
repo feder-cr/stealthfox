@@ -11,7 +11,9 @@ side is a SET, and nothing in it is chosen by hand: the last published `invisibl
     python scripts/ci_published_set.py check                 PyPI's last release against the committed lock: red when they differ (.github/workflows/published-set.yml)
     python scripts/ci_published_set.py install --house DIR --venv DIR [--lock FILE]
                                  OFFLINE and hash-checked: a venv of its own with the gate's third-party lock (DIR/lock.txt), then the two wheels of the set by their hashes
-                                 (`--no-deps`, from DIR: the wheelhouse of the run, whose job downloaded the files this lock names). Prints the venv's python.
+                                 (`--no-deps`, from DIR/published: the wheelhouse of the run, whose job downloaded the files this lock names there). Prints the venv's python.
+                                 DIR itself holds the candidate's wheels of the same two packages (built from core_ref and wrapper_ref, and at an equal version with the SAME
+                                 file names): the set never takes a file of invisible-core or invisible-playwright from DIR, only from DIR/published.
     python scripts/ci_published_set.py verify --python PY    what that python imports is the lock's set, from its own venv and from nowhere else
     python scripts/ci_published_set.py fetch --work DIR      (run BY the set's python) fetches the engine the way a user's core does: its own seal
     python scripts/ci_published_set.py tag                    (run BY the set's python) the tag its seal names
@@ -23,17 +25,26 @@ The candidate's side is untouched: its core is core_ref's, its wrapper is wrappe
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = ROOT / "ci" / "py-lock" / "published.txt"
 GATE_LOCK_PATH = ROOT / "ci" / "py-lock" / "gate.txt"
+#: Where the wheelhouse of the run keeps the two wheels of the published set (the wheelhouse's own folder holds the candidate's wheels of the same names).
+PUBLISHED_DIR = "published"
+#: What install writes in the venv: which wheel of each package it installed (file name, sha256) and the digest of every file of the package as that wheel holds it. verify reads it
+#: and holds it to the lock and to the disk: the lock and the candidate's lock can name the same package at the same version, so a version says nothing of WHICH file is installed.
+RECORD_FILE = "published-set.json"
+RECORD_FORMAT = "published-set-installed/1"
 
 WRAPPER = "invisible-playwright"
 CORE = "invisible-core"
@@ -226,18 +237,97 @@ def clean_env(extra: dict | None = None) -> dict:
 
 
 def install(house: Path, venv: Path, lock: Path = LOCK_PATH, run=subprocess.run) -> Path:
-    """A venv of its own: the gate's third-party lock from the wheelhouse (`house/lock.txt`, the lock of the run), then the two wheels of the set by their hashes.
-    Offline: `--no-index --find-links house`, `--require-hashes` on both; the two are installed `--no-deps` because the first step holds everything they need."""
+    """A venv of its own: the gate's third-party lock from the wheelhouse (`house/lock.txt`, the lock of the run), then the two wheels of the set by their hashes, from
+    `house/published` ONLY. Offline: `--no-index` and `--require-hashes` on both; the two are installed `--no-deps` because the first step holds everything they need.
+
+    The wheelhouse's own folder holds the candidate's wheels of invisible-core and invisible-playwright, built from core_ref and wrapper_ref; at an equal version they have
+    the file names of the published ones, so the published ones live in their own folder and are the only place the second step looks: a wheel of ours taken from the wheelhouse
+    would be the candidate's core in the control's venv, or a hash refused. pip never sees the wheelhouse's folder and `published/` in one call: with two `--find-links` it takes
+    the first local file of a name and fails on a hash mismatch, it does not choose by hash. Then `pip check` over the venv: red, with what pip reports, when a requirement of
+    the two wheels is not met."""
     parse_lock(lock.read_text(encoding="utf-8"))  # a lock that does not read is no install
     house_lock = house / "lock.txt"
     if not house_lock.is_file():
         raise FileNotFoundError("the wheelhouse %s has no lock.txt (the gate's lock): it is not a py-deps wheelhouse" % house)
+    published = house / PUBLISHED_DIR
+    if not published.is_dir():
+        raise FileNotFoundError("the wheelhouse %s has no %s/ folder: the two wheels of the published set (the files ci/py-lock/published.txt names) are kept there, "
+                                "apart from the candidate's wheels of the same names" % (house, PUBLISHED_DIR))
+    parsed = parse_lock(lock.read_text(encoding="utf-8"))
+    chosen = {name: published_wheel(published, name, *parsed[key]) for key, name in (("core", CORE), ("wrapper", WRAPPER))}
     run([sys.executable, "-m", "venv", str(venv)], check=True)
     python = str(venv_python(venv))
-    base = [python, "-m", "pip", "install", "--quiet", "--no-index", "--find-links", str(house), "--require-hashes"]
-    run(base + ["-r", str(house_lock)], check=True, env=clean_env())
-    run(base + ["--no-deps", "-r", str(lock)], check=True, env=clean_env())
+    base = [python, "-m", "pip", "install", "--quiet", "--no-index", "--require-hashes"]
+    run(base + ["--find-links", str(house), "-r", str(house_lock)], check=True, env=clean_env())
+    run(base + ["--find-links", str(published), "--no-deps", "-r", str(lock)], check=True, env=clean_env())
+    # `--no-deps` installs the two wheels without looking at what they declare: pip check does, over the whole venv (the third-party lock and the two wheels).
+    checked = run([python, "-m", "pip", "check"], capture_output=True, text=True, env=clean_env())
+    if checked.returncode != 0:
+        raise RuntimeError("pip check of the published set's venv %s is red (the requirements of the published wheels are not met by the wheelhouse's dependencies): %s"
+                           % (venv, (checked.stdout + checked.stderr).strip()[-1500:]))
+    write_record(venv, chosen)
     return venv_python(venv)
+
+
+def file_digest(data: bytes) -> str:
+    """The digest of a file as a wheel's RECORD writes it: `sha256=<urlsafe base64, no padding>`."""
+    return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+
+
+def published_wheel(published: Path, name: str, version: str, hashes: list) -> tuple:
+    """(path, sha256) of the wheel of `name` `version` in `published` whose sha256 is one the lock holds. FileNotFoundError names what was there and what the lock holds."""
+    stem = name.replace("-", "_").lower() + "-" + version + "-"
+    seen = []
+    for path in sorted(published.glob("*.whl")):
+        if path.name.lower().startswith(stem):
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            if sha in hashes:
+                return path, sha
+            seen.append("%s sha256 %s" % (path.name, sha))
+    raise FileNotFoundError("%s %s: no wheel in %s has a sha256 the lock (ci/py-lock/published.txt) holds (%s); there %s"
+                            % (name, version, published, ", ".join(hashes), "is " + "; ".join(seen) if seen else "is none of that name"))
+
+
+def package_digests(wheel: Path, package: str) -> dict:
+    """{path: digest} of every file of the package `package` in the wheel, taken from the bytes of the wheel (its RECORD is not believed)."""
+    with zipfile.ZipFile(wheel) as z:
+        return {n: file_digest(z.read(n)) for n in sorted(z.namelist()) if n.startswith(package + "/") and not n.endswith("/")}
+
+
+def write_record(venv: Path, chosen: dict) -> Path:
+    """`chosen` is {distribution: (wheel path, sha256)}: what was installed into `venv`, written where verify reads it."""
+    packages = {name: {"wheel": path.name, "sha256": sha, "files": package_digests(path, name.replace("-", "_"))} for name, (path, sha) in chosen.items()}
+    target = Path(venv) / RECORD_FILE
+    Path(venv).mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"format": RECORD_FORMAT, "packages": packages}, sort_keys=True, indent=1) + "\n", encoding="utf-8", newline="\n")
+    return target
+
+
+def installed_problems(prefix: str, parsed: dict, site_files: dict) -> list:
+    """What the record of the venv `prefix` says was installed, against the lock and against the disk. `site_files` is {distribution: the folder that holds its package}.
+    A package the record names with a sha256 the lock does not hold is red, naming the file and both hashes; so is a file of the package that is not, byte for byte, the wheel's."""
+    path = Path(prefix) / RECORD_FILE
+    if not path.is_file():
+        return ["%s has no %s: nothing says which wheel of invisible-core and invisible-playwright was installed (install writes it); the same version can be a "
+                "different file (the candidate's wheels have the names of the published ones)" % (prefix, RECORD_FILE)]
+    record = json.loads(path.read_text(encoding="utf-8"))
+    problems = []
+    for key, name in (("core", CORE), ("wrapper", WRAPPER)):
+        entry = (record.get("packages") or {}).get(name)
+        if not entry:
+            problems.append("%s: the record of the venv does not name the wheel it installed" % name)
+            continue
+        lock_hashes = parsed[key][1]
+        if entry["sha256"] not in lock_hashes:
+            problems.append("%s: the file installed is %s with sha256 %s, and ci/py-lock/published.txt holds %s (the published set is %s %s)"
+                            % (name, entry["wheel"], entry["sha256"], ", ".join(lock_hashes), name, parsed[key][0]))
+        for rel, digest in sorted(entry["files"].items()):
+            target = Path(site_files[name]) / rel
+            actual = file_digest(target.read_bytes()) if target.is_file() else "missing"
+            if actual != digest:
+                problems.append("%s: %s on disk is %s, the wheel %s (sha256 %s) holds %s" % (name, rel, actual, entry["wheel"], entry["sha256"], digest))
+                break
+    return problems
 
 
 IDENTITY_CODE = """
@@ -259,7 +349,8 @@ def identity(python: str, run=subprocess.run) -> dict:
 
 
 def verify(python: str, lock: Path = LOCK_PATH, run=subprocess.run) -> list:
-    """[] when `python` runs the lock's wrapper and the lock's core, both from its own prefix, under the seal its core was published with."""
+    """[] when `python` runs the lock's wrapper and the lock's core, both from its own prefix, under the seal its core was published with, and the files they are made of
+    are the wheels the lock's sha256 name (read from the record install wrote and from the disk, never assumed from the version)."""
     parsed = parse_lock(lock.read_text(encoding="utf-8"))
     ident = identity(python, run)
     problems = []
@@ -270,6 +361,7 @@ def verify(python: str, lock: Path = LOCK_PATH, run=subprocess.run) -> list:
                         % (ident["core"], ident["core_version"], ident["core_file"], parsed["core"][0]))
     if ident["seal_local"]:
         problems.append("its core runs under a local seal: a published core carries a release seal")
+    problems += installed_problems(ident["prefix"], parsed, {CORE: str(Path(ident["core_file"]).parent.parent), WRAPPER: str(Path(ident["wrapper_file"]).parent.parent)})
     return problems
 
 
@@ -321,6 +413,8 @@ def main(argv=None) -> int:
         if args.cmd == "install":
             python = install(args.house, args.venv, args.lock)
             problems = verify(str(python), args.lock)
+            for name, entry in sorted(json.loads((args.venv / RECORD_FILE).read_text(encoding="utf-8"))["packages"].items()):
+                print("installed %s: %s sha256 %s" % (name, entry["wheel"], entry["sha256"]), file=sys.stderr)
             if problems:
                 print("\n".join("FAIL " + p for p in problems))
                 return 1

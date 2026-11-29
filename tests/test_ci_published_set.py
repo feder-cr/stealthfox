@@ -448,26 +448,166 @@ def test_an_index_that_cannot_be_read_is_red_not_green():
 # -
 # The install (offline, by hash) and what is verified of it
 
-def test_the_install_is_offline_hash_checked_and_in_a_venv_of_its_own(tmp_path, monkeypatch):
+def _wheel(folder: Path, name: str, who: str, requires: str = "") -> str:
+    """A real, tiny wheel `<name>-70.83.0-py3-none-any.whl` whose package says in WHO whose it is (it declares `requires`, a Requires-Dist line, when given); returns its sha256."""
+    import hashlib
+    import zipfile
+
+    folder.mkdir(parents=True, exist_ok=True)
+    version = "70.83.0"
+    dist = "%s-%s.dist-info" % (name, version)
+    files = {"%s/__init__.py" % name: "WHO = %r\n" % who,
+             dist + "/METADATA": "Metadata-Version: 2.1\nName: %s\nVersion: %s\n%s" % (name.replace("_", "-"), version, ("Requires-Dist: %s\n" % requires) if requires else ""),
+             dist + "/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    path = folder / ("%s-%s-py3-none-any.whl" % (name, version))
+    with zipfile.ZipFile(path, "w") as z:
+        for n, text in files.items():
+            z.writestr(n, text)
+        z.writestr(dist + "/RECORD", "".join("%s,,\n" % n for n in files) + dist + "/RECORD,,\n")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+NAMES = ("invisible_core", "invisible_playwright")
+
+
+def _tiny_house(tmp_path: Path):
+    """A wheelhouse as the run's has it: the published set's two wheels in `published/`, and in its own folder the CANDIDATE's wheels of the same two packages, built from the
+    refs: the same file names, other bytes. The lock names the published ones. Returns (house, lock, published sha256 by name, candidate sha256 by name)."""
     house = tmp_path / "house"
     house.mkdir()
     (house / "lock.txt").write_text("", encoding="utf-8")
+    published = {name: _wheel(house / "published", name, "published") for name in NAMES}
+    candidate = {name: _wheel(house, name, "candidate") for name in NAMES}
+    for name in NAMES:
+        assert candidate[name] != published[name], "same file name, other bytes: the candidate's"
+    lock = tmp_path / "published.txt"
+    lock.write_text("# wrapper-requires: \n# core-requires: \ninvisible-core==70.83.0 --hash=sha256:%s\ninvisible-playwright==70.83.0 --hash=sha256:%s\n"
+                    % (published["invisible_core"], published["invisible_playwright"]), encoding="utf-8")
+    return house, lock, published, candidate
+
+
+def test_the_install_is_offline_hash_checked_and_in_a_venv_of_its_own(tmp_path, monkeypatch):
+    house, lock, _published, _candidate = _tiny_house(tmp_path)
     ran = []
     monkeypatch.setenv("PYTHONPATH", "/candidate/site")
-    ps.install(house, tmp_path / "venv", LOCK, run=lambda cmd, **kw: ran.append((cmd, kw)))
-    venv_cmd, first, second = ran
+    ps.install(house, tmp_path / "venv", lock, run=lambda cmd, **kw: ran.append((cmd, kw)) or types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    venv_cmd, first, second, check = ran
+    assert check[0][1:] == ["-m", "pip", "check"] and "PYTHONPATH" not in check[1]["env"], "then pip check over the whole venv, with the set's python"
     assert venv_cmd[0][1:] == ["-m", "venv", str(tmp_path / "venv")]
     for cmd, kw in (first, second):
         assert cmd[0] == str(ps.venv_python(tmp_path / "venv")) and cmd[1:5] == ["-m", "pip", "install", "--quiet"]
-        assert "--no-index" in cmd and "--require-hashes" in cmd and cmd[cmd.index("--find-links") + 1] == str(house)
+        assert "--no-index" in cmd and "--require-hashes" in cmd and cmd.count("--find-links") == 1
         assert "PYTHONPATH" not in kw["env"], "nothing of the candidate's job"
+    assert first[0][first[0].index("--find-links") + 1] == str(house), "the third-party lock comes from the wheelhouse"
+    assert second[0][second[0].index("--find-links") + 1] == str(house / "published"), "the two wheels of the set come from published/ and from nowhere else: the wheelhouse's own folder holds the candidate's"
     assert first[0][-2:] == ["-r", str(house / "lock.txt")] and "--no-deps" not in first[0]
-    assert "--no-deps" in second[0] and second[0][-2:] == ["-r", str(LOCK)], "the two wheels, by the hashes of the lock, over the third-party lock"
+    assert "--no-deps" in second[0] and second[0][-2:] == ["-r", str(lock)], "the two wheels, by the hashes of the lock, over the third-party lock"
 
 
 def test_an_install_without_the_gate_s_lock_in_the_wheelhouse_is_refused(tmp_path):
     with pytest.raises(FileNotFoundError, match="not a py-deps wheelhouse"):
         ps.install(tmp_path, tmp_path / "venv", LOCK, run=lambda *a, **k: None)
+
+
+def test_an_install_without_the_published_folder_is_refused_not_served_by_the_candidates_wheels(tmp_path):
+    (tmp_path / "lock.txt").write_text("", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="has no published/ folder"):
+        ps.install(tmp_path, tmp_path / "venv", LOCK, run=lambda *a, **k: None)
+
+
+def test_an_install_whose_published_folder_holds_another_file_than_the_lock_s_is_refused_naming_both(tmp_path):
+    """The published folder has a wheel of the right name and version whose sha256 is not the lock's (a candidate build put there): refused before anything is installed."""
+    house, lock, published, candidate = _tiny_house(tmp_path)
+    _wheel(house / "published", "invisible_core", "candidate")  # overwrites the published one with the candidate's bytes, the same name
+    ran = []
+    with pytest.raises(FileNotFoundError) as e:
+        ps.install(house, tmp_path / "venv", lock, run=lambda cmd, **kw: ran.append(cmd))
+    assert published["invisible_core"] in str(e.value) and candidate["invisible_core"] in str(e.value) and ran == []
+
+
+def test_the_set_is_installed_from_published_never_from_the_candidates_wheels_of_the_same_names(tmp_path):
+    """The wheelhouse's own folder holds the candidate's invisible_core and invisible_playwright, built from the refs, with the file names of the published ones (the versions
+    are equal). The old install looked in the wheelhouse for the two wheels of the set: it refused the candidate's file by its hash (and with no hash check it would have put
+    the candidate's core in the control's venv). A real pip, offline, on wheels made here; what was installed is read back from the disk, not from the version."""
+    house, lock, published, _candidate = _tiny_house(tmp_path)
+    python = ps.install(house, tmp_path / "venv", lock)
+    done = subprocess.run([str(python), "-I", "-c", "import invisible_core, invisible_playwright; print(invisible_core.WHO, invisible_playwright.WHO)"],
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.split() == ["published", "published"]
+    record = json.loads((tmp_path / "venv" / ps.RECORD_FILE).read_text(encoding="utf-8"))["packages"]
+    assert {n: record[n.replace("_", "-")]["sha256"] for n in NAMES} == published
+    assert record["invisible-core"]["wheel"] == "invisible_core-70.83.0-py3-none-any.whl"
+    assert ps.verify(str(python), lock, run=_real_identity(tmp_path / "venv", python)) == []
+
+
+def _real_identity(venv: Path, python: Path):
+    """The identity of a real venv made here (its tiny wheels have no seal): what the set's python would print, from the venv's own folders."""
+    purelib = subprocess.run([str(python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], capture_output=True, text=True, check=True).stdout.strip()
+    return _identity(prefix=str(venv), core_file=str(Path(purelib) / "invisible_core" / "__init__.py"), wrapper_file=str(Path(purelib) / "invisible_playwright" / "__init__.py"),
+                     core="70.83.0", core_version="70.83.0", wrapper="70.83.0")
+
+
+def test_pip_check_is_red_when_a_published_wheel_requires_what_the_wheelhouse_does_not_hold_and_green_on_the_normal_house(tmp_path):
+    """`--no-deps` installs a wheel without reading what it declares. A published wheel that requires a package the house's dependencies do not satisfy is red at pip check,
+    with what pip says; the normal house (the same two wheels declaring nothing unmet) is green. Real pip."""
+    normal = tmp_path / "normal"
+    normal.mkdir()
+    house, lock, _published, _candidate = _tiny_house(normal)
+    assert ps.install(house, normal / "venv", lock).is_file()
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    house = bad / "house"
+    house.mkdir()
+    (house / "lock.txt").write_text("", encoding="utf-8")
+    hashes = {"invisible_core": _wheel(house / "published", "invisible_core", "published", requires="a-package-no-house-holds>=1"),
+              "invisible_playwright": _wheel(house / "published", "invisible_playwright", "published")}
+    lock = bad / "published.txt"
+    lock.write_text("# wrapper-requires: \n# core-requires: \ninvisible-core==70.83.0 --hash=sha256:%s\ninvisible-playwright==70.83.0 --hash=sha256:%s\n"
+                    % (hashes["invisible_core"], hashes["invisible_playwright"]), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="pip check .* is red") as e:
+        ps.install(house, bad / "venv", lock)
+    assert "a-package-no-house-holds" in str(e.value) and "invisible-core" in str(e.value), "it names what pip reports"
+    assert not (bad / "venv" / ps.RECORD_FILE).exists(), "a venv that failed its check records nothing"
+
+
+def test_a_published_lock_that_names_neither_wheel_is_red_with_real_pip_files_in_both_folders(tmp_path):
+    """The negative control of the same-name case: two real wheels of one name and version (the candidate's in the wheelhouse's folder, the published one in published/), and a lock
+    that names the hash of neither. It is red, and names the sha256 of what published/ holds."""
+    house, _lock, published, candidate = _tiny_house(tmp_path)
+    other = tmp_path / "other.txt"
+    other.write_text("# wrapper-requires: \n# core-requires: \ninvisible-core==70.83.0 --hash=sha256:%s\ninvisible-playwright==70.83.0 --hash=sha256:%s\n" % ("e" * 64, "f" * 64), encoding="utf-8")
+    with pytest.raises(FileNotFoundError) as e:
+        ps.install(house, tmp_path / "venv", other)
+    assert published["invisible_core"] in str(e.value) and "e" * 64 in str(e.value) and candidate["invisible_core"] not in str(e.value)
+    assert not (tmp_path / "venv").exists(), "nothing was installed"
+
+
+def test_verify_names_the_file_installed_and_is_green_only_when_it_is_the_published_lock_s(tmp_path):
+    """The candidate's lock and the published one can name the same package at the same version, so the version proves nothing. A venv that holds the CANDIDATE's wheels of the
+    same names (installed wrongly, from the wheelhouse's own folder) says so: the file, its sha256 and the sha256 the lock holds. The old verify compared versions only and
+    was green on it."""
+    import subprocess as sp
+
+    house, lock, published, candidate = _tiny_house(tmp_path)
+    venv = tmp_path / "wrong-venv"
+    sp.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    python = ps.venv_python(venv)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    sp.run([str(python), "-m", "pip", "install", "--quiet", "--no-index", "--no-deps", str(house / "invisible_core-70.83.0-py3-none-any.whl"),
+            str(house / "invisible_playwright-70.83.0-py3-none-any.whl")], check=True, env=env)
+    ps.write_record(venv, {n.replace("_", "-"): (house / ("%s-70.83.0-py3-none-any.whl" % n), candidate[n]) for n in NAMES})
+    problems = ps.verify(str(python), lock, run=_real_identity(venv, python))
+    assert len(problems) == 2, problems
+    for name, n in (("invisible-core", "invisible_core"), ("invisible-playwright", "invisible_playwright")):
+        text = next(p for p in problems if p.startswith(name + ":"))
+        assert "%s-70.83.0-py3-none-any.whl" % n in text and candidate[n] in text and published[n] in text, "it names the file installed, its sha256 and the lock's: " + text
+    # the record says the published wheel but the disk holds the candidate's bytes: a record is not believed over the files
+    ps.write_record(venv, {n.replace("_", "-"): (house / "published" / ("%s-70.83.0-py3-none-any.whl" % n), published[n]) for n in NAMES})
+    again = ps.verify(str(python), lock, run=_real_identity(venv, python))
+    assert len(again) == 2 and all("on disk is" in p and "__init__.py" in p for p in again), again
+    # and without any record nothing says which file it is
+    (venv / ps.RECORD_FILE).unlink()
+    assert "has no %s" % ps.RECORD_FILE in ps.verify(str(python), lock, run=_real_identity(venv, python))[0]
 
 
 def _identity(**kw):
@@ -479,12 +619,31 @@ def _identity(**kw):
     return lambda cmd, **k: types.SimpleNamespace(returncode=0, stdout=json.dumps(base), stderr="")
 
 
-def test_what_the_set_s_python_imports_is_the_lock_from_its_own_venv():
-    assert ps.verify("py", LOCK, run=_identity()) == []
-    assert any("core it runs" in p for p in ps.verify("py", LOCK, run=_identity(core="71.1.0")))
-    assert any("core it runs" in p for p in ps.verify("py", LOCK, run=_identity(core_file="/candidate/src/invisible_core/__init__.py"))), "a core from another place is the candidate's"
-    assert any("wrapper it runs" in p for p in ps.verify("py", LOCK, run=_identity(wrapper_file="/candidate/src/invisible_playwright/__init__.py")))
-    assert any("local seal" in p for p in ps.verify("py", LOCK, run=_identity(seal_local=True)))
+def _installed_set(tmp_path: Path):
+    """The state `install` leaves, made here: the published wheels' package files in a site folder, and the record naming the wheels. Returns (lock, identity kwargs)."""
+    import zipfile
+
+    house, lock, published, _candidate = _tiny_house(tmp_path)
+    prefix, site = tmp_path / "set", tmp_path / "set" / "lib"
+    site.mkdir(parents=True)
+    chosen = {}
+    for n in NAMES:
+        wheel = house / "published" / ("%s-70.83.0-py3-none-any.whl" % n)
+        with zipfile.ZipFile(wheel) as z:
+            z.extract("%s/__init__.py" % n, site)
+        chosen[n.replace("_", "-")] = (wheel, published[n])
+    ps.write_record(prefix, chosen)
+    return lock, dict(prefix=str(prefix), core_file=str(site / "invisible_core" / "__init__.py"), wrapper_file=str(site / "invisible_playwright" / "__init__.py"),
+                      core="70.83.0", core_version="70.83.0", wrapper="70.83.0")
+
+
+def test_what_the_set_s_python_imports_is_the_lock_from_its_own_venv(tmp_path):
+    lock, kw = _installed_set(tmp_path)
+    assert ps.verify("py", lock, run=_identity(**kw)) == []
+    assert any("core it runs" in p for p in ps.verify("py", lock, run=_identity(**dict(kw, core="71.1.0"))))
+    assert any("core it runs" in p for p in ps.verify("py", lock, run=_identity(**dict(kw, core_file="/candidate/src/invisible_core/__init__.py")))), "a core from another place is the candidate's"
+    assert any("wrapper it runs" in p for p in ps.verify("py", lock, run=_identity(**dict(kw, wrapper_file="/candidate/src/invisible_playwright/__init__.py"))))
+    assert any("local seal" in p for p in ps.verify("py", lock, run=_identity(**dict(kw, seal_local=True))))
 
 
 def test_a_set_that_cannot_import_is_an_error_not_a_pass():
