@@ -26,6 +26,14 @@ CASES: Dict[str, Tuple[float, Tuple[int, int]]] = {
 }
 
 
+def scale_pref(case: str) -> str:
+    """``layout.css.devPixelsPerPx`` of a case, as the core declares it for ours (``str(profile.screen.dpr)``: "1.0", "1.25", "1.5", "2.0").
+
+    The pref is a STRING pref of Firefox. A client that sends a number (stock Playwright puts a number through ``Browser.enable`` as ``setIntPref``) makes the browser refuse
+    the launch with NS_ERROR_UNEXPECTED, so every browser that is not ours gets the scale in this form, from here."""
+    return str(CASES[case][0])
+
+
 def launch_case(firefox_binary: str, case: str, **extra: Any):
     """The product on one case: seed 42, the panel and the scale pinned, headless, no humanizing. ``extra`` is for the keywords a test needs on top
     (``extra_args``, ``extra_prefs``)."""

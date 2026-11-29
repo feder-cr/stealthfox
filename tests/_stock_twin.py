@@ -25,7 +25,7 @@ import json
 from typing import Any, Callable, Dict, List, Tuple
 
 from _popup_geometry import in_a_thread_of_its_own
-from _window_origin import CASES, launch_case
+from _window_origin import launch_case, scale_pref
 from test_the_maximized_window_frames_and_popups_read_retail_e2e import CASES as RETAIL_CASES
 
 MARIONETTE_ARGS = ["-marionette", "-remote-allow-system-access"]
@@ -86,12 +86,19 @@ def viewport(case: str) -> Dict[str, int]:
     return {"width": int(maximized["iw"]), "height": int(maximized["ih"])}
 
 
+def stock_user_prefs(case: str) -> Dict[str, Any]:
+    """The user prefs stock Playwright's Firefox is launched with for ``case``: the display scale as the STRING ours is launched with (``scale_pref``), and a free Marionette port.
+
+    A number would be set with ``setIntPref`` by the Juggler of Playwright's build, and ``layout.css.devPixelsPerPx`` is a string pref: ``Browser.enable`` fails and no case launches."""
+    return {"layout.css.devPixelsPerPx": scale_pref(case), "marionette.port": 0}
+
+
 def _on_stock(case: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Dict[str, Any]:
     def run() -> Dict[str, Any]:
         sync_playwright = stock_client()
         with sync_playwright() as p:
             browser = p.firefox.launch(headless=False, args=MARIONETTE_ARGS,
-                                       firefox_user_prefs={"layout.css.devPixelsPerPx": CASES[case][0], "marionette.port": 0})
+                                       firefox_user_prefs=stock_user_prefs(case))
             chrome = None
             try:
                 page = browser.new_context(viewport=viewport(case)).new_page()
