@@ -27,6 +27,11 @@ THE RECORD: for each browser, the rectangles, and the scales: the page's ``devic
 not the chrome's puts the element at the wrong place by their ratio: the record also keeps ``dx_scaled`` and ``dy_scaled``, against the element scaled by page ratio over chrome ratio, so a red twin
 shows whether a scale mismatch between the page's CSS pixels and the chrome's is what moves the popup.
 
+THE DIAGNOSIS (``_popup_evidence``): for each select, every failure of the steps and the verdict of the twin carry the click (CSS point, and the point the driver sent with its unit and its device point),
+the scales, the select's box in its own document and, for the frame, the frame element's box in the top document, ``mozInnerScreenX/Y`` of the top and of the frame, and the popup's state after the click, at
+the deadline and at a second look (a short wait on the same condition). The same record is written for every case, green or red, to ``$RUNNER_TEMP/invpw-evidence/popup-diagnostics/<case>-<browser>.json`` (the folder every job uploads), so
+a green run leaves the numbers to compare with a red one. Without browsers: ``test_the_select_twin_says_what_it_clicked_and_where.py``.
+
 The engine that answers these values is not released yet: this test is red on an engine that declares the window origin without the map of the popups, on purpose.
 """
 from __future__ import annotations
@@ -35,6 +40,7 @@ from typing import Any, Dict
 
 import pytest
 from _fission_frames import Sites
+from _popup_evidence import Diagnostics, click_record, look_at_geometry
 from _retail_reference import Driver, run_retail_twin
 from _stock_twin import both, differences
 from _window_origin import CASES, DEADLINE_S, wait_for
@@ -50,6 +56,9 @@ select{position:absolute;box-sizing:border-box;width:160px;height:28px;margin:0}
 FRAME = """<!doctype html><meta charset=utf-8><title>select in a frame</title>
 <style>html,body{margin:0;padding:0}select{position:absolute;box-sizing:border-box;width:160px;height:28px;margin:0;left:40px;top:20px}</style>
 <body><select id=s><option>one</option><option>two</option><option>three</option></select>"""
+
+#: How long the second look at a popup that missed its deadline lasts (a diagnosis, after the verdict).
+SECOND_LOOK_S = 2
 
 #: The selects' rectangles in the top document's viewport, CSS pixels, as the CSS above gives them: x, y, width, height.
 SELECTS = {"top": {"x": 30, "y": 20, "w": 160, "h": 28}, "frame": {"x": 30 + 40, "y": 120 + 20, "w": 160, "h": 28}}
@@ -82,15 +91,30 @@ return JSON.stringify({state: popup.state});
 
 
 def _wait_state(driver: Driver, state: str) -> Dict[str, Any]:
-    """The popup's state once it is ``state`` (open or closed), polled; the last reading at the deadline."""
-    seen: Dict[str, Any] = {}
+    """The popup's state once it is ``state`` (open or closed), polled. ``state`` is the last reading (at the deadline when it never came), ``after_click`` the first one."""
+    reads: list = []
 
     def look() -> bool:
-        seen.update(driver.chrome.script(POPUP_STATE_JS))
-        return seen["state"] == state
+        reads.append(driver.chrome.script(POPUP_STATE_JS))
+        return reads[-1]["state"] == state
 
     wait_for(driver, look, DEADLINE_S)
-    return seen
+    return {"state": reads[-1]["state"], "after_click": reads[0], "at_deadline": reads[-1], "looks": len(reads)}
+
+
+def _second_look(driver: Driver, state: str) -> Dict[str, Any]:
+    """After a deadline that was missed: the same condition once more for ``SECOND_LOOK_S``, to say whether the popup came late (``reached``) and what it was when it did not. A diagnosis: the verdict is already red."""
+    reads: list = []
+
+    def look() -> bool:
+        try:
+            reads.append(driver.chrome.script(POPUP_STATE_JS))
+        except Exception as exc:        # noqa: BLE001  the diagnosis never replaces the finding
+            reads.append({"state": "unreadable: %s: %s" % (type(exc).__name__, str(exc)[:200])})
+        return reads[-1]["state"] == state
+
+    reached = wait_for(driver, look, SECOND_LOOK_S)
+    return {"state": reads[-1]["state"], "reached": reached, "looks": len(reads)}
 
 
 def _measure(driver: Driver, rect: Dict[str, float]) -> Dict[str, Any]:
@@ -117,20 +141,49 @@ def _relation(read: Dict[str, Any], page_dpr: float) -> Dict[str, Any]:
             "dx_scaled": round((popup["left"] - scaled_left) * chrome_dpr, 3), "dy_scaled": round((popup["top"] - scaled_bottom) * chrome_dpr, 3)}
 
 
-def _steps(sites, driver: Driver) -> Dict[str, Any]:
-    """What one browser does: click each select, read the popup against its element, close it. {"scales": ..., "measured": {top, frame}}."""
-    driver.goto(sites.url("A", "/page"))
-    scales = driver.scales()
-    measured: Dict[str, Any] = {}
-    for name, rect in SELECTS.items():
-        driver.click(rect["x"] + rect["w"] / 2, rect["y"] + rect["h"] / 2)
-        opened = _wait_state(driver, "open")
-        assert opened["state"] == "open", "the dropdown did not open after a click on the select of the %s document (popup state %r)" % (name, opened)
-        measured[name] = _relation(_measure(driver, rect), scales["page"]["devicePixelRatio"])
-        driver.chrome.script(CLOSE_JS)
-        closed = _wait_state(driver, "closed")
-        assert closed["state"] == "closed", "the dropdown of the %s document did not close (popup state %r)" % (name, closed)
-    return {"scales": scales, "measured": measured}
+def _steps(sites, driver: Driver, case: str = "unknown") -> Dict[str, Any]:
+    """What one browser does: click each select, read the popup against its element, close it. {"scales": ..., "measured": {top, frame}, "diagnostics": the record of each select}.
+
+    Every failure here carries the record of the select it is about (``Diagnostics.message``), and the record is saved whatever the result."""
+    diagnostics = Diagnostics(case, driver.kind)
+    try:
+        driver.goto(sites.url("A", "/page"))
+        scales = driver.scales()
+        diagnostics.scales = scales
+        measured: Dict[str, Any] = {}
+        for name, rect in SELECTS.items():
+            entry = diagnostics.entry(name)
+            entry.update(look_at_geometry(driver, in_frame=name == "frame"))
+            point = (rect["x"] + rect["w"] / 2, rect["y"] + rect["h"] / 2)
+            driver.click(*point)
+            entry["click"] = click_record(driver, point)
+            opened = _wait_state(driver, "open")
+            entry["popup"] = {"after_click": opened["after_click"], "at_deadline": opened["at_deadline"], "looks": opened["looks"]}
+            if opened["state"] != "open":
+                entry["popup"]["second_look"] = _second_look(driver, "open")
+                raise AssertionError(diagnostics.message("the dropdown did not open after a click on the select of the %s document (popup state %r)" % (name, opened["state"]), name))
+            measured[name] = _relation(_measure(driver, rect), scales["page"]["devicePixelRatio"])
+            entry["relation"] = measured[name]
+            driver.chrome.script(CLOSE_JS)
+            closed = _wait_state(driver, "closed")
+            entry["popup"]["closed"] = closed["at_deadline"]
+            if closed["state"] != "closed":
+                entry["popup"]["second_look"] = _second_look(driver, "closed")
+                raise AssertionError(diagnostics.message("the dropdown of the %s document did not close (popup state %r)" % (name, closed["state"]), name))
+    finally:
+        diagnostics.save()
+    return {"scales": scales, "measured": measured, "diagnostics": diagnostics.entries}
+
+
+def _verdict(case: str, retail: Dict[str, Any], ours: Dict[str, Any]) -> str:
+    """The message of a twin that differs: where the two relations differ, then both records whole (the scales and the diagnostics of each select are in them). Empty when equal."""
+    # one device pixel of the chrome: the popup's position is rounded once, the element's once
+    relation = lambda record: {name: {key: value[key] for key in ("dx", "dy", "dx_scaled", "dy_scaled")} for name, value in record["measured"].items()}  # noqa: E731
+    differing = differences(relation(retail), relation(ours), {"dx": 1.0, "dy": 1.0, "dx_scaled": 1.0, "dy_scaled": 1.0}, "measured")
+    if not differing:
+        return ""
+    return ("%s: the dropdown of ours is not where retail's is against its element (dx, dy in device pixels of each chrome, both measured against the element's real rectangle):\n  %s%s"
+            % (case, "\n  ".join(differing), both(case, retail, ours, "retail")))
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -139,10 +192,6 @@ def test_a_select_dropdown_opens_at_its_element_as_on_retail(firefox_binary, mon
     with Sites() as sites:
         sites.route("A", "/page", lambda handler: TOP % sites.url("B", "/select"))
         sites.route("B", "/select", FRAME)
-        retail, ours = run_retail_twin(case, firefox_binary, lambda driver: _steps(sites, driver))
-    # one device pixel of the chrome: the popup's position is rounded once, the element's once
-    relation = lambda record: {name: {key: value[key] for key in ("dx", "dy", "dx_scaled", "dy_scaled")} for name, value in record["measured"].items()}  # noqa: E731
-    differing = differences(relation(retail), relation(ours), {"dx": 1.0, "dy": 1.0, "dx_scaled": 1.0, "dy_scaled": 1.0}, "measured")
-    assert not differing, (
-        "%s: the dropdown of ours is not where retail's is against its element (dx, dy in device pixels of each chrome, both measured against the element's real rectangle):\n  %s%s"
-        % (case, "\n  ".join(differing), both(case, retail, ours, "retail")))
+        retail, ours = run_retail_twin(case, firefox_binary, lambda driver: _steps(sites, driver, case))
+    message = _verdict(case, retail, ours)
+    assert not message, message

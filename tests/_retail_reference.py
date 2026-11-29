@@ -72,12 +72,20 @@ class Driver:
     """What a twin does with a page, on any browser. ``chrome.script(js, args)`` is chrome scope through Marionette."""
 
     chrome: Any
+    #: Which browser this is, in the names of a record and of its evidence file.
+    kind = "driver"
+    #: The last ``click``, as the driver sent it: ``{"point": [x, y], "unit": ..., "device": [x, y]}`` (None before the first click).
+    last_click: Optional[Dict[str, Any]] = None
 
     def goto(self, url: str) -> None:
         raise NotImplementedError
 
     def eval(self, expression: str) -> Any:
         """The value of a JavaScript expression in the top document (a JSON-able value)."""
+        raise NotImplementedError
+
+    def eval_in_frame(self, expression: str) -> Any:
+        """The value of a JavaScript expression in the document of the first frame of the top document (a JSON-able value)."""
         raise NotImplementedError
 
     def move(self, x: float, y: float, steps: int = 1) -> None:
@@ -99,6 +107,8 @@ class Driver:
 class PlaywrightDriver(Driver):
     """Ours: a page of the wrapper's client, and the chrome of the engine through Marionette."""
 
+    kind = "ours"
+
     def __init__(self, page, chrome: Chrome) -> None:
         self.page, self.chrome = page, chrome
 
@@ -108,10 +118,21 @@ class PlaywrightDriver(Driver):
     def eval(self, expression: str) -> Any:
         return self.page.evaluate("() => (%s)" % expression)
 
+    def eval_in_frame(self, expression: str) -> Any:
+        frames = [frame for frame in self.page.frames if frame != self.page.main_frame]
+        return frames[0].evaluate("() => (%s)" % expression)
+
     def move(self, x: float, y: float, steps: int = 1) -> None:
         self.page.mouse.move(x, y, steps=steps)
 
     def click(self, x: float, y: float) -> None:
+        # the client sends the point in CSS pixels of the page; the device point is that times the page's (declared) scale
+        try:
+            scale = self.page.evaluate("() => window.devicePixelRatio")
+            device: Optional[list] = [x * scale, y * scale]
+        except Exception:       # noqa: BLE001  a record of the click never stops the click
+            device = None
+        self.last_click = {"point": [x, y], "unit": "CSS pixels of the page, as page.mouse.click sends them", "device": device}
         self.page.mouse.click(x, y)
 
     def wait_for_timeout(self, ms: int) -> None:
@@ -135,7 +156,7 @@ const win = Services.wm.getMostRecentWindow("navigator:browser");
 const b = win.gBrowser.selectedBrowser.getBoundingClientRect();
 win.focus();
 win.synthesizeMouseEvent(type, b.left + x, b.top + y, {button, clickCount: clicks, modifiers: 0, inputSource: 1}, {ignoreRootScrollFrame: false, isDOMEventSynthesized: true});
-return JSON.stringify({ok: true});
+return JSON.stringify({ok: true, at: [b.left + x, b.top + y], dpr: win.devicePixelRatio});
 """
 
 
@@ -222,6 +243,8 @@ class RetailSession:
 
 
 class RetailDriver(Driver):
+    kind = "retail"
+
     def __init__(self, session: RetailSession) -> None:
         self.session = session
         self.chrome = RetailChrome(session)
@@ -234,8 +257,18 @@ class RetailDriver(Driver):
         value = self.session.call("content", "WebDriver:ExecuteScript", {"script": "return JSON.stringify(%s);" % expression, "args": []})["value"]
         return json.loads(value) if value is not None else None
 
-    def _send(self, kind: str, x: float, y: float, button: int = 0, clicks: int = 0) -> None:
-        self.chrome.script(SEND_JS, (kind, x, y, button, clicks))
+    def eval_in_frame(self, expression: str) -> Any:
+        """Through Marionette: the first frame element becomes the context of the script, and the top document is the context again when the read ends."""
+        found = self.session.call("content", "WebDriver:FindElement", {"using": "css selector", "value": "iframe"})["value"]
+        self.session.call("content", "WebDriver:SwitchToFrame", {"id": found})
+        try:
+            value = self.session.call("content", "WebDriver:ExecuteScript", {"script": "return JSON.stringify(%s);" % expression, "args": []})["value"]
+        finally:
+            self.session.call("content", "WebDriver:SwitchToParentFrame", {})
+        return json.loads(value) if value is not None else None
+
+    def _send(self, kind: str, x: float, y: float, button: int = 0, clicks: int = 0) -> Dict[str, Any]:
+        return self.chrome.script(SEND_JS, (kind, x, y, button, clicks))
 
     def move(self, x: float, y: float, steps: int = 1) -> None:
         # the pointer comes to the point in ``steps`` moves from the last one it made (a move to the point it is on makes no event, as on every browser)
@@ -246,8 +279,12 @@ class RetailDriver(Driver):
 
     def click(self, x: float, y: float) -> None:
         self.move(x, y)
-        self._send("mousedown", x, y, 0, 1)
+        down = self._send("mousedown", x, y, 0, 1)
         self._send("mouseup", x, y, 0, 1)
+        # the point goes to the window's widget in CSS pixels of the chrome (the content area's place added); the device point is that times the chrome's scale
+        at, scale = down.get("at"), down.get("dpr")
+        self.last_click = {"point": at, "unit": "CSS pixels of the chrome window, as Window.synthesizeMouseEvent takes them",
+                           "device": [at[0] * scale, at[1] * scale] if at and scale else None}
 
     def wait_for_timeout(self, ms: int) -> None:
         time.sleep(ms / 1000.0)
