@@ -13,7 +13,7 @@ document.
 
 HOW TWO RECORDS ARE COMPARED (``compare``): with stock, only what stock decides the same way on every machine and in either process model: the routing and the targets (the event sequence, the
 type, the target, what is under the point), the client points, ``rel``, the data transfer's types, trusted, the input source, and, in the top document, the effects (the same process on both
-sides). In a CSS pixel for the client points (``TOLERANCES``: the point of a drag is a device pixel that crosses a process and is rounded to CSS, the tolerance the twin has always had for the
+sides) of every event but the one the frame's process decides (see the twin rule). In a CSS pixel for the client points (``TOLERANCES``: the point of a drag is a device pixel that crosses a process and is rounded to CSS, the tolerance the twin has always had for the
 drop point); and through the relation for the screen points. ``screenX/Y`` is where the window stands on the screen: stock's is the real place of its window and ours is the declared one, so the
 two are not the same number and no number of ours is the expected one. What the page reads is the same in both: where a point is on the screen relative to where the top document's first event is
 (``rel``: ``screen - client`` of the event, less that of the first event of the top document). It is 0 for every event of the top document and the frame's place in it for a frame's event, in a
@@ -25,6 +25,10 @@ list says which and why, and ``recorded`` returns what differs there, for the re
 They are ``buttons`` (stock's synthetic drag has no OLE loop: 0), ``drag`` at the source (count and presence: no OLE loop, no timer-driven ``drag``), the ``dragend`` point less the last ``drag``
 (no ``drag`` to be less of), and in the frame ``effectAllowed``, ``dropEffect`` and ``mozSourceNode`` (stock's frame is in-process and reads the source's own DataTransfer; ours is in another
 process, where Mozilla's cross-process DataTransfer starts with effectAllowed ``uninitialized`` and the dropEffect is the action, nsContentUtils FilterDropEffect).
+For the drop in the frame (``kind`` ``frame``), two more fields of the TOP document depend on the frame's process, and ``comparable`` moves them out of ``top.once`` before the comparison: every top
+``dragleave`` whose ``under`` is the frame (``top.into_frame``: stock's frame is in its own process model, so the top's event manager fires a leave at the body when the cursor enters the
+subdocument; retail with the frame out of process has none, and ours has none) and the ``dropEffect`` of the top ``dragend`` (``top.dragend_effect``: it is the frame's drop result, which crosses
+processes). In the drop in the top document (``kind`` ``top``) the record is compared whole, ``dragend``'s effect included.
 """
 from __future__ import annotations
 
@@ -53,7 +57,7 @@ NOT_COMPARED = {
 #: synthetic one (no OLE drag loop). A field that depends on either is RECORDED, not compared with stock: the retail capture decides it (round ``drag`` of the core's window-geometry workflow, which
 #: drives a real drag on retail). Each key is a pattern of canonical paths of the record (``top.once[].buttons``; ``*`` is any run of characters), each value is the reason.
 #: What is compared with stock is the routing and the targets (the event sequence, ``type``, ``at``, ``under``), the client points and ``rel``, ``types``, ``trusted`` and ``input`` (mozInputSource),
-#: in both documents, and ``effectAllowed`` and ``dropEffect`` of the top document (the same process on both sides).
+#: in both documents, and ``effectAllowed`` and ``dropEffect`` of the top document, except, in the drop in the frame, the top's leave into the frame and the top ``dragend``'s ``dropEffect``.
 DECLARED: Dict[str, str] = {
     # stock's synthetic Juggler drag: no OLE loop, so the mouse buttons are 0 in its events and ``drag`` never fires at the source (and the dragend point less the last drag has no drag to be less of)
     "*.buttons": SYNTHETIC_DRAG,
@@ -64,6 +68,10 @@ DECLARED: Dict[str, str] = {
     "frame.*.allowed": IN_PROCESS_FRAME,
     "frame.*.effect": IN_PROCESS_FRAME,
     "frame.*.source_null": IN_PROCESS_FRAME,
+    # the frame drop only (``comparable`` makes these keys): stock's top hears a leave at the body when the cursor enters its in-process-model subdocument, and the top dragend's dropEffect is the
+    # frame's drop result, which crosses processes
+    "top.into_frame*": IN_PROCESS_FRAME,
+    "top.dragend_effect*": IN_PROCESS_FRAME,
 }
 
 RECORDER_JS = """
@@ -136,24 +144,43 @@ def _comparable(node: Any, key: str = "") -> Any:
     return copy.deepcopy(node)
 
 
-def split(stock: Dict[str, Any], ours: Dict[str, Any], path: str = "drag") -> Tuple[List[str], List[str]]:
-    """``(red, recorded)``: the differences that decide, and those of the declared fields (``DECLARED``), kept for the report."""
-    return split_differences(_comparable(stock), _comparable(ours), DECLARED, TOLERANCES, path)
+#: The id of the frame in the top page (``f``): the ``under`` of the top's leave into it.
+FRAME_ID = "f"
 
 
-def compare(stock: Dict[str, Any], ours: Dict[str, Any], path: str = "drag") -> List[str]:
+def comparable(record: Dict[str, Any], kind: str) -> Dict[str, Any]:
+    """The record as it is compared: for the drop in the frame (``kind`` ``frame``) the top's ``dragleave`` events under the frame leave ``top.once`` for ``top.into_frame`` and the top ``dragend``'s
+    ``effect`` leaves its event for ``top.dragend_effect``; both keys are in ``DECLARED``. For the drop in the top document (``top``) the record is unchanged."""
+    if kind not in ("top", "frame"):
+        raise ValueError("the drop is in the 'top' document or in the 'frame', not %r" % (kind,))
+    out = _comparable(record)
+    if kind == "frame":
+        top = out["top"]
+        into_frame = [e for e in top["once"] if e["type"] == "dragleave" and e["under"] == FRAME_ID]
+        top["once"] = [e for e in top["once"] if not (e["type"] == "dragleave" and e["under"] == FRAME_ID)]
+        top["into_frame"] = into_frame
+        top["dragend_effect"] = [e.pop("effect") for e in top["once"] if e["type"] == "dragend"]
+    return out
+
+
+def split(stock: Dict[str, Any], ours: Dict[str, Any], kind: str, path: str = "drag") -> Tuple[List[str], List[str]]:
+    """``(red, recorded)``: the differences that decide, and those of the declared fields (``DECLARED``), kept for the report. ``kind`` is where the drop ended: ``top`` or ``frame``."""
+    return split_differences(comparable(stock, kind), comparable(ours, kind), DECLARED, TOLERANCES, path)
+
+
+def compare(stock: Dict[str, Any], ours: Dict[str, Any], kind: str, path: str = "drag") -> List[str]:
     """Every place where ours is not what stock is in a field that is compared, as ``path: stock X, ours Y``; empty when the page reads the same there."""
-    return split(stock, ours, path)[0]
+    return split(stock, ours, kind, path)[0]
 
 
-def recorded(stock: Dict[str, Any], ours: Dict[str, Any], path: str = "drag") -> List[str]:
+def recorded(stock: Dict[str, Any], ours: Dict[str, Any], kind: str, path: str = "drag") -> List[str]:
     """The differences in the fields of ``DECLARED``: in the report, never in the verdict."""
-    return split(stock, ours, path)[1]
+    return split(stock, ours, kind, path)[1]
 
 
 def verdict(case: str, kind: str, stock: Dict[str, Any], ours: Dict[str, Any]) -> str:
     """The message of a red drag twin, with both records whole; empty when ours is what stock is."""
-    differing = compare(stock, ours, "%s drop" % kind)
+    differing = compare(stock, ours, kind, "%s drop" % kind)
     if not differing:
         return ""
     return ("%s: the drag that ends in the %s of ours does not read what stock's does (every event, that drag fired at the source, dragend less the last drag):\n  %s%s"

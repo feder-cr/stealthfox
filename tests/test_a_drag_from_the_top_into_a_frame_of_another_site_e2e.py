@@ -17,8 +17,10 @@ the ``dragend`` point; and ``dragend``'s client point less the last ``drag``'s.
 
 THE TWIN RULE (``_drag_record.DECLARED``): stock's frame is in-process (stock Playwright's Firefox sets ``fission.webContentIsolationStrategy=0``) and its drag is Juggler's synthetic one, so
 the buttons, ``drag`` at the source (count and presence), the ``dragend`` point less the last ``drag`` and, in the frame, ``effectAllowed``, ``dropEffect`` and ``mozSourceNode`` are in the record
-and NOT compared with stock: the report of the test lists what differs there (``recorded_differences``), and the retail capture (the round ``drag`` of the core's window-geometry workflow) decides
-them. Routing and targets, client points, ``rel``, types, trusted, the input source, and the effects of the top document are compared.
+and NOT compared with stock; so are, for the drop in the frame only, the top document's ``dragleave`` into the frame (stock's top hears one at the body when the cursor enters the subdocument;
+retail with the frame out of process has none) and the ``dropEffect`` of the top ``dragend`` (the frame's drop result, which crosses processes). The report of the test lists what differs there
+(``recorded_differences``), and the retail capture (the round ``drag`` of the core's window-geometry workflow) decides them. Routing and targets, client points, ``rel``, types, trusted, the input
+source, and the effects of the top document (``dragend``'s too, in the drop in the top document) are compared.
 
 Ours equals stock in every compared field, within one CSS pixel in a client point, and through the relation of the screen point to the client point (stock's window
 stands where it stands and ours where it declares, so the screen numbers themselves are in the record and not in the verdict; ``_drag_record`` says why, field by field). The record also has
@@ -65,7 +67,7 @@ document.getElementById('top_target').addEventListener('drop', e => e.preventDef
 </script><script>""" + RECORDER_JS + """</script>"""
 
 FRAME = """<!doctype html><meta charset=utf-8><title>drop</title>
-<style>html,body{margin:0;padding:0;height:100%%}
+<style>html,body{margin:0;padding:0;height:100%}
 .box{position:absolute;top:60px;width:120px;height:120px}
 #target{left:40px;background:#bd9}#other{left:220px;background:#db9}</style>
 <body><div id=target class=box>target</div><div id=other class=box>other</div><script>
@@ -116,6 +118,6 @@ def test_a_drag_from_the_top_into_a_frame_of_another_site_ends_as_on_stock(firef
         sites.route("B", "/drop", FRAME)
         stock, ours = run_twin(case, firefox_binary, lambda page, chrome: _steps(sites, page, chrome))
     for kind in DROPS:
-        record_property("recorded_differences_%s" % kind, "\n".join(recorded(stock["measured"][kind], ours["measured"][kind], "%s drop" % kind)))
+        record_property("recorded_differences_%s" % kind, "\n".join(recorded(stock["measured"][kind], ours["measured"][kind], kind, "%s drop" % kind)))
         message = verdict(case, kind, stock["measured"][kind], ours["measured"][kind])
         assert not message, message

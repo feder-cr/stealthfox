@@ -10,8 +10,10 @@ Known-bad input: the module of the record does not exist in the old files (every
 somewhere else (the screen points all shifted: the same page reads), the count of ``dragover`` not in the verdict, and a message that prints both records whole.
 
 The twin rule (``_drag_record.DECLARED``): stock's frame is in-process and its drag is Juggler's synthetic one, so the buttons, ``drag`` at the source (count and presence), the dragend point less the
-last drag and, in the frame, ``effectAllowed``, ``dropEffect`` and ``mozSourceNode`` are recorded and not compared; a difference there is green and in ``recorded``; a difference in any other field is red; the
-list names only fields the record has; and a drag that does not reach the frame is red through the fields that are shared. Known-bad input: the old comparison, where all of them were red.
+last drag and, in the frame, ``effectAllowed``, ``dropEffect`` and ``mozSourceNode`` are recorded and not compared; for the drop in the frame only, so are the top's ``dragleave`` into the frame (stock's top
+hears one, retail's and ours do not) and the ``dropEffect`` of the top ``dragend``; a difference there is green and in ``recorded``; the same ``dragend`` effect difference in the drop in the top
+document is red; a difference in any other field is red; the list names only fields the record has; and a drag that does not reach the frame is red through the fields that are shared. Known-bad input:
+the old comparison, where all of them were red.
 """
 from __future__ import annotations
 
@@ -43,8 +45,10 @@ def _event(kind: str, at: str, cx: float, cy: float, *, origin: Tuple[float, flo
     return raw
 
 
-def _walk(drop_kind: str, window: Tuple[float, float] = WINDOW, dragovers: int = 3, drags: int = 5) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """(the top document's events, the frame's) of one drag that ends in the frame (``frame``) or in the top document (``top``)."""
+def _walk(drop_kind: str, window: Tuple[float, float] = WINDOW, dragovers: int = 3, drags: int = 5, leave_into_frame: bool = True,
+          end_effect: str = "copy") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(the top document's events, the frame's) of one drag that ends in the frame (``frame``) or in the top document (``top``). ``leave_into_frame``: the top hears a ``dragleave`` at the body
+    with the frame under the cursor (stock's, in a drop in the frame); ``end_effect``: the ``dropEffect`` of the top ``dragend``."""
     top = [_event("dragstart", "src", 60, 45, origin=window, types=["text/plain"], effect="none")]
     top += [_event("drag", "src", 90, 82, origin=window) for _ in range(drags)]
     top.append(_event("dragenter", "src", 70, 50, origin=window))
@@ -57,12 +61,14 @@ def _walk(drop_kind: str, window: Tuple[float, float] = WINDOW, dragovers: int =
         frame += [_event("dragover", "target", 100, 120, origin=fo) for _ in range(dragovers)]
         frame.append(_event("dragleave", "body", 40, 100, origin=fo))
         frame.append(_event("drop", "target", 100, 120, origin=fo))
-        top.append(_event("dragend", "src", 300, 220, origin=window, effect="copy"))
+        if leave_into_frame:
+            top.append(_event("dragleave", "body", 300, 220, origin=window, under="f"))
+        top.append(_event("dragend", "src", 300, 220, origin=window, effect=end_effect))
     else:
         top.append(_event("dragenter", "top_target", 80, 260, origin=window))
         top += [_event("dragover", "top_target", 80, 260, origin=window) for _ in range(dragovers)]
         top.append(_event("drop", "top_target", 80, 260, origin=window))
-        top.append(_event("dragend", "src", 80, 260, origin=window, effect="copy"))
+        top.append(_event("dragend", "src", 80, 260, origin=window, effect=end_effect))
     return top, frame
 
 
@@ -70,8 +76,8 @@ def _record(drop_kind: str, **kwargs: Any) -> Dict[str, Any]:
     return rec.record(*_walk(drop_kind, **kwargs))
 
 
-def _red(stock: Dict[str, Any], ours: Dict[str, Any]) -> List[str]:
-    return rec.compare(stock, ours)
+def _red(stock: Dict[str, Any], ours: Dict[str, Any], kind: str) -> List[str]:
+    return rec.compare(stock, ours, kind)
 
 
 KINDS = ("frame", "top")
@@ -173,20 +179,20 @@ def test_the_twin_does_both_drops_with_a_place_for_each():
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_two_equal_records_are_the_same(kind):
-    assert _red(_record(kind), _record(kind)) == []
+    assert _red(_record(kind), _record(kind), kind) == []
     assert rec.verdict(CASE, kind, _record(kind), _record(kind)) == ""
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_window_that_stands_somewhere_else_reads_the_same(kind):
-    assert _red(_record(kind), _record(kind, window=(0, 0))) == [], "stock's window is where it is and ours where it declares: the screen points are not the verdict"
-    assert _red(_record(kind), _record(kind, window=(-3, 140))) == []
+    assert _red(_record(kind), _record(kind, window=(0, 0)), kind) == [], "stock's window is where it is and ours where it declares: the screen points are not the verdict"
+    assert _red(_record(kind), _record(kind, window=(-3, 140)), kind) == []
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_count_of_dragover_is_in_the_record_and_not_in_the_verdict(kind):
     stock, ours = _record(kind, dragovers=3), _record(kind, dragovers=9)
-    assert stock != ours and _red(stock, ours) == []
+    assert stock != ours and _red(stock, ours, kind) == []
 
 
 def _where(kind: str) -> List[Tuple[str, str, str]]:
@@ -216,10 +222,18 @@ def _mutate(record: Dict[str, Any], place: Tuple[str, str, str], field: str, val
 CHANGED = {"type": "dragexit", "at": "other", "under": "other", "buttons": 0, "input": 0, "types": [], "allowed": "none", "effect": "none", "cancelled": True, "source_null": True, "trusted": False}
 
 
-def _declared(place: Tuple[str, str, str], field: str) -> bool:
-    """Whether ``field`` of the event at ``place`` is one the twin rule leaves out of the comparison with stock (``rec.DECLARED``)."""
+def _declared(kind: str, place: Tuple[str, str, str], field: str) -> bool:
+    """Whether ``field`` of the event at ``place`` of the record of a drop in ``kind`` is one the twin rule leaves out of the comparison with stock (``rec.DECLARED``)."""
     document, section, _ = place
-    return field == "buttons" or section == "drag" or (document == "frame" and field in ("allowed", "effect", "source_null"))
+    if field == "buttons" or section == "drag" or (document == "frame" and field in ("allowed", "effect", "source_null")):
+        return True
+    if kind == "frame" and document == "top" and section == "once":
+        event = _at(_record(kind), place)
+        if event["type"] == "dragend" and field == "effect":
+            return True
+        if event["type"] == "dragleave" and event["under"] == "f" and field not in ("type", "under"):      # it is moved only while it is a leave under the frame
+            return True
+    return False
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -229,12 +243,12 @@ def test_a_difference_in_any_compared_field_of_any_event_is_red(kind, field):
     seen = 0
     for place in _where(kind):
         value = CHANGED[field] if _at(stock, place)[field] != CHANGED[field] else "changed-" + str(field)
-        found = _red(stock, _mutate(stock, place, field, value))
-        if _declared(place, field):
+        found = _red(stock, _mutate(stock, place, field, value), kind)
+        if _declared(kind, place, field):
             assert found == [], "%s of %r is declared as not compared with stock and it is red: %r" % (field, place, found)
             continue
         seen += 1
-        assert found and field in found[0], "a changed %s of the %s event %r is not red: %r" % (field, kind, place, found)
+        assert found and any(field in f for f in found), "a changed %s of the %s event %r is not red: %r" % (field, kind, place, found)
     assert seen or field == "buttons", "no place of the %s record was judged for %s" % (kind, field)
 
 
@@ -243,18 +257,18 @@ def test_a_difference_in_any_compared_field_of_any_event_is_red(kind, field):
 def test_a_difference_in_a_declared_field_is_green_and_recorded(kind, field):
     stock = _record(kind)
     for place in _where(kind):
-        if not _declared(place, field):
+        if not _declared(kind, place, field):
             continue
         value = CHANGED[field] if _at(stock, place)[field] != CHANGED[field] else "changed-" + str(field)
         ours = _mutate(stock, place, field, value)
-        assert _red(stock, ours) == [], (place, field)
-        kept = rec.recorded(stock, ours)
+        assert _red(stock, ours, kind) == [], (place, field)
+        kept = rec.recorded(stock, ours, kind)
         assert kept and field in kept[0] and "recorded, not compared" in kept[0] and ("in-process frame in stock" in kept[0] or "synthetic drag in stock" in kept[0]), kept
 
 
 def test_the_declared_list_names_only_what_the_record_has_and_a_reason_each():
     assert rec.DECLARED, "the twin rule is declared"
-    stale = stale_entries(rec.DECLARED, rec._comparable(_record("frame")), rec._comparable(_record("top")))
+    stale = stale_entries(rec.DECLARED, rec.comparable(_record("frame"), "frame"), rec.comparable(_record("top"), "top"))
     assert stale == [], "a declared field that no record has is a stale line: %r" % stale
     assert stale_entries({"top.once[].nothing": IN_PROCESS_FRAME, "*.buttons": "no reason"}, _record("frame")) == [
         "top.once[].nothing names no field of the record", "*.buttons has the reason 'no reason', which is not one of %s" % sorted(REASONS)]
@@ -262,9 +276,10 @@ def test_the_declared_list_names_only_what_the_record_has_and_a_reason_each():
 
 def test_the_declared_fields_are_the_ones_the_rule_names_and_the_reason_is_in_the_code_comment():
     assert rec.DECLARED == {"*.buttons": SYNTHETIC_DRAG, "top.repeated.drag.*": SYNTHETIC_DRAG, "end_minus_last*": SYNTHETIC_DRAG, "frame.*.allowed": IN_PROCESS_FRAME,
-                            "frame.*.effect": IN_PROCESS_FRAME, "frame.*.source_null": IN_PROCESS_FRAME}
+                            "frame.*.effect": IN_PROCESS_FRAME, "frame.*.source_null": IN_PROCESS_FRAME, "top.into_frame*": IN_PROCESS_FRAME,
+                            "top.dragend_effect*": IN_PROCESS_FRAME}
     source = (Path(rec.__file__)).read_text(encoding="utf-8")
-    for needle in ("synthetic Juggler drag", "no OLE loop", "in-process", "FilterDropEffect", "window-geometry workflow"):
+    for needle in ("synthetic Juggler drag", "no OLE loop", "in-process", "FilterDropEffect", "window-geometry workflow", "the frame drop only"):
         assert needle in source, "the reason %r is not in the comment of the declared list" % needle
 
 
@@ -277,11 +292,14 @@ def test_the_effects_of_the_top_document_are_compared_and_the_ones_of_the_frame_
             if e in top_events:
                 ours = copy.deepcopy(stock)
                 ours["top"]["once"][i][field] = "none" if e[field] != "none" else "link"
-                assert _red(stock, ours), "the %s of the top document's %s is compared" % (field, e["type"])
+                if kind == "frame" and e["type"] == "dragend" and field == "effect":
+                    assert _red(stock, ours, kind) == [], "the dropEffect of the top dragend of a drop in the frame is the frame's result, which crosses processes: not compared"
+                else:
+                    assert _red(stock, ours, kind), "the %s of the top document's %s is compared" % (field, e["type"])
         for i, e in enumerate(stock["frame"]["once"]):
             ours = copy.deepcopy(stock)
             ours["frame"]["once"][i][field] = "none" if e[field] != "none" else "link"
-            assert _red(stock, ours) == [], "the %s of the frame's %s is not compared" % (field, e["type"])
+            assert _red(stock, ours, kind) == [], "the %s of the frame's %s is not compared" % (field, e["type"])
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -292,8 +310,8 @@ def test_stock_without_a_drag_event_and_buttons_is_the_same_page_as_ours_with_th
         e["buttons"] = 0
     stock, ours = rec.record(top, frame), _record(kind)
     assert stock["end_minus_last"] is None and ours["end_minus_last"] is not None
-    assert _red(stock, ours) == [], _red(stock, ours)
-    kept = rec.recorded(stock, ours)
+    assert _red(stock, ours, kind) == [], _red(stock, ours, kind)
+    kept = rec.recorded(stock, ours, kind)
     assert any("repeated.drag" in k and "synthetic drag in stock" in k for k in kept) and any("end_minus_last" in k for k in kept) and any(".buttons" in k for k in kept), kept
     assert rec.verdict(CASE, kind, stock, ours) == ""
 
@@ -302,19 +320,19 @@ def test_a_drag_that_does_not_reach_the_frame_is_red_for_the_shared_fields():
     """The routing is compared: ours that never reaches the frame (no event there), or reaches another element, is red."""
     stock = _record("frame")
     top, frame = _walk("frame")
-    assert _red(stock, rec.record(top, [])), "no event in the frame is not the same as the frame's events"
+    assert _red(stock, rec.record(top, []), "frame"), "no event in the frame is not the same as the frame's events"
     top, frame = _walk("frame")
     for e in frame:
         e["at"] = "other"
-    found = _red(stock, rec.record(top, frame))
+    found = _red(stock, rec.record(top, frame), "frame")
     assert found and any(".at" in f for f in found), found
     top, frame = _walk("frame")
     for e in frame:
         e["trusted"] = False
-    assert any(".trusted" in f for f in _red(stock, rec.record(top, frame)))
+    assert any(".trusted" in f for f in _red(stock, rec.record(top, frame), "frame"))
     top, frame = _walk("frame")
     frame[-1]["cx"] += 30
-    assert any(".cx" in f for f in _red(stock, rec.record(top, frame)))
+    assert any(".cx" in f for f in _red(stock, rec.record(top, frame), "frame"))
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -322,11 +340,11 @@ def test_a_drag_that_does_not_reach_the_frame_is_red_for_the_shared_fields():
 def test_a_client_point_is_red_by_more_than_a_css_pixel_and_not_by_one(kind, field):
     stock = _record(kind)
     for place in _where(kind):
-        if _declared(place, field):
+        if _declared(kind, place, field):
             continue     # ``drag`` at the source is recorded, not compared (stock's synthetic drag has none)
         event = _at(stock, place)
-        assert _red(stock, _mutate(stock, place, field, event[field] + 1.0)) == [], "one CSS pixel is what a point that crosses a process is rounded by"
-        found = _red(stock, _mutate(stock, place, field, event[field] + 2.0))
+        assert _red(stock, _mutate(stock, place, field, event[field] + 1.0), kind) == [], "one CSS pixel is what a point that crosses a process is rounded by"
+        found = _red(stock, _mutate(stock, place, field, event[field] + 2.0), kind)
         assert found and field in found[0], (place, found)
 
 
@@ -338,7 +356,7 @@ def test_a_screen_point_that_moves_alone_is_red_through_its_relation(kind, field
     top, frame = _walk(kind)
     (frame or top)[-1][field] += 5
     ours = rec.record(top, frame)
-    found = _red(stock, ours)
+    found = _red(stock, ours, kind)
     assert found and "rel" in found[0], found
 
 
@@ -346,10 +364,10 @@ def test_a_screen_point_that_moves_alone_is_red_through_its_relation(kind, field
 def test_the_count_and_the_presence_of_drag_at_the_source_are_recorded_and_not_compared(kind):
     """Retail fires ``drag`` from a timer too (OLE's DragOver, nsNativeDragTarget) and stock's synthetic drag does not: the count and the presence are in the record and decided by retail."""
     stock, ours = _record(kind, drags=5), _record(kind, drags=2)
-    assert stock != ours and _red(stock, ours) == []
-    assert _red(_record(kind, drags=1), _record(kind, drags=40)) == []
-    assert _red(stock, _record(kind, drags=0)) == [] and _red(_record(kind, drags=0), ours) == [] and _red(_record(kind, drags=0), _record(kind, drags=0)) == []
-    assert rec.recorded(stock, _record(kind, drags=0)), "what differs is recorded"
+    assert stock != ours and _red(stock, ours, kind) == []
+    assert _red(_record(kind, drags=1), _record(kind, drags=40), kind) == []
+    assert _red(stock, _record(kind, drags=0), kind) == [] and _red(_record(kind, drags=0), ours, kind) == [] and _red(_record(kind, drags=0), _record(kind, drags=0), kind) == []
+    assert rec.recorded(stock, _record(kind, drags=0), kind), "what differs is recorded"
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -357,10 +375,10 @@ def test_the_end_point_less_the_last_drag_point_is_recorded_and_not_compared(kin
     stock = _record(kind)
     ours = copy.deepcopy(stock)
     ours["end_minus_last"][0] += 1
-    assert _red(stock, ours) == []
-    assert any("end_minus_last" in k for k in rec.recorded(stock, ours))
+    assert _red(stock, ours, kind) == []
+    assert any("end_minus_last" in k for k in rec.recorded(stock, ours, kind))
     ours["end_minus_last"] = None
-    assert _red(stock, ours) == [] and any("end_minus_last" in k for k in rec.recorded(stock, ours))
+    assert _red(stock, ours, kind) == [] and any("end_minus_last" in k for k in rec.recorded(stock, ours, kind))
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -369,12 +387,12 @@ def test_an_event_that_ours_does_not_hear_is_red(kind):
     top, frame = _walk(kind)
     for events in (frame, top):
         events[:] = [e for e in events if e["type"] != "drop"]
-    found = _red(stock, rec.record(top, frame))
+    found = _red(stock, rec.record(top, frame), kind)
     assert found, "a drop that never came is not the same as one that did"
 
 
 def test_a_drop_that_ends_in_the_other_place_is_red():
-    assert _red(_record("frame"), _record("top"))
+    assert _red(_record("frame"), _record("top"), "frame")
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -384,3 +402,46 @@ def test_the_verdict_prints_both_records_whole(kind):
     message = rec.verdict(CASE, kind, stock, ours)
     assert CASE in message and "effect" in message
     assert "  stock: " + json.dumps(stock, sort_keys=True) in message and "  ours:  " + json.dumps(ours, sort_keys=True) in message
+
+
+# ---- the top's leave into the frame and the top dragend's dropEffect: in-process frame in stock, the frame drop only --------------------------------------------------------------------------
+
+def test_the_leave_into_the_frame_and_the_dropeffect_of_the_top_dragend_of_the_frame_drop_are_recorded_and_not_compared():
+    """Stock's top hears one more ``dragleave`` (at the body, the frame under the cursor) and its ``dragend`` reads the effect ``copy``; ours has no such leave and ``move``, as retail's."""
+    stock = rec.record(*_walk("frame", leave_into_frame=True, end_effect="copy"))
+    ours = rec.record(*_walk("frame", leave_into_frame=False, end_effect="move"))
+    assert len([e for e in stock["top"]["once"] if e["type"] == "dragleave"]) == len([e for e in ours["top"]["once"] if e["type"] == "dragleave"]) + 1
+    assert _red(stock, ours, "frame") == [], _red(stock, ours, "frame")
+    assert rec.verdict(CASE, "frame", stock, ours) == ""
+    kept = rec.recorded(stock, ours, "frame")
+    assert any("into_frame" in k and "recorded, not compared: in-process frame in stock" in k for k in kept), kept
+    assert any("dragend_effect" in k and "stock 'copy', ours 'move'" in k and "recorded, not compared: in-process frame in stock" in k for k in kept), kept
+
+
+def test_the_leave_into_the_frame_is_moved_out_of_the_top_events_and_only_that_one():
+    top_once = rec.comparable(_record("frame"), "frame")["top"]
+    assert [(e["type"], e["under"]) for e in top_once["into_frame"]] == [("dragleave", "f")]
+    assert [e["type"] for e in top_once["once"]] == ["dragstart", "dragenter", "dragleave", "dragend"], "the leave at the source stays and is compared"
+    assert "effect" not in top_once["once"][-1] and top_once["dragend_effect"] == ["copy"]
+    assert rec.comparable(_record("top"), "top") == rec._comparable(_record("top")), "the drop in the top document is compared whole"
+
+
+def test_a_leave_at_the_source_that_ours_does_not_hear_is_red_in_the_frame_drop():
+    stock = rec.record(*_walk("frame"))
+    top, frame = _walk("frame", leave_into_frame=False)
+    top[:] = [e for e in top if not (e["type"] == "dragleave" and e["under"] == "src")]
+    assert _red(stock, rec.record(top, frame), "frame"), "only the leave under the frame is declared"
+
+
+def test_the_same_dragend_effect_difference_in_the_top_drop_is_red():
+    stock = rec.record(*_walk("top", end_effect="copy"))
+    ours = rec.record(*_walk("top", end_effect="move"))
+    found = _red(stock, ours, "top")
+    assert found and "effect" in found[0] and "stock 'copy', ours 'move'" in found[0], found
+    assert rec.recorded(stock, ours, "top") == []
+    assert rec.verdict(CASE, "top", stock, ours) != ""
+
+
+def test_a_kind_that_is_neither_top_nor_frame_is_refused():
+    with pytest.raises(ValueError, match="'top' document or in the 'frame'"):
+        rec.compare(_record("frame"), _record("frame"), "somewhere")
