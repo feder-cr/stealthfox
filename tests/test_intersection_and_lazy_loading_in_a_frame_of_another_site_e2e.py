@@ -140,6 +140,7 @@ def _lazy(sites, page, chrome: Chrome, tag: str) -> Dict[str, Any]:
 
 def _register(sites: Sites, tag: str) -> None:
     sites.route("A", "/io-" + tag, lambda handler: TOP_IO % sites.url("B", "/io"))
+    sites.route("B", "/io", FRAME_IO)
     sites.route("A", "/lazy-top-" + tag, lambda handler: _top_lazy(100, "lazy", sites.url("B", "/leaf-top-" + tag)))
     sites.route("A", "/lazy-nested-" + tag, lambda handler: _top_lazy(FRAME_SIZE, "eager", sites.url("B", "/host-" + tag)))
     sites.route("B", "/leaf-top-" + tag, LEAF)
