@@ -9,7 +9,7 @@ HOW STOCK RUNS. The mechanism is the one of the fake web (``scripts/run_fakeweb.
 archives, checked against ``ci/py-lock/playwright-browsers.json``. Stock goes FIRST and is closed before ours starts (ci-release-18: one browser at a time). The stock
 part runs in a thread of its own (a sync client keeps its loop marked as running in its thread, and ours is a sync client too).
 
-THE SAME WINDOW. Stock is launched HEADED (``headless=False``: a real window on the display of the job, Xvfb on Linux and the desktop on Windows), as ours is (``launch_case``: the wrapper gives the engine a display of its own, so its windows are real ones; Firefox's ``-headless`` mode is on neither, because popups, drag and drop and window geometry behave differently in it), with the display scale of the case as ``layout.css.devPixelsPerPx`` (the pref ours is launched with for the same case: the scale
+THE SAME WINDOW. Stock is launched HEADED (``headless=False``: a real window, on a display of its own that ``OwnDisplay`` makes the way the wrapper makes ours: ``invisible_core.make_virtual_display()``, an Xvfb of 1920x1080x24 on Linux; on Windows the desktop of the job, a stock client cannot be put on another desktop), as ours is (``launch_case``: the wrapper gives the engine a display of its own, so its windows are real ones; Firefox's ``-headless`` mode is on neither, because popups, drag and drop and window geometry behave differently in it), with the display scale of the case as ``layout.css.devPixelsPerPx`` (the pref ours is launched with for the same case: the scale
 is then the one of the page AND of the browser chrome) and a context viewport of the inner size retail reads at that case (``RETAIL_CASES``: the maximized window's
 ``innerWidth`` x ``innerHeight``). Ours is the maximized window of the same case (``_window_origin.launch_case``).
 
@@ -22,7 +22,11 @@ from __future__ import annotations
 
 import importlib
 import json
-from typing import Any, Callable, Dict, List, Tuple
+import os
+import sys
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+
+from invisible_core import make_virtual_display
 
 from _popup_geometry import in_a_thread_of_its_own
 from _window_origin import launch_case, scale_pref
@@ -43,6 +47,43 @@ return JSON.stringify({
 });
 """
 PAGE_SCALES = """() => ({devicePixelRatio: window.devicePixelRatio, inner: [innerWidth, innerHeight], screen: [screen.width, screen.height]})"""
+
+
+def on_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+class OwnDisplay:
+    """The display a browser that is not ours is launched on: the wrapper's own mechanism (``make_virtual_display``, what ``InvisiblePlaywright`` starts for ours), never the job's.
+
+    On Linux a fresh Xvfb (the core's: 1920x1080x24, access control on, its cookie in ``XAUTHORITY``), one per launch, started before the browser and stopped after it; the browser's environment
+    gets ``DISPLAY`` and ``XAUTHORITY`` from it and loses the Wayland variables, so a job that runs pytest without ``xvfb-run`` (the rows of the stock twins) still has a screen. On Windows there is
+    nothing to make: a stock client cannot spawn its browser on another desktop, so it is on the one of the job, and ``environ`` is the environment as it is."""
+
+    def __init__(self) -> None:
+        self._display: Any = None
+
+    def __enter__(self) -> "OwnDisplay":
+        if on_linux():
+            display = make_virtual_display()
+            display.start()
+            self._display = display
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        display, self._display = self._display, None
+        if display is not None:
+            display.stop()
+
+    def environ(self, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+        """``base`` (the process's environment by default) as the browser is launched with it: what the display names set, what it names ``None`` removed."""
+        env = dict(os.environ if base is None else base)
+        for name, value in (self._display.launch_env() if self._display is not None else {}).items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+        return env
 
 
 class BrokenControl(AssertionError):
@@ -96,8 +137,8 @@ def stock_user_prefs(case: str) -> Dict[str, Any]:
 def _on_stock(case: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Dict[str, Any]:
     def run() -> Dict[str, Any]:
         sync_playwright = stock_client()
-        with sync_playwright() as p:
-            browser = p.firefox.launch(headless=False, args=MARIONETTE_ARGS,
+        with sync_playwright() as p, OwnDisplay() as display:
+            browser = p.firefox.launch(headless=False, args=MARIONETTE_ARGS, env=display.environ(),
                                        firefox_user_prefs=stock_user_prefs(case))
             chrome = None
             try:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+import _fake_stock_playwright
 import _stock_twin
 from _window_origin import CASES
 
@@ -19,50 +20,10 @@ pytestmark = pytest.mark.unit
 PREF = "layout.css.devPixelsPerPx"
 
 
-class _Page:
-    pass
-
-
-class _Context:
-    def new_page(self):
-        return _Page()
-
-
-class _Browser:
-    def new_context(self, **kwargs):
-        return _Context()
-
-    def close(self):
-        pass
-
-
-class _Firefox:
-    def __init__(self, launches):
-        self._launches = launches
-
-    def launch(self, **kwargs):
-        self._launches.append(kwargs)
-        return _Browser()
-
-
-class _Playwright:
-    def __init__(self, launches):
-        self.firefox = _Firefox(launches)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 @pytest.fixture
 def stock_launches(monkeypatch):
     """The launches of ``p.firefox.launch`` that ``_stock_twin._on_stock`` makes, recorded, with no browser behind them."""
-    launches = []
-    monkeypatch.setattr(_stock_twin, "stock_client", lambda: (lambda: _Playwright(launches)))
-    monkeypatch.setattr(_stock_twin, "Chrome", type("FakeChrome", (), {"close": lambda self: None}))
-    return launches
+    return _fake_stock_playwright.install(monkeypatch)
 
 
 def _ours(case, lab_exit):
