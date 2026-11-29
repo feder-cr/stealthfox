@@ -87,7 +87,7 @@ def _steps(sites, page, chrome: Chrome) -> Dict[str, Any]:
     wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
     origin = page.evaluate("() => { const r = document.getElementById('f').getBoundingClientRect(); return [r.left, r.top]; }")
     assert tuple(origin) == FRAME_AT, "the frame is at %r in the top document, the test placed it at %r" % (origin, FRAME_AT)
-    scales = chrome.scales(page)
+    scales = chrome.scales()
 
     _drag(page)
 

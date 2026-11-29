@@ -54,5 +54,5 @@ def install(monkeypatch, events: List[str] = None, fail: bool = False) -> List[D
     launches: List[Dict[str, Any]] = []
     events = [] if events is None else events
     monkeypatch.setattr(_stock_twin, "stock_client", lambda: (lambda: _Playwright(launches, events, fail)))
-    monkeypatch.setattr(_stock_twin, "Chrome", type("FakeChrome", (), {"close": lambda self: None}))
+    monkeypatch.setattr(_stock_twin, "Chrome", type("FakeChrome", (), {"__init__": lambda self, page: None, "close": lambda self: None}))
     return launches

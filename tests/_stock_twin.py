@@ -91,10 +91,18 @@ class BrokenControl(AssertionError):
 
 
 class Chrome:
-    """Chrome scope of the browser below this process, through Marionette (the route of ``test_software_compositing_is_declared_e2e.py``)."""
+    """Chrome scope of the browser below this process, through Marionette (the route of ``test_software_compositing_is_declared_e2e.py``).
 
-    def __init__(self) -> None:
+    ``page`` is the page the browser of this launch already opened, and it is required on purpose: ``WebDriver:NewSession`` waits for the end of the browser's start-up, which only a window
+    ends, and the wrapper launches with ``-silent`` (no window at start-up). A session asked before the first page never gets its answer (the socket times out after 300 s). With the page
+    as an argument the wrong order cannot be written."""
+
+    def __init__(self, page) -> None:
+        if page is None:
+            raise TypeError("Chrome needs the page this launch opened first: Marionette's NewSession is answered only once a window exists")
         import webfont_probe
+
+        self._page = page
 
         self._m = webfont_probe._Marionette(webfont_probe.marionette_active_port())
         self._m.call("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {}}})
@@ -103,9 +111,9 @@ class Chrome:
     def script(self, script: str, args: Tuple[Any, ...] = ()) -> Dict[str, Any]:
         return json.loads(self._m.call("WebDriver:ExecuteScript", {"script": script, "args": list(args)})["value"])
 
-    def scales(self, page) -> Dict[str, Any]:
+    def scales(self) -> Dict[str, Any]:
         """The record of the scales: the page's (declared) and the chrome's, with the real ones of the screen."""
-        out = {"page": page.evaluate(PAGE_SCALES)}
+        out = {"page": self._page.evaluate(PAGE_SCALES)}
         out.update(self.script(SCALES_JS))
         return out
 
@@ -143,7 +151,7 @@ def _on_stock(case: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Di
             chrome = None
             try:
                 page = browser.new_context(viewport=viewport(case)).new_page()
-                chrome = Chrome()
+                chrome = Chrome(page)
                 return measure(page, chrome)
             finally:
                 if chrome is not None:
@@ -161,9 +169,10 @@ def _on_stock(case: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Di
 
 def _on_ours(case: str, firefox_binary: str, measure: Callable[[Any, Chrome], Dict[str, Any]]) -> Dict[str, Any]:
     with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
-        chrome = Chrome()
+        page = browser.new_page()       # first: the window the session below waits for
+        chrome = Chrome(page)
         try:
-            return measure(browser.new_page(), chrome)
+            return measure(page, chrome)
         finally:
             chrome.close()
 

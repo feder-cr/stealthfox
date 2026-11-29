@@ -259,9 +259,10 @@ def run_retail_twin(case: str, firefox_binary: str, measure: Callable[[Driver], 
     not a finding about ours. Both sizes are in each record (``scales.chrome_outer``, ``scales.chrome_inner``), with the size the retail window was asked (``scales.window_asked_outer``)."""
     executable = retail_executable()
     with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
-        chrome = Chrome()
+        page = browser.new_page()       # first: the window the session below waits for
+        chrome = Chrome(page)
         try:
-            ours = measure(PlaywrightDriver(browser.new_page(), chrome))
+            ours = measure(PlaywrightDriver(page, chrome))
         finally:
             chrome.close()
     asked = ours["scales"]["chrome_outer"]

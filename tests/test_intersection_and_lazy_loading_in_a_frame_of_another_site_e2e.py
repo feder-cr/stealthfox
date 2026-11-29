@@ -95,7 +95,7 @@ def _intersection(sites, page, chrome: Chrome, tag: str) -> Dict[str, Any]:
     page.goto(sites.url("A", "/io-" + tag), wait_until="load", timeout=30000)
     frame = wait_frame(page, sites.origin["B"], "/io", seconds=DEADLINE_S)
     wait_for(page, lambda: frame.evaluate("() => document.readyState") == "complete")
-    scales = chrome.scales(page)
+    scales = chrome.scales()
     vh = page.evaluate(TOP_BOX)["vh"]
     steps: Dict[str, Any] = {}
     for name, step_top in _steps_of(vh):
@@ -112,7 +112,7 @@ def _lazy(sites, page, chrome: Chrome, tag: str) -> Dict[str, Any]:
     """Whether each lazy frame was requested at each distance. The requests of one browser have a path with its tag, so the other's do not count."""
     measured: Dict[str, Any] = {}
     page.goto(sites.url("A", "/lazy-top-" + tag), wait_until="load", timeout=30000)
-    scales = chrome.scales(page)
+    scales = chrome.scales()
     vh = page.evaluate(TOP_BOX)["vh"]
 
     def requested_top() -> int:
