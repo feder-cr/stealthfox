@@ -194,9 +194,9 @@ def test_the_floor_is_what_the_host_gate_s_own_reference_holds_today():
         assert ab.MIN_LEAVES[dpr] == len(ref), "the reference holds %d leaves at dpr %s: move MIN_LEAVES with it" % (len(ref), dpr)
 
 
-def test_the_published_engine_is_firefox_68_and_its_dump_is_named_for_it():
-    assert ab.ENGINE_TAG == "firefox-68" and ab.dump_name("firefox-68") == "dump-68.json"
-    assert ab.dump_name("firefox-69") == "dump-69.json"
+def test_the_published_engine_is_named_by_the_set_never_by_the_harness_and_its_dump_is_named_for_it():
+    assert not hasattr(ab, "ENGINE_TAG"), "a tag written in the harness is a baseline that goes stale at the next release (firefox-68 was held as the control when firefox-70 was published)"
+    assert ab.dump_name("firefox-68") == "dump-68.json" and ab.dump_name("firefox-70") == "dump-70.json"
 
 
 # --- the files --------------------------------------------------------------------------------------------------------------------------------
@@ -238,7 +238,7 @@ def test_compare_from_the_files_writes_the_diff_and_exits_by_the_verdict(tmp_pat
 
 
 def _compare(directory, capsys):
-    rc = ab.main(["compare", str(directory)])
+    rc = ab.main(["compare", "--engine-tag", "firefox-68", str(directory)])
     capsys.readouterr()
     return rc, (directory / "diff.json").read_text(encoding="utf-8")
 
@@ -522,9 +522,9 @@ def test_the_a_a_compares_again_from_the_files(tmp_path, monkeypatch, capsys):
     full = {key: items(key[1]) for key in asked}
     ab.write_json(tmp_path / "dump-68.json", ab.pack("firefox-68", full))
     ab.write_json(tmp_path / ab.again_name("firefox-68"), ab.pack("firefox-68-again", full))
-    assert ab.main(["compare", str(tmp_path), "--a-a", "--limit", "2"]) == 0
+    assert ab.main(["compare", "--engine-tag", "firefox-68", str(tmp_path), "--a-a", "--limit", "2"]) == 0
     ab.write_json(tmp_path / ab.again_name("firefox-68"), ab.pack("firefox-68-again", _changed(full)))
-    assert ab.main(["compare", str(tmp_path), "--a-a", "--limit", "2"]) == 2
+    assert ab.main(["compare", "--engine-tag", "firefox-68", str(tmp_path), "--a-a", "--limit", "2"]) == 2
 
 
 def test_the_limit_takes_the_first_seeds_and_the_command_line_needs_a_candidate_or_a_published_engine(tmp_path):
@@ -706,7 +706,9 @@ def test_the_host_e2e_expects_the_stock_footprint_on_windows_in_both_modes_and_n
     control that had passed. The four cases, so that the gate (the candidate mode) does not find a fifth."""
     import test_ab_host_e2e as host_e2e
 
-    a_a, a_b = ["footprint-68-again.json", "footprint-68.json"], ["footprint-68-again.json", "footprint-68.json", "footprint-candidate.json"]
+    number = ab.default_tag().rsplit("-", 1)[-1]  # the tag of the published set: the files are named for it, whichever release it is
+    a_a = ["footprint-%s-again.json" % number, "footprint-%s.json" % number]
+    a_b = a_a + ["footprint-candidate.json"]
     assert host_e2e.expected_footprints(False, "linux") == a_a
     assert host_e2e.expected_footprints(True, "linux") == a_b
     assert host_e2e.expected_footprints(False, "win32") == sorted(a_a + ["footprint-stock.json"])
@@ -898,7 +900,7 @@ def test_a_candidate_set_visit_list_with_seed_0_expects_the_second_launch_of_it_
     assert ab.judge(full, lacking, [], expected=tuple(asked))["verdict"] == "red"
     ab.write_json(tmp_path / "dump-68.json", ab.pack("firefox-68", full))
     ab.write_json(tmp_path / "dump-candidate.json", ab.pack("candidate", lacking))
-    assert ab.main(["compare", str(tmp_path), "--limit", "2"]) == 1
+    assert ab.main(["compare", "--engine-tag", "firefox-68", str(tmp_path), "--limit", "2"]) == 1
     assert "second launch of dpr" in capsys.readouterr().out
 
 

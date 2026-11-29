@@ -3,17 +3,19 @@
 
 A page reads the same values from two engines that differ only by the work of one
 release. This runs the host gate's dump (scripts/ci_host_gate.py dump: the page in
-scripts/host_gate, whole APIs) twice on the SAME machine, with the same core and the same
-wrapper, over the persona seeds (ci/persona-seeds.json, computed by scripts/persona_cover.py
+scripts/host_gate, whole APIs) twice on the SAME machine, each engine with ITS OWN core and wrapper
+(the published engine with the published set, the candidate with core_ref and wrapper_ref), over the persona seeds (ci/persona-seeds.json, computed by scripts/persona_cover.py
 from the prefs the core emits: the `candidate` set, 5 seeds that reach every webgl renderer
 and every DPR, or the `final` set, 20 seeds that reach every value of every dimension). Each
 seed runs at its OWN DPR (nothing is pinned):
 
-  1. with the published engine (firefox-68 by default): its seal and its archive are
-     downloaded the way the core downloads an engine (the release's seal.json, then
-     invisible_core.download.ensure_binary under that seal, which checks the sha256 of
-     the archive against the seal and the engine against the seal);
-  2. with the candidate binary the gate already holds, under its own seal.
+  1. with the published engine: the one the PUBLISHED SET carries (scripts/ci_published_set.py:
+     the last wrapper on the index, the core it pins, the engine that core's seal pins). The
+     set's venv fetches its own engine the way a user's core does (ensure_binary under its
+     own seal, which checks the sha256 of the archive and the engine against the seal) and
+     the dump runs in that venv: the engine is launched by the core it was built for;
+  2. with the candidate binary the gate already holds, under its own seal, in the venv of
+     the job (core_ref, wrapper_ref).
 
 The dump also reads what the host gate's retail comparison leaves alone, the ab. leaves (ci_host_gate.is_ab): ab.poison on every seed (zone, language, colour scheme, a
 canary font and the audio context, which scripts/ci_poison_host.py holds to the declared identity on a poisoned host) and, on seeds 0 and 63, the extra visit of every realm and
@@ -28,7 +30,7 @@ visit compares fewer leaves than MIN_LEAVES says: a page that dumped less than t
 own reference would pass anything.
 
     python ci_ab_oracle.py run <candidate-firefox> --candidate-seal gate.seal.json \\
-        --leg linux-x86_64 --out ab-oracle [--engine-tag firefox-68] [--seed-set candidate|final] [--shard i/n]
+        --leg linux-x86_64 --out ab-oracle [--engine-tag <the set's tag>] [--seed-set candidate|final] [--shard i/n]
     python ci_ab_oracle.py run --published-binary <firefox> --leg linux-x86_64 --out ab-oracle --limit 2   (the A/A alone)
     python ci_ab_oracle.py compare ab-oracle [--a-a] [--seed-set ...] [--shard i/n]   (again, from the dumps)
 
@@ -83,11 +85,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_crash_evidence as crash  # noqa: E402
 import ci_host_gate as gate  # noqa: E402
+import ci_published_set as published_set  # noqa: E402
 import persona_cover as personas  # noqa: E402
 
 FORMAT = "ab-oracle/1"
-#: The engine the candidate is held to: the last one published.
-ENGINE_TAG = "firefox-68"
+#: The control side is the PUBLISHED SET (scripts/ci_published_set.py): the wrapper the index published last, the core that wrapper pins, and the engine that core's seal pins, in a venv
+#: of their own. The variable names that venv's python; the job sets it (or the oracle's test makes the venv from the run's wheelhouse). No tag is written in this file: the engine the
+#: candidate is held to is the one the set carries, so a new release is the new baseline.
+PUBLISHED_PYTHON_ENV = "INVPW_PUBLISHED_PYTHON"
+SET_SCRIPT = Path(__file__).resolve().parent / "ci_published_set.py"
 CANDIDATE = "candidate"
 #: What the host gate's own reference holds per visit (non-diag leaves at each DPR, today).
 #: A visit that compares fewer leaves than this is red. Moves by hand with the reference
@@ -327,35 +333,68 @@ def print_report(report: dict, published: str, other: str = CANDIDATE, title: st
 # -
 # The run: two dumps, one per engine, as subprocesses (the seal a process runs under is read at import).
 
-def fetch_published(tag: str, work: Path) -> tuple:
-    """(binary, seal path) of the published engine `tag`, fetched the way the core fetches an engine."""
-    os.environ.setdefault("INVISIBLE_CORE_AUTOFIX", "off")
-    os.environ.setdefault("INVISIBLE_CORE_PIN", "allow")
-    from invisible_core import download
-    from invisible_core.constants import RELEASE_URL_TEMPLATE
-    from invisible_core.seal import load_seal
+def published_python() -> str:
+    """The python of the published set's venv (INVPW_PUBLISHED_PYTHON). RuntimeError when there is none: a candidate held to a control that is not the published set is
+    the broken control this file used to run (the candidate's core with the published engine, which refuses a launch whose declarations that core does not emit)."""
+    python = os.environ.get(PUBLISHED_PYTHON_ENV)
+    if not python or not Path(python).is_file():
+        raise RuntimeError("%s names no python (%r): the control side of an A/B is the PUBLISHED SET in a venv of its own (scripts/ci_published_set.py install --house <the "
+                           "run's wheelhouse> --venv <dir>, then export the python it prints), never the core and the wrapper of the candidate" % (PUBLISHED_PYTHON_ENV, python))
+    return python
 
-    owner, repo = download._parse_owner_repo(RELEASE_URL_TEMPLATE)
-    seal_path = work / ("seal-%s.json" % tag)
-    sources = download.release_asset_urls(owner, repo, tag, "seal.json",
-                                          RELEASE_URL_TEMPLATE.format(tag=tag, asset="seal.json"))
-    download._download_file(sources, seal_path)
-    seal = load_seal(seal_path)
-    if seal.tag != tag or seal.is_local:
-        raise SystemExit("the seal of the release %s says tag %r (local: %s)" % (tag, seal.tag, seal.is_local))
-    print("published engine %s: %s" % (tag, seal.describe()))
+
+def set_command(python: str, *argv: str) -> list:
+    """`python scripts/ci_published_set.py <argv>`, run BY the set's python: stdlib and its own invisible_core."""
+    return [python, str(SET_SCRIPT)] + list(argv)
+
+
+def default_tag() -> str:
+    """The tag of the engine the control side runs: the one the seal of the published set's core names; without a set (a pull request, whose engine IS the published one and
+    runs under the core the wrapper pins) the seal of the core of this process."""
+    python = os.environ.get(PUBLISHED_PYTHON_ENV)
+    if python and Path(python).is_file():
+        done = subprocess.run(set_command(python, "tag"), capture_output=True, text=True, env=published_set.clean_env(), timeout=120)
+        if done.returncode != 0:
+            raise RuntimeError("the published set's core names no seal tag: %s" % (done.stderr or done.stdout)[-600:])
+        return done.stdout.strip().splitlines()[-1]
+    from invisible_core.seal import active_seal
+
+    return active_seal().tag
+
+
+def fetch_published(tag: str | None, work: Path) -> tuple:
+    """(binary, None, python) of the published set: the engine its own core fetches under its own seal, and the python that is its venv's. `tag`, when given, is held
+    to the seal of the set (a label that names another engine than the one the set carries is a wrong control, said here)."""
+    python = published_python()
+    done = subprocess.run(set_command(python, "fetch", "--work", str(work)), capture_output=True, text=True, env=published_set.clean_env(), timeout=DUMP_TIMEOUT_S)
+    if done.returncode != 0:
+        raise RuntimeError("the published set could not fetch its engine (exit %s): %s" % (done.returncode, (done.stderr or done.stdout)[-800:]))
+    fetched = json.loads(done.stdout.strip().splitlines()[-1])
+    if tag and fetched["tag"] != tag:
+        raise RuntimeError("the control is labelled %s but the published set carries %s" % (tag, fetched["tag"]))
+    print("published engine %s: %s (core and wrapper of the published set, %s)" % (fetched["tag"], fetched["describe"], python))
     sys.stdout.flush()
-    # the engine store of this fetch only: the dumps that follow run under the environment they were given
-    before = os.environ.get(download.ENGINE_DIR_ENV)
-    os.environ[download.ENGINE_DIR_ENV] = str(work / "engines")
-    try:
-        binary = download.ensure_binary(seal=seal)
-    finally:
-        if before is None:
-            os.environ.pop(download.ENGINE_DIR_ENV, None)
-        else:
-            os.environ[download.ENGINE_DIR_ENV] = before
-    return str(binary), seal_path
+    return fetched["binary"], None, python
+
+
+def process_env(seal, python: str | None = None) -> dict:
+    """The environment of a process that runs ONE engine: no autofix, no browser logging, and the seal of that engine. With `python` (the published set's venv) the process is the
+    set's: nothing of the candidate's job that could make it import another core or run another seal reaches it, and the core's pin check stays ON (a set whose wrapper and
+    core do not agree is refused, as it is on a user's machine). Without it (the candidate, or a pull request's published engine) it is as it always was."""
+    if python:
+        env = published_set.clean_env({"INVISIBLE_CORE_AUTOFIX": "off"})
+    else:
+        env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
+    if seal:  # None: the engine runs under the seal of the core it is launched with (the published set's, a pull request's published engine)
+        env["INVISIBLE_SEAL_FILE"] = str(seal)
+    for name in ("MOZ_LOG", "MOZ_LOG_FILE"):  # the e2e legs log the engine; a run is as the host gate's
+        env.pop(name, None)
+    return env
+
+
+def split_published(published: tuple) -> tuple:
+    """(binary, seal, python or None) of a `published` tuple: two items (a binary given, run in this process's environment) or three (the published set)."""
+    return (published[0], published[1], published[2] if len(published) > 2 else None)
 
 
 def own_cache_env(env: dict, folder: str, platform: str | None = None) -> dict:
@@ -381,27 +420,24 @@ def own_cache_env(env: dict, folder: str, platform: str | None = None) -> dict:
     return out
 
 
-def dump_with_exits(name: str, exe: str, seal_file, leg: str, visits, target: Path, out: Path) -> tuple:
+def dump_with_exits(name: str, exe: str, seal_file, leg: str, visits, target: Path, out: Path, python: str | None = None) -> tuple:
     """The dump of one engine run as `run_dump` makes it, with the folder where its probe writes how each browser ended (`<out>/crash/<name>`, named to the dump process by
     AB_CRASH_DIR): `(rc or "timeout", the red lines of the launches that did not end with 0, or that nobody saw)`. A dump process whose probe wrote nothing is red: an oracle
     that does not see how its browsers end does not see them."""
     crash_dir = out / "crash" / name
     try:
         with crash.environment(**{crash.CRASH_DIR_ENV: crash_dir}):
-            rc = run_dump(exe, Path(seal_file) if seal_file else None, leg, target, visits)
+            rc = run_dump(exe, Path(seal_file) if seal_file else None, leg, target, visits, **({"python": python} if python else {}))
     except subprocess.TimeoutExpired:
         rc = "timeout"
     return rc, crash.exits_of_run(crash_dir, name, windows=leg.startswith("win"), needed=(rc == 0))
 
 
-def run_dump(binary: str, seal: Path | None, leg: str, out: Path, visits: list | None = None) -> int:
-    """The host gate's dump of `visits` ([(dpr, seed)], each seed at its own DPR) as a subprocess; None is the host gate's own grid."""
-    env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
-    if seal is not None:  # None: the engine runs under the seal of the core it is launched with (a pull request's published engine)
-        env["INVISIBLE_SEAL_FILE"] = str(seal)
-    for name in ("MOZ_LOG", "MOZ_LOG_FILE"):  # the e2e legs log the engine; a dump runs as the host gate's does
-        env.pop(name, None)
-    cmd = [sys.executable, str(Path(gate.__file__)), "dump", binary, "--leg", leg, "--out", str(out)]
+def run_dump(binary: str, seal: Path | None, leg: str, out: Path, visits: list | None = None, python: str | None = None) -> int:
+    """The host gate's dump of `visits` ([(dpr, seed)], each seed at its own DPR) as a subprocess; None is the host gate's own grid. `python` is the published set's: the
+    dump of the control side runs in the venv that holds the published core and wrapper, never in the candidate's."""
+    env = process_env(seal, python)
+    cmd = [python or sys.executable, str(Path(gate.__file__)), "dump", binary, "--leg", leg, "--out", str(out)]
     if visits is not None:
         if relaunch_visits(visits):
             cmd += ["--relaunch-seed", str(RELAUNCH_SEED)]
@@ -419,13 +455,13 @@ def run(candidate: str, candidate_seal: Path, leg: str, out: Path, engine_tag: s
     started = time.time()
     problems, dumps = [], {}
     try:
-        binary, seal = published or fetch_published(engine_tag, work)
-        for name, exe, seal_file in ((engine_tag, binary, seal), (CANDIDATE, candidate, candidate_seal)):
+        binary, seal, python = split_published(published or fetch_published(engine_tag, work))
+        for name, exe, seal_file, side_python in ((engine_tag, binary, seal, python), (CANDIDATE, candidate, candidate_seal, None)):
             target = work / name
             print("=== dump with %s: %s (seal %s), seeds %s"
                   % (name, exe, seal_file, " ".join("%d@%s" % (seed, dpr) for dpr, seed in visits)))
             sys.stdout.flush()
-            rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out)
+            rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out, side_python)
             if rc != 0:
                 problems.append("the dump with %s ended with %s" % (name, rc))
             problems += exits
@@ -454,13 +490,13 @@ def again_name(engine_tag: str) -> str:
     return dump_name(engine_tag)[:-len(".json")] + "-again.json"
 
 
-def _dump_visits(name: str, exe: str, seal_file, leg: str, visits: list, work: Path, out: Path, file_name: str) -> tuple:
+def _dump_visits(name: str, exe: str, seal_file, leg: str, visits: list, work: Path, out: Path, file_name: str, python: str | None = None) -> tuple:
     """One engine's dump of `visits`: ({(dpr, seed): items}, problems); the packed dump is written to out/file_name."""
     target = work / name
     print("=== dump with %s: %s (seal %s), seeds %s"
           % (name, exe, seal_file or "of the core", " ".join("%d@%s" % (seed, dpr) for dpr, seed in visits)))
     sys.stdout.flush()
-    rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out)
+    rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out, python)
     problems = ([] if rc == 0 else ["the dump with %s ended with %s" % (name, rc)]) + exits
     dumped = read_visits(target) if target.is_dir() else {}
     write_json(out / file_name, pack(name, dumped))
@@ -472,7 +508,8 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
     """The A/A (the published engine twice), then, with a candidate, the A/B against the first dump. 0 green, 1 a finding,
     2 a broken control (the A/A differs, or a dump of it did not run: the A/B is not run) .
 
-    `published` is (binary, seal or None); without it the engine is fetched the way the core fetches one."""
+    `published` is (binary, seal or None) of a binary the caller gave, run in this process's environment, or (binary, None, python) of the published set; without it the
+    set the job made (INVPW_PUBLISHED_PYTHON) fetches its own engine."""
     visits = select_visits() if visits is None else visits
     expected = tuple(visits)
     out.mkdir(parents=True, exist_ok=True)
@@ -482,9 +519,9 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
     asked = ["%d@%s" % (seed, dpr) for dpr, seed in visits]
     try:
         try:
-            binary, seal = published or fetch_published(engine_tag, work)
-            first, p1 = _dump_visits(engine_tag, binary, seal, leg, visits, work, out, dump_name(engine_tag))
-            again, p2 = _dump_visits(engine_tag + "-again", binary, seal, leg, visits, work, out, again_name(engine_tag))
+            binary, seal, python = split_published(published or fetch_published(engine_tag, work))
+            first, p1 = _dump_visits(engine_tag, binary, seal, leg, visits, work, out, dump_name(engine_tag), **({"python": python} if python else {}))
+            again, p2 = _dump_visits(engine_tag + "-again", binary, seal, leg, visits, work, out, again_name(engine_tag), **({"python": python} if python else {}))
             problems = p1 + p2
         except SystemExit:
             raise
@@ -521,8 +558,8 @@ def run_clean(leg: str, out: Path, engine_tag: str, visits: list, published: tup
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="ab-oracle-clean-"))
     try:
-        binary, seal = published or fetch_published(engine_tag, work)
-        _, problems = _dump_visits(engine_tag + "-clean", binary, seal, leg, visits, work, out, clean_name(engine_tag))
+        binary, seal, python = split_published(published or fetch_published(engine_tag, work))
+        _, problems = _dump_visits(engine_tag + "-clean", binary, seal, leg, visits, work, out, clean_name(engine_tag), **({"python": python} if python else {}))
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001 - said, not raised: this is a by-product
@@ -568,7 +605,7 @@ def main(argv=None) -> int:
                    help="the candidate's seal (default: INVISIBLE_SEAL_FILE)")
     r.add_argument("--leg", required=True)
     r.add_argument("--out", type=Path, required=True)
-    r.add_argument("--engine-tag", default=ENGINE_TAG)
+    r.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     r.add_argument("--seed-set", choices=SEED_SETS, default=SEED_SET,
                    help="the persona seeds to visit (ci/persona-seeds.json), each at its own DPR")
     r.add_argument("--shard", help="i/n: every n-th seed of the set from the i-th (the final set over n jobs)")
@@ -580,13 +617,13 @@ def main(argv=None) -> int:
     k = sub.add_parser("clean", help="the published engine's dump on this (clean) machine, for the poisoned run's by-product")
     k.add_argument("--leg", required=True)
     k.add_argument("--out", type=Path, required=True)
-    k.add_argument("--engine-tag", default=ENGINE_TAG)
+    k.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     k.add_argument("--seed-set", choices=SEED_SETS, default=SEED_SET)
     k.add_argument("--shard")
     k.add_argument("--limit", type=int)
     c = sub.add_parser("compare")
     c.add_argument("directory", type=Path)
-    c.add_argument("--engine-tag", default=ENGINE_TAG)
+    c.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     c.add_argument("--seed-set", choices=SEED_SETS, default=SEED_SET)
     c.add_argument("--shard")
     c.add_argument("--limit", type=int)
@@ -598,6 +635,7 @@ def main(argv=None) -> int:
         sys.stdout.reconfigure(newline="\n")  # the line goes to $GITHUB_OUTPUT: a carriage return would be part of the value
         print("touched=%s" % ("true" if touched(pr.changed_files(args.base)) else "false"))
         return 0
+    args.engine_tag = args.engine_tag or default_tag()
     if args.cmd == "clean":
         return run_clean(args.leg, args.out, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit))
     if args.cmd == "compare":

@@ -248,8 +248,15 @@ def dump_findings(dump: dict, wants: Callable = declared) -> list:
 # the same seeds. Every leaf that differs is a host dependency the published engine ALREADY has: not a failure of the candidate and never red,
 # a finding, kept in a file of its own and summarised in the job's summary.
 
-CLEAN_FILE = "poison-clean-68.json"
-DEPENDENCE_FILE = "poison-host-dependence-68.json"
+def clean_file(engine_tag: str) -> str:
+    """poison-clean-70.json for firefox-70: the published engine's dump on the clean runner (ci_ab_oracle.clean_name). The tag is the one the published set carries."""
+    return "poison-clean-%s.json" % engine_tag.rsplit("-", 1)[-1]
+
+
+def dependence_file(engine_tag: str) -> str:
+    return "poison-host-dependence-%s.json" % engine_tag.rsplit("-", 1)[-1]
+
+
 DEPENDENCE_FORMAT = "poison-host-dependence/1"
 CLIP = 300
 
@@ -305,14 +312,17 @@ def dependence_markdown(report: dict | None) -> str:
     return "\n".join(lines + [""])
 
 
-def write_dependence(out: Path, summary: Path | None = None) -> dict | None:
-    """Write DEPENDENCE_FILE in `out` from CLEAN_FILE and dump-68.json there, and the markdown to `summary` (the job's $GITHUB_STEP_SUMMARY).
-    Returns the report, or None when there is no clean dump. Never a verdict."""
-    clean, poisoned = out / CLEAN_FILE, out / "dump-68.json"
+def write_dependence(out: Path, summary: Path | None = None, engine_tag: str | None = None) -> dict | None:
+    """Write the dependence file in `out` from the clean dump and the published engine's dump there (named for `engine_tag`, by default the tag the published set carries),
+    and the markdown to `summary` (the job's $GITHUB_STEP_SUMMARY). Returns the report, or None when there is no clean dump. Never a verdict."""
+    import ci_ab_oracle as oracle
+
+    engine_tag = engine_tag or oracle.default_tag()
+    clean, poisoned = out / clean_file(engine_tag), out / oracle.dump_name(engine_tag)
     report = None
     if clean.is_file() and poisoned.is_file():
         report = host_dependence(json.loads(clean.read_text(encoding="utf-8")), json.loads(poisoned.read_text(encoding="utf-8")))
-        (out / DEPENDENCE_FILE).write_text(json.dumps(report, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+        (out / dependence_file(engine_tag)).write_text(json.dumps(report, sort_keys=True, ensure_ascii=False), encoding="utf-8")
     text = dependence_markdown(report)
     if summary:
         with open(summary, "a", encoding="utf-8", newline="\n") as f:

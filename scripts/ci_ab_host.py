@@ -2706,17 +2706,14 @@ def staged_engine(binary: str, base=None):
         shutil.rmtree(dest, ignore_errors=True)
 
 
-def run_subprocess(binary: str, seal: Path | None, leg: str, out: Path, label: str, seeds: list, crash_with: str | None = None) -> int:
+def run_subprocess(binary: str, seal: Path | None, leg: str, out: Path, label: str, seeds: list, crash_with: str | None = None, python: str | None = None) -> int:
     """`run` in a process of its own, with a cache folder and a temp root of its own: they are the run's, so what the engine does in them is `ours`
     (the cache of the bundle's fonts, the profile and the temp dirs of the launch) and the rest of the machine is the host's.
 
-    `crash_with` (a signal name) makes the run the recorder's own test: one launch, whose parent is sent that signal (`crash-probe`)."""
-    env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
-    if seal:
-        env["INVISIBLE_SEAL_FILE"] = str(seal)
-    for name in ("MOZ_LOG", "MOZ_LOG_FILE"):
-        env.pop(name, None)
-    cmd = [sys.executable, "-u", str(Path(__file__).resolve()), "run", binary, "--leg", leg, "--out", str(out), "--label", label,
+    `crash_with` (a signal name) makes the run the recorder's own test: one launch, whose parent is sent that signal (`crash-probe`). `python` is the published set's
+    (scripts/ci_published_set.py): the control side runs in the venv that holds the published core and wrapper, never in the candidate's."""
+    env = oracle.process_env(seal, python)
+    cmd = [python or sys.executable, "-u", str(Path(__file__).resolve()), "run", binary, "--leg", leg, "--out", str(out), "--label", label,
            "--seeds", ",".join(str(s) for s in seeds)]
     if crash_with:
         cmd += ["--crash-with", crash_with]
@@ -2844,18 +2841,18 @@ def ab(candidate: str | None, candidate_seal: Path | None, leg: str, out: Path, 
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="ab-host-fetch-"))
     try:
-        binary, seal = published or oracle.fetch_published(engine_tag, work)
-        runs = [(engine_tag, "footprint-%s.json" % engine_tag.rsplit("-", 1)[-1], binary, seal),
-                (engine_tag + " again", "footprint-%s-again.json" % engine_tag.rsplit("-", 1)[-1], binary, seal)]
+        binary, seal, python = oracle.split_published(published or oracle.fetch_published(engine_tag, work))
+        runs = [(engine_tag, "footprint-%s.json" % engine_tag.rsplit("-", 1)[-1], binary, seal, python),
+                (engine_tag + " again", "footprint-%s-again.json" % engine_tag.rsplit("-", 1)[-1], binary, seal, python)]
         if candidate:
-            runs.append((oracle.CANDIDATE, "footprint-candidate.json", candidate, candidate_seal))
+            runs.append((oracle.CANDIDATE, "footprint-candidate.json", candidate, candidate_seal, None))
         failed = []
-        for label, name, exe, seal_file in runs:
+        for label, name, exe, seal_file, side_python in runs:
             print("=== footprint with %s: %s (run from %s)" % (label, exe, stage_dir()))
             sys.stdout.flush()
             try:
                 with staged_engine(exe) as staged:
-                    rc = run_subprocess(staged, Path(seal_file) if seal_file else None, leg, out / name, label, seeds)
+                    rc = run_subprocess(staged, Path(seal_file) if seal_file else None, leg, out / name, label, seeds, **({"python": side_python} if side_python else {}))
             except OSError as e:
                 print("the engine of %s could not be staged: %s" % (label, e))
                 rc = 125
@@ -2921,7 +2918,7 @@ def main(argv=None) -> int:
     x.add_argument("--candidate-seal", type=Path, default=os.environ.get("INVISIBLE_SEAL_FILE"))
     x.add_argument("--leg", required=True)
     x.add_argument("--out", type=Path, required=True)
-    x.add_argument("--engine-tag", default=oracle.ENGINE_TAG)
+    x.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     x.add_argument("--seeds", default=None)
     x.add_argument("--published-binary", type=Path, help="use this binary for the published engine instead of fetching it")
     x.add_argument("--published-seal", type=Path, help="its seal (default: the environment's)")
@@ -2947,6 +2944,8 @@ def main(argv=None) -> int:
             return 3
         return crash_probe(args.binary, args.leg, args.out, args.seed if args.seed is not None else default_seeds()[0])
     seeds = [int(s) for s in args.seeds.split(",")] if args.seeds else default_seeds()
+    if args.cmd == "ab":
+        args.engine_tag = args.engine_tag or oracle.default_tag()
     if args.cmd == "run":
         if sys.platform.startswith("linux") and not shutil.which("strace"):
             print("needs strace (apt install strace): without it the processes and the files of the run are not seen")
