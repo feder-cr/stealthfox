@@ -116,6 +116,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import threading
@@ -1996,11 +1997,23 @@ def default_seeds() -> list:
     return list(gate.SEEDS)
 
 
+def install_folders() -> set:
+    """The folders the python of THIS process installs its packages in (sysconfig's purelib and platlib, the link and the real folder): the install prefix of the side that runs.
+
+    Each side's engine reads the branding of ITS OWN core, in the install folder of that core. The published side runs in the venv of the published set and the candidate in the
+    python of the job (`run_subprocess`), so the two folders differ, and the same read of one file is a different path on each side. That folder is the side's own package, as the
+    folder of its engine is; any other path under the install prefix (the python's own library, another folder of the machine, the other side's folder) stays the host's."""
+    paths = sysconfig.get_paths()
+    folders = {paths[name] for name in ("purelib", "platlib") if paths.get(name)}
+    return folders | {os.path.realpath(folder) for folder in folders}
+
+
 def _context(binary: str, windows: bool, work: Path) -> Context:
-    """The run's own folders: the package (the link and the real folder), the temp root of this process (the oracle's subprocess runs with a
-    TMPDIR / TEMP of its own, `run_subprocess`) and the folder of the work of the seed, and the cache folder of the run."""
+    """The run's own folders: the package (the link and the real folder) and the install folders of this process's python (`install_folders`: the core and the wrapper this
+    engine is launched by), the temp root of this process (the oracle's subprocess runs with a TMPDIR / TEMP of its own, `run_subprocess`) and the folder of the work of the seed,
+    and the cache folder of the run."""
     real = os.path.realpath(binary)
-    app = {os.path.dirname(real), os.path.dirname(os.path.abspath(binary))}
+    app = {os.path.dirname(real), os.path.dirname(os.path.abspath(binary))} | install_folders()
     temp = {tempfile.gettempdir(), str(work)}
     if windows:
         folders = [*app, *temp, os.path.expanduser("~"), *(os.environ.get(v, "") for v in ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "ProgramData", "SystemRoot"))]

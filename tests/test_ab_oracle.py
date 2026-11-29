@@ -576,7 +576,7 @@ def test_a_pull_request_that_touches_no_oracle_runs_the_default_seeds():
     ("tests/test_ab_oracle.py", "AB_ORACLE_PR_SEEDS"), ("tests/test_ab_oracle_e2e.py", "AB_ORACLE_PR_SEEDS"),
     ("scripts/ci_ab_network.py", "AB_NETWORK_PR_SEEDS"), ("ci/ab-network-volatile.json", "AB_NETWORK_PR_SEEDS"), ("tests/test_ab_network_e2e.py", "AB_NETWORK_PR_SEEDS"),
     ("scripts/ci_ab_host.py", "AB_HOST_PR_SEEDS"), ("ci/ab-host-expected.json", "AB_HOST_PR_SEEDS"), ("tests/test_ab_host.py", "AB_HOST_PR_SEEDS"),
-    ("tests/_strace_stand_in.py", "AB_HOST_PR_SEEDS"),
+    ("tests/_strace_stand_in.py", "AB_HOST_PR_SEEDS"), ("tests/_ab_host_declared.py", "AB_HOST_PR_SEEDS"),
 ])
 def test_a_pull_request_that_touches_the_files_of_one_oracle_runs_every_seed_of_that_oracle_only(path, only):
     got = pr.pr_seed_counts(["README.md", path], every=5)
