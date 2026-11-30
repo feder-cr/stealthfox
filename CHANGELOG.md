@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.61.0] - 2026-11-29
 
 ### Changed
-- Pins invisible-core 71.84.0 on the engine firefox-71 (Firefox 159.0).
+- Pins invisible-core 71.85.0 on the engine firefox-71 (Firefox 159.0).
 - The window origin is declared by the core, and the screen coordinates a page reads go through it, in the top document and in an
   out-of-process frame of another site: such a frame used to read the top document's origin without its own position.
 - The end point of a drag is mapped through the window of the drag source, and tooltips and autoscroll open at the real pointer.
