@@ -77,6 +77,8 @@ NUMERIC_JS = """() => {
       r[name] = {value: view ? Array.from(v) : v,
                  type: v === null ? "null" : (view ? v.constructor.name : typeof v), error};
     }
+    r.float32 = {line_width: gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE) instanceof Float32Array,
+                 point_size: gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) instanceof Float32Array};
     out[kind] = r;
   }
   return out;
@@ -241,6 +243,10 @@ def test_declared_numeric_parameters_replace_the_hosts_and_webgl2_only_names_sta
         "ALIASED_LINE_WIDTH_RANGE": ([3, 5], "Float32Array"),
     }
     want_webgl2_only = {"MAX_3D_TEXTURE_SIZE": 4321, "MAX_ARRAY_TEXTURE_LAYERS": 777}
+
+    # The two ranges are Float32Array of the page's own realm, as on retail (not only an array-like of that name).
+    for kind in ("webgl", "webgl2"):
+        assert declared[kind]["float32"] == {"line_width": True, "point_size": True}, (kind, declared[kind]["float32"])
 
     for kind in ("webgl", "webgl2"):
         for name, (value, type_) in want.items():
