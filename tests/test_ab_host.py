@@ -15,6 +15,7 @@ import datetime
 import inspect
 import json
 import shutil
+import sysconfig
 import os
 import re
 import sys
@@ -24,6 +25,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ci_ab_host as host  # noqa: E402
+from _ab_host_declared import GFXTEST_ROW, gfxtest_rows  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -60,7 +62,7 @@ def judge(a, b, **kw):
 
 
 def expected():
-    return host.load_expected()
+    return gfxtest_rows()
 
 
 def fake_engine(root, package, payload=b"engine bytes"):
@@ -239,11 +241,9 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 # -
 # The declared differences.
 
-def test_the_declared_difference_is_the_gfxtest_of_linux_by_kind_and_there_is_one_only():
-    entries = expected()
-    assert [(e["id"], e["os"], e["category"], e["name"]) for e in entries] == [("gfxtest-69", "linux", "proc", "gfxtest")]
-    assert "0e896e4ee1" in entries[0]["reason"] and "GfxInfo.cpp:55" in entries[0]["reason"]
-    assert len(entries) <= 1, "the list of declared differences may only shrink"
+def test_the_file_declares_nothing_now_that_the_published_engine_no_longer_spawns_gfxtest_and_the_row_of_the_test_is_by_kind():
+    assert host.load_expected() == [], "the published engine is the 70, which does not spawn gfxtest: its row would be stale in every run (the list may only shrink)"
+    assert [(e["id"], e["os"], e["category"], e["name"]) for e in expected()] == [("gfxtest-69", "linux", "proc", "gfxtest")]
 
 
 def test_the_declared_gfxtest_difference_passes_in_an_a_b():
@@ -3743,3 +3743,78 @@ def test_a_read_of_the_list_that_fails_after_stop_is_read_again_until_the_sessio
     with pytest.raises(host.TraceError, match="could not be read in 1 s after `logman stop`, the last error: logman query -ets failed with 0x80071068"):
         trace2._stop_session(clock.sleep, clock.now, 1.0)
 
+
+
+# -
+# Each side's own install folder is that side's own package (engine final candidate, run 46227711139, Linux: the same read of the branding of the core, in the folder each side's core is installed in).
+
+PUBLISHED_INSTALL = "/srv/ci/work/_temp/published-set/lib/python3.11/site-packages"
+CANDIDATE_INSTALL = "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages"
+BRANDING = "invisible_core/branding/official/branding.zip"
+SIDES = {"published": PUBLISHED_INSTALL, "candidate": CANDIDATE_INSTALL}
+
+
+def a_side_context(monkeypatch, tmp_path, install):
+    """The Context `_context` makes in the python of a side whose packages are installed in `install` (sysconfig says so), launching /e/firefox."""
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *args, **kwargs: {"purelib": install, "platlib": install})
+    return host._context("/e/firefox", False, tmp_path)
+
+
+def a_side_footprint(engine, ctx, touched):
+    """The footprint of a side that touched `touched` besides FILES: the host paths the classifier leaves, as the run records them."""
+    fp = footprint(engine)
+    found, ours = host.classify_paths(list(FILES) + list(touched), ctx)
+    for seed in fp["seeds"]:
+        seed["files"], seed["ours"] = found, ours
+    return fp
+
+
+@pytest.mark.parametrize("side", ["published", "candidate"])
+def test_the_branding_of_the_core_each_side_reads_in_its_own_install_folder_is_its_own_package(monkeypatch, tmp_path, side):
+    ctx = a_side_context(monkeypatch, tmp_path, SIDES[side])
+    assert host.classify(SIDES[side] + "/" + BRANDING, ctx) == ("package", BRANDING)
+    assert host.classify_paths([SIDES[side] + "/" + BRANDING], ctx) == ([], {"package": 1})
+
+
+def test_the_pair_of_the_run_is_no_difference_when_each_side_is_judged_in_its_own_install_folder(monkeypatch, tmp_path):
+    a = a_side_footprint("firefox-70", a_side_context(monkeypatch, tmp_path, PUBLISHED_INSTALL), [PUBLISHED_INSTALL + "/" + BRANDING])
+    b = a_side_footprint("candidate", a_side_context(monkeypatch, tmp_path, CANDIDATE_INSTALL), [CANDIDATE_INSTALL + "/" + BRANDING])
+    report = judge(a, b, expected=[])
+    assert report["verdict"] == "green", report["problems"]
+    assert report["differences"] == [] and [s["ours"] for s in a["seeds"]] == [{"package": 1}, {"package": 1}] == [s["ours"] for s in b["seeds"]]
+
+
+@pytest.mark.parametrize("side,path", [
+    ("candidate", PUBLISHED_INSTALL + "/" + BRANDING),                # the other side's install folder
+    ("published", CANDIDATE_INSTALL + "/" + BRANDING),
+    ("published", "/srv/ci/work/_temp/published-set/lib/python3.11/os.py"),   # the python's own library, outside the folder packages are installed in
+    ("candidate", CANDIDATE_INSTALL + "-other/" + BRANDING),          # a sibling folder that only starts with the same text
+    ("candidate", "/etc/machine-id"),                                 # a path of the host, declared nowhere
+])
+def test_a_path_outside_the_side_s_own_install_folder_stays_a_host_path_and_a_difference(monkeypatch, tmp_path, side, path):
+    a_ctx = a_side_context(monkeypatch, tmp_path, PUBLISHED_INSTALL)
+    b_ctx = a_side_context(monkeypatch, tmp_path, CANDIDATE_INSTALL)
+    own = {"published": PUBLISHED_INSTALL, "candidate": CANDIDATE_INSTALL}
+    a = a_side_footprint("firefox-70", a_ctx, [own["published"] + "/" + BRANDING] + ([path] if side == "published" else []))
+    b = a_side_footprint("candidate", b_ctx, [own["candidate"] + "/" + BRANDING] + ([path] if side == "candidate" else []))
+    report = judge(a, b, expected=[])
+    assert report["verdict"] == "red", "a read of %s by the %s side is nobody's package" % (path, side)
+    assert {d["leaf"] for d in report["differences"]} == {"file." + path}
+
+
+def test_the_install_folders_of_a_process_are_where_its_python_installs_packages_with_the_real_folder_too(monkeypatch, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *args, **kwargs: {"purelib": str(real), "platlib": str(real / ".." / "real")})
+    assert str(real) in host.install_folders() and os.path.realpath(str(real / ".." / "real")) in host.install_folders()
+    assert host.install_folders() <= {sysconfig.get_paths()["purelib"], os.path.realpath(sysconfig.get_paths()["purelib"]), sysconfig.get_paths()["platlib"],
+                                      os.path.realpath(sysconfig.get_paths()["platlib"])}
+
+
+def test_the_row_of_the_graphics_probe_is_stale_when_the_published_engine_no_longer_spawns_it_and_the_file_declares_nothing():
+    without = {k: n for k, n in KINDS.items() if k != "gfxtest"}
+    a, b = footprint("firefox-70", kinds=without), a_candidate_without_gfxtest()
+    report = judge(a, b, expected=expected())
+    assert report["verdict"] == "red" and report["stale"] == ["gfxtest-69"] and report["declared"] == [] and report["differences"] == []
+    assert report["problems"] == ["the declared difference 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
+    assert judge(a, b, expected=host.load_expected())["verdict"] == "green", "the file declares nothing: the same run is green"

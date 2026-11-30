@@ -446,6 +446,9 @@ jobs:
           New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 3 | Out-Null
           Get-ItemProperty -Path $key | Format-List DumpFolder, DumpType, DumpCount
           Get-ItemProperty -Path $wer | Format-List Disabled, DontShowUI
+          # The one variable tests/conftest.py reads (tests/_wer_error_mode.py): every pytest process of the later steps clears SEM_NOGPFAULTERRORBOX of its error mode, which the
+          # runner gives it and which would keep a crashing worker from ever reaching the LocalDumps above, and says so in dumps/error-mode.log.
+          "INVPW_WER_DUMPS=$dumps" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install wrapper + test deps (the stock client is in the dev extra)
         run: |
           python -m pip install --upgrade pip
@@ -537,6 +540,9 @@ jobs:
           New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 3 | Out-Null
           Get-ItemProperty -Path $key | Format-List DumpFolder, DumpType, DumpCount
           Get-ItemProperty -Path $wer | Format-List Disabled, DontShowUI
+          # The one variable tests/conftest.py reads (tests/_wer_error_mode.py): every pytest process of the later steps clears SEM_NOGPFAULTERRORBOX of its error mode, which the
+          # runner gives it and which would keep a crashing worker from ever reaching the LocalDumps above, and says so in dumps/error-mode.log.
+          "INVPW_WER_DUMPS=$dumps" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # The A/A of the three A/B oracles (page, network, host) runs on the first seeds of the candidate set on a pull request, and on ALL of them when the pull request
       # changes a file of that oracle (scripts/ci_ab_pr_seeds.py holds the lists). The checkout is shallow, so the script fetches the base commit and lists the files that
       # differ from it (`git diff --name-only <base> HEAD`: HEAD is the merge commit, so this is the pull request's own change); the tests read the variables it prints.
@@ -761,6 +767,9 @@ jobs:
           New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 3 | Out-Null
           Get-ItemProperty -Path $key | Format-List DumpFolder, DumpType, DumpCount
           Get-ItemProperty -Path $wer | Format-List Disabled, DontShowUI
+          # The one variable tests/conftest.py reads (tests/_wer_error_mode.py): every pytest process of the later steps clears SEM_NOGPFAULTERRORBOX of its error mode, which the
+          # runner gives it and which would keep a crashing worker from ever reaching the LocalDumps above, and says so in dumps/error-mode.log.
+          "INVPW_WER_DUMPS=$dumps" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: How many seeds the A/A of each oracle visits (all of them when the pull request touches the oracle)
         if: github.event_name == 'pull_request'
         shell: bash
@@ -984,6 +993,9 @@ jobs:
           New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 3 | Out-Null
           Get-ItemProperty -Path $key | Format-List DumpFolder, DumpType, DumpCount
           Get-ItemProperty -Path $wer | Format-List Disabled, DontShowUI
+          # The one variable tests/conftest.py reads (tests/_wer_error_mode.py): every pytest process of the later steps clears SEM_NOGPFAULTERRORBOX of its error mode, which the
+          # runner gives it and which would keep a crashing worker from ever reaching the LocalDumps above, and says so in dumps/error-mode.log.
+          "INVPW_WER_DUMPS=$dumps" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: How many seeds the A/A of each oracle visits (all of them when the pull request touches the oracle)
         if: github.event_name == 'pull_request'
         shell: bash
@@ -1254,6 +1266,9 @@ jobs:
           New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 3 | Out-Null
           Get-ItemProperty -Path $key | Format-List DumpFolder, DumpType, DumpCount
           Get-ItemProperty -Path $wer | Format-List Disabled, DontShowUI
+          # The one variable tests/conftest.py reads (tests/_wer_error_mode.py): every pytest process of the later steps clears SEM_NOGPFAULTERRORBOX of its error mode, which the
+          # runner gives it and which would keep a crashing worker from ever reaching the LocalDumps above, and says so in dumps/error-mode.log.
+          "INVPW_WER_DUMPS=$dumps" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: How many seeds the A/A of each oracle visits (all of them when the pull request touches the oracle)
         if: github.event_name == 'pull_request'
         shell: bash
@@ -1488,6 +1503,9 @@ jobs:
           New-ItemProperty -Force -Path $key -Name DumpCount -PropertyType DWord -Value 3 | Out-Null
           Get-ItemProperty -Path $key | Format-List DumpFolder, DumpType, DumpCount
           Get-ItemProperty -Path $wer | Format-List Disabled, DontShowUI
+          # The one variable tests/conftest.py reads (tests/_wer_error_mode.py): every pytest process of the later steps clears SEM_NOGPFAULTERRORBOX of its error mode, which the
+          # runner gives it and which would keep a crashing worker from ever reaching the LocalDumps above, and says so in dumps/error-mode.log.
+          "INVPW_WER_DUMPS=$dumps" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install wrapper + test deps (+ Playwright ONLY as a system tool)
         run: |
           python -m pip install --upgrade pip

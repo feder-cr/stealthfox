@@ -1,4 +1,3 @@
-import faulthandler
 import http.server
 import os
 import random
@@ -10,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+import _stack_watchdog
+import _watchdog_log
 from _servers import LocalServer
 from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a_test_made_are_closed_with_it  # noqa: F401  (autouse)
 
@@ -42,9 +43,7 @@ from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a
 # under pytest. A file survives the kill and gets uploaded as an artifact on
 # CI.
 _WATCHDOG_S = float(os.environ.get("INVPW_TEST_WATCHDOG_S", "150"))
-_WATCHDOG_FILE = os.environ.get(
-    "INVPW_TEST_WATCHDOG_FILE",
-    str(Path(tempfile.gettempdir()) / "invpw-e2e-watchdog.log"))
+_WATCHDOG_FILE = _watchdog_log.default_log_path(os.environ, tempfile.gettempdir())
 _watchdog_handle = None
 
 
@@ -60,6 +59,7 @@ def _watchdog_open():
     if _watchdog_handle is not None or _WATCHDOG_S <= 0:
         return _watchdog_handle
     try:
+        os.makedirs(os.path.dirname(_WATCHDOG_FILE) or ".", exist_ok=True)
         _watchdog_handle = open(_WATCHDOG_FILE, "a", buffering=1, encoding="utf-8")
     except OSError:
         # A watchdog that fails the suite over its OWN problem is worse than
@@ -71,6 +71,10 @@ def _watchdog_open():
 
 
 def pytest_configure(config):
+    # Windows jobs that keep WER dumps (INVPW_WER_DUMPS, exported by the job): the controller and every xdist worker clear SEM_NOGPFAULTERRORBOX of their error mode,
+    # which the runner gives them (0x0003) and which keeps a crashing worker from ever reaching Windows Error Reporting (tests/_wer_error_mode.py).
+    import _wer_error_mode
+    _wer_error_mode.clear_for_wer_dumps()
     # TEMPORARY, with tests/_crash_cores.py (the -11 at the exit of the security state's generate): on Linux every engine of the run, the core's launches
     # included, inherits a core limit equal to the hard one, so a crash leaves a core in $INVPW_CORE_DIR (kernel.core_pattern on the e2e jobs).
     import _crash_cores
@@ -91,13 +95,13 @@ def pytest_runtest_setup(item):
         return
     handle = _watchdog_open()
     if handle is not None:
-        handle.write("\n--- %s ---\n" % item.nodeid)
-        faulthandler.dump_traceback_later(_WATCHDOG_S, repeat=True, file=handle)
+        # A Python thread that holds the GIL, not faulthandler.dump_traceback_later: that one copies the frames of every thread without the GIL and crashed a worker (tests/_stack_watchdog.py).
+        _stack_watchdog.arm(item.nodeid, _WATCHDOG_S, file=handle)
 
 
 def pytest_runtest_teardown(item, nextitem):
     if _watchdog_handle is not None:
-        faulthandler.cancel_dump_traceback_later()
+        _stack_watchdog.cancel()
 
 
 @pytest.hookimpl(wrapper=True)
@@ -125,7 +129,7 @@ def pytest_collection_modifyitems(config, items):
 def pytest_unconfigure(config):
     global _watchdog_handle
     if _watchdog_handle is not None:
-        faulthandler.cancel_dump_traceback_later()
+        _stack_watchdog.cancel()
         _watchdog_handle.close()
         _watchdog_handle = None
 

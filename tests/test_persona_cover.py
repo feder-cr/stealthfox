@@ -167,7 +167,7 @@ def test_an_excluded_pref_that_stopped_varying_is_an_error(monkeypatch):
 
 
 def test_a_derived_pref_with_two_values_within_one_value_of_its_dimension_is_an_error():
-    pref = "zoom.stealth.screen.ui_normal"  # of the dpr
+    pref = "zoom.stealth.screen.maximized_ui"  # of the panel
     rows = {
         1: {"dpr": "d1", "_derived": {p: "1" for p in pc.DERIVED}},
         2: {"dpr": "d1", "_derived": {p: "1" for p in pc.DERIVED}},
@@ -178,14 +178,14 @@ def test_a_derived_pref_with_two_values_within_one_value_of_its_dimension_is_an_
     rows[2]["_derived"][pref] = "9"  # the same dpr, another bar
     with pytest.raises(SystemExit) as e:
         pc.check_derived(rows)
-    assert pref in str(e.value) and "not a function of the dimension dpr" in str(e.value)
+    assert pref in str(e.value) and "not a function of the dimension screen_panel" in str(e.value)
 
 
 def test_a_derived_pref_the_core_does_not_emit_is_accepted():
-    rows = {s: {"dpr": "d%d" % (s % 2), "screen_panel": "p%d" % s, "_derived": {p: "<absent>" for p in pc.DERIVED}}
+    rows = {s: {"dpr": "d%d" % (s % 2), "screen_panel": "p%d" % (s % 2), "_derived": {p: "<absent>" for p in pc.DERIVED}}
             for s in range(6)}
     pc.check_derived(rows)  # a core that predates the pref: no seed has it
-    rows[3]["_derived"]["zoom.stealth.screen.ui_compact"] = "73"  # a core that emits it for some seeds only varies
+    rows[3]["_derived"]["zoom.stealth.screen.maximized_ui"] = "73"  # a core that emits it for some seeds only varies
     with pytest.raises(SystemExit):
         pc.check_derived(rows)
 

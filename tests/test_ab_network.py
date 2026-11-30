@@ -1778,7 +1778,7 @@ def test_each_engine_run_of_the_network_oracle_has_a_cache_folder_of_its_own_tha
 def _ab_args(tmp_path, *extra):
     empty = tmp_path / "volatile.json"
     empty.write_text(json.dumps({"format": ab.VOLATILE_FORMAT, "entries": []}), encoding="utf-8")
-    return ["ab", "--out", str(tmp_path / "out"), "--published-binary", "published-ff", "--published-seal", "pub.seal.json", "--volatile", str(empty), "--seeds", "11,12", *extra]
+    return ["ab", "--out", str(tmp_path / "out"), "--engine-tag", "firefox-68", "--published-binary", "published-ff", "--published-seal", "pub.seal.json", "--volatile", str(empty), "--seeds", "11,12", *extra]
 
 
 def test_the_a_a_first_then_the_candidate_and_a_broken_control_stops_the_a_b(tmp_path, monkeypatch, capsys):
