@@ -740,8 +740,16 @@ def _launch_params(session: Any, *, virtual_display: bool, headless: bool,
     session._geolocation = geo.geolocation_override()
     session._udp_exit = geo.udp_exit
     executable = resolve_executable(session._binary_path)
-    pw_headless = bool(headless)
-    if not headless and virtual_display:
+    # The engine is never told `-headless`: the browser always has a real window. `headless=True` puts that window on the hidden
+    # display, by the one decision every entry point shares (`_resolve_headless`); `headless=False` keeps the window where the caller
+    # is, or on a private display when `virtual_display` asks for one.
+    pw_headless = False
+    if headless:
+        session._resolve_headless()
+        if session._virtual_display is None:
+            notes.append("headless: no hidden display to make on this platform "
+                         "(the browser runs on the caller's desktop)")
+    elif virtual_display:
         if sys.platform == "win32":
             notes.append("virtual_display ignored: Windows has no virtual "
                          "display in this server (the browser runs on the "
@@ -806,7 +814,8 @@ def launch_server(host: str = DEFAULT_HOST, port: int = 0, *,
                         launch; the egress (exit IP -> timezone, locale
                         "auto"; the GeoIP database offline from
                         STEALTHFOX_GEOIP_MMDB) is measured here through it.
-    headless            True = true headless; False = headed.
+    headless            True = a real window on a hidden display (the browser is never
+                        started with -headless); False = the window is shown.
     virtual_display     with headless=False: a private virtual display (Xvfb
                         with its own launch env). Windows: ignored, with the
                         reason in `server.notes`.
