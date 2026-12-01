@@ -6,23 +6,21 @@ content area, less the popup's own frame); the screen and the scale decide the n
 maximized main window whose state the browser has stored, per display case: scale 1.0, 1.25 and 1.5 on a 1920x1080 panel and scale 2.0 on a 1600x1200 one (device
 pixels), the four cases of ``_window_origin.CASES``.
 
+NO NUMBER OF RETAIL IS TYPED HERE. Every retail value is read from ``ci/retail-popup-sizes.json``, which ``scripts/extract_retail_popup_sizes.py`` extracts from the retail
+capture (round 12 of the window-geometry capture: the ``popup_sizes`` step of each raw.json, launch ``a`` checked against launch ``b``, and the ``popup`` rows of
+``captures/WINDOW_GEOMETRY_POPUP_FRAME.csv`` checked against it; the file carries the round, the run, the browser's version, build id and installer sha256, and the sha256 of every
+file read). A hand table in this docstring was wrong once (an outer width of 514 at scale 1.5, the value of 1.25; retail read 515), which is why there is none.
+
 Each popup reads its own window twice: in its first inline script (the moment a page's first script can look) and at ``load``. Both readings are asserted, one test
 function per feature string, each in a fresh browser and page with ONE popup per case:
 
-  * ``width=500,height=400``: inner 500x400 at every scale; outer 516x480, 514x478, 514x478, 513x476; ``visualViewport.height`` 399.5 at 2.0 and 400 elsewhere.
-  * ``popup``: inner 1920x968, 1536x752, 1280x609, 800x489; outer 1936x1048, 1550x830, 1295x687, 813x565; ``visualViewport.height`` 968, 752, 608.67, 488.5.
-  * ``width=500``: inner 500x856, 500x662, 501x533, 500x428.
-  * ``height=400``: inner 1280x400, 1280x401, 1153x400, 720x400.
-  * ``width=300,height=200``: 300x200 at every scale.
-  * ``width=800,height=600``: 800x600, 800x600, 800x594, 787x476.
+  * ``width=500,height=400``, ``popup``: inner size, outer size and ``visualViewport.height`` (the two the capture of the feature string gave and the test has always compared);
+  * ``width=500``, ``height=400``, ``width=300,height=200``, ``width=800,height=600``: inner size.
 
 A popup that names a position and no size (``left=100,top=100``, ``left=5000,top=5000``) opens normal, not maximized, at the size the main window stored, at the page's
-position kept inside the work area (retail Firefox 159 on Windows, measured, the same main window): inner, outer and ``screenX``/``screenY`` are asserted.
+position kept inside the work area (the same main window): inner, outer and ``screenX``/``screenY`` are asserted.
 
-  * ``left=100,top=100``: inner 1280x856, 1280x662, 1153x533, 720x428; outer 1296x936, 1294x741, 1168x611, 733x504; screen 100,96, 100,75, 100,61, 67,48.
-  * ``left=5000,top=5000``: the same sizes, moved to the right edge, the same top: screen 624,96, 242,75, 112,61, 67,48.
-
-Also read, and named in the failure message but not asserted (no retail value was measured for them): ``visualViewport.width``, and ``screenX``, ``screenY`` for the
+Also read, and named in the failure message but not asserted (the extract carries no value for them): ``visualViewport.width``, and ``screenX``, ``screenY`` for the
 feature strings that name no position. ``devicePixelRatio`` is asserted equal to the case's scale.
 
 Why a page reads it: the size of a popup it opened, and the outer size around it, are one line of script; a popup whose sizes are the host window manager's is a
@@ -30,6 +28,8 @@ browser that does not run on Windows. Linux and Windows run the same assertions:
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import pytest
@@ -38,7 +38,7 @@ from _window_origin import CASES, DEADLINE_S, launch_case, settled, wait_for
 
 pytestmark = pytest.mark.e2e
 
-#: The four cases in the order of their scale: 1.0, 1.25, 1.5, 2.0 (the keys of ``_window_origin.CASES``, in the order of the numbers below).
+#: The four cases in the order of their scale: 1.0, 1.25, 1.5, 2.0 (the keys of ``_window_origin.CASES``, in the order of their scale).
 ORDER = ["1920x1080-dpr1.0", "1920x1080-dpr1.25", "1920x1080-dpr1.5", "1600x1200-dpr2.0"]
 
 #: The button that opens the popup: ``position:fixed`` at (20, 20), 160x40 CSS pixels; its centre is the point of the real click.
@@ -63,20 +63,30 @@ window.addEventListener('load', () => { window.__load = read(); });
 
 READ = "() => ({first: window.__first, load: window.__load || null})"
 
-#: case -> (inner, outer or None, visualViewport.height or None): retail's numbers; None where retail was not measured for the feature string.
+#: The retail numbers: the file the extraction script writes from the capture (``scripts/extract_retail_popup_sizes.py``); nothing below is typed.
+RETAIL = json.loads((Path(__file__).resolve().parent.parent / "ci" / "retail-popup-sizes.json").read_text(encoding="utf-8"))["cases"]
+
+#: case -> (inner, outer or None, visualViewport.height or None): retail's numbers for a feature string; the outer size and the viewport height are compared for these two strings.
 Row = Tuple[Tuple[int, int], Optional[Tuple[int, int]], Optional[float]]
+COMPARES_OUTER_AND_VIEWPORT = ("width=500,height=400", "popup")
 
 
-def _table(*rows: Row) -> Dict[str, Row]:
-    return dict(zip(ORDER, rows))
+def _table(features: str) -> Dict[str, Row]:
+    """The rows of one feature string, for the four cases, from the extract."""
+    rows: Dict[str, Row] = {}
+    for case in ORDER:
+        r = RETAIL[case][features]
+        both = features in COMPARES_OUTER_AND_VIEWPORT
+        rows[case] = (tuple(r["inner"]), tuple(r["outer"]) if both else None, r["vv_height"] if both else None)
+    return rows
 
 
-SIZED = _table(((500, 400), (516, 480), 400), ((500, 400), (514, 478), 400), ((500, 400), (514, 478), 400), ((500, 400), (513, 476), 399.5))
-POPUP_ONLY = _table(((1920, 968), (1936, 1048), 968), ((1536, 752), (1550, 830), 752), ((1280, 609), (1295, 687), 608.67), ((800, 489), (813, 565), 488.5))
-WIDTH_ONLY = _table(((500, 856), None, None), ((500, 662), None, None), ((501, 533), None, None), ((500, 428), None, None))
-HEIGHT_ONLY = _table(((1280, 400), None, None), ((1280, 401), None, None), ((1153, 400), None, None), ((720, 400), None, None))
-SMALL = _table(((300, 200), None, None), ((300, 200), None, None), ((300, 200), None, None), ((300, 200), None, None))
-MEDIUM = _table(((800, 600), None, None), ((800, 600), None, None), ((800, 594), None, None), ((787, 476), None, None))
+SIZED = _table("width=500,height=400")
+POPUP_ONLY = _table("popup")
+WIDTH_ONLY = _table("width=500")
+HEIGHT_ONLY = _table("height=400")
+SMALL = _table("width=300,height=200")
+MEDIUM = _table("width=800,height=600")
 
 
 def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
@@ -105,12 +115,13 @@ def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optiona
 Placed = Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]
 
 
-def _placed(*rows: Placed) -> Dict[str, Placed]:
-    return dict(zip(ORDER, rows))
+def _placed(features: str) -> Dict[str, Placed]:
+    """The rows of one feature string that names a position and no size, for the four cases, from the extract."""
+    return {case: (tuple(RETAIL[case][features]["inner"]), tuple(RETAIL[case][features]["outer"]), tuple(RETAIL[case][features]["screen"])) for case in ORDER}
 
 
-NEAR = _placed(((1280, 856), (1296, 936), (100, 96)), ((1280, 662), (1294, 741), (100, 75)), ((1153, 533), (1168, 611), (100, 61)), ((720, 428), (733, 504), (67, 48)))
-FAR = _placed(((1280, 856), (1296, 936), (624, 96)), ((1280, 662), (1294, 741), (242, 75)), ((1153, 533), (1168, 611), (112, 61)), ((720, 428), (733, 504), (67, 48)))
+NEAR = _placed("left=100,top=100")
+FAR = _placed("left=5000,top=5000")
 
 
 def _check_placed(firefox_binary: str, case: str, features: str, table: Dict[str, Placed]) -> None:
