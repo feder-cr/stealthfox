@@ -70,7 +70,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from . import memprobe, wire
-from .dispatcher import ProtocolException
+from .dispatcher import Deferred, ProtocolException
 from .server import (BrowserDispatcher, BrowserTypeDispatcher, JugglerServer,
                      LocalUtilsDispatcher, RefusingDispatcher)
 from .transport import _error_payload
@@ -450,7 +450,16 @@ class RemoteEndpoint:
         except Exception as failure:  # noqa: BLE001
             self._reply_error(client, msg_id, failure)
         else:
-            self._reply(client, msg_id, result)
+            if isinstance(result, Deferred):
+                # The answer comes later (see `Deferred`): this worker is free at once, the thread that works it out posts the reply.
+                def done(value: Any, failure: Optional[BaseException]) -> None:
+                    if failure is not None:
+                        self._reply_error(client, msg_id, failure)
+                    else:
+                        self._reply(client, msg_id, value)
+                result.begin(done)
+            else:
+                self._reply(client, msg_id, result)
 
     def _dispatch(self, client: RemoteClient, message: Dict) -> Any:
         guid = message.get("guid")

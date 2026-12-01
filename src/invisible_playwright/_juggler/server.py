@@ -5677,6 +5677,18 @@ class BrowserDispatcher(Dispatcher):
     METHODS = {"newContext": "op_new_context", "close": "op_close",
                "newPage": "op_new_page"}
 
+    def answers_later(self, method: str, params: Dict) -> bool:
+        """A context given a SOCKS5 proxy waits for the final UDP verdict of that endpoint (the core measures it before the proxy is
+        declared: ~11 s for a first endpoint), so `newContext` and `newPage` with one are answered from a thread of their own (`Deferred`),
+        never by the transport worker that took them. The context's guid reaches the client in the reply, so nothing can name it before
+        its proxy is applied."""
+        if method not in ("newContext", "newPage"):
+            return False
+        try:
+            return UdpExitCache.key(params.get("proxy")) is not None
+        except ValueError:
+            return False              # a proxy that cannot be read is refused at once, by the command itself
+
     #: How long the engine's reader waits for the gate of the events before it delivers the event anyway (see `events_gate`).
     GATE_WAIT_S = 5.0
     #: How long a page that is being built waits for the gate before it is built without it.

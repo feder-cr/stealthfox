@@ -180,3 +180,116 @@ def test_a_context_proxy_that_is_being_measured_holds_up_no_other_command_of_the
     replies = asyncio.run(scenario())
     assert "error" not in replies[2] and "error" not in replies[1], replies
     assert replies[1]["result"]["context"]["guid"] != replies[2]["result"]["context"]["guid"]
+
+
+def test_four_or_more_proxied_contexts_waiting_at_once_leave_the_workers_free(monkeypatch):
+    """A scraping client opens several proxied contexts together. Each waits for its proxy's verdict; none may hold one of the
+    transport's four workers (`InProcessTransport.WORKERS`), or the next command of that client waits behind the measurements.
+    Five measurements are held at once and a sixth command, a context without a proxy, is answered; then all are released and all six
+    get replies, and no thread of the waiting is left after the stop. Red when the wait holds the worker that took the command."""
+    import asyncio
+    import threading
+    import time
+
+    from invisible_playwright._juggler.transport import InProcessTransport
+
+    ENDPOINTS = 5
+    started = threading.Semaphore(0)
+    release = threading.Event()
+
+    def held(proxy, udp_stun_servers):
+        started.release()
+        assert release.wait(20), "the measurement was never released"
+        return "coherent", True
+    monkeypatch.setattr(_udp_exit, "_measured", held)
+
+    def entered_count():
+        count = 0
+        while started.acquire(blocking=False):
+            count += 1
+        return count
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        server = Server()
+        transport = InProcessTransport(loop, server)
+        got = {n: asyncio.Event() for n in range(1, ENDPOINTS + 2)}
+        replies = {}
+
+        def on_message(message):
+            if message.get("id") in got:
+                replies[message["id"]] = message
+                got[message["id"]].set()
+        transport.on_message = on_message
+        await transport.connect()
+        browser = BrowserDispatcher(server, None, _Connection(), "151.0")
+        began = 0
+        try:
+            for n in range(1, ENDPOINTS + 1):
+                proxy = {"server": "socks5://192.0.2.%d:1080" % (20 + n), "username": "u", "password": "p"}
+                transport.send({"id": n, "guid": browser.guid, "method": "newContext", "params": {"proxy": proxy}})
+            # Wait for as many as can begin (all five, when none holds a worker), then send the other command.
+            deadline = time.monotonic() + 3
+            while began < ENDPOINTS and time.monotonic() < deadline:
+                began += entered_count()
+                await asyncio.sleep(0.02)
+            transport.send({"id": ENDPOINTS + 1, "guid": browser.guid, "method": "newContext", "params": {}})
+            try:
+                await asyncio.wait_for(got[ENDPOINTS + 1].wait(), 4)
+                sixth_answered_while_held = True
+            except asyncio.TimeoutError:
+                sixth_answered_while_held = False
+            release.set()
+            for n in got:
+                await asyncio.wait_for(got[n].wait(), 20)
+        finally:
+            release.set()
+            transport.request_stop()
+            await asyncio.wait_for(transport.wait_until_stopped(), 30)
+        return began, sixth_answered_while_held, replies
+
+    began, sixth_answered_while_held, replies = asyncio.run(scenario())
+    assert sixth_answered_while_held, "the sixth command waited behind the measurements (%d began)" % began
+    assert began == ENDPOINTS
+    assert sorted(replies) == list(range(1, ENDPOINTS + 2))
+    assert not [m for m in replies.values() if "error" in m], replies
+    assert len({m["result"]["context"]["guid"] for m in replies.values()}) == ENDPOINTS + 1
+    for t in [t for t in threading.enumerate() if t.name == "invpw-answer-later"]:
+        t.join(5)        # the server has seen its work end; the thread is a moment from its last line
+    assert not [t for t in threading.enumerate() if t.name == "invpw-answer-later"], "a thread of the waiting is left"
+
+
+def test_a_proxied_context_whose_wait_fails_is_answered_with_the_error_and_leaves_no_context(monkeypatch):
+    """An answer that comes later still ends: a failure of the work is the client's error reply, with the client's id."""
+    import asyncio
+
+    from invisible_playwright._juggler.transport import InProcessTransport
+
+    def broken(proxy, udp_stun_servers):
+        raise RuntimeError("the measurement broke")
+    monkeypatch.setattr(_udp_exit, "_measured", broken)
+
+    async def scenario():
+        server = Server()
+        transport = InProcessTransport(asyncio.get_running_loop(), server)
+        done, replies = asyncio.Event(), {}
+
+        def on_message(message):
+            if message.get("id") == 7:
+                replies[7] = message
+                done.set()
+        transport.on_message = on_message
+        await transport.connect()
+        conn = _Connection()
+        browser = BrowserDispatcher(server, None, conn, "151.0")
+        try:
+            transport.send({"id": 7, "guid": browser.guid, "method": "newContext", "params": {"proxy": dict(PROXY)}})
+            await asyncio.wait_for(done.wait(), 10)
+        finally:
+            transport.request_stop()
+            await asyncio.wait_for(transport.wait_until_stopped(), 30)
+        return replies[7], conn
+
+    reply, conn = asyncio.run(scenario())
+    assert "result" not in reply and "the measurement broke" in reply["error"]["error"]["message"]
+    assert [m for m, _ in conn.sent if m == "Browser.removeBrowserContext"], "the context made before the failure was left"
