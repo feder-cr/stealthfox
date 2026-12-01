@@ -79,13 +79,15 @@ SMALL = _table(((300, 200), None, None), ((300, 200), None, None), ((300, 200), 
 MEDIUM = _table(((800, 600), None, None), ((800, 600), None, None), ((800, 594), None, None), ((787, 476), None, None))
 
 
-def _read_popup(firefox_binary: str, case: str, features: str) -> Dict[str, Any]:
-    """One popup of ``features`` from a real click on a fresh page, read in its first script and at load (the load reading after two equal looks)."""
+def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    """One popup of ``features`` from a real click on a fresh page, read in its first script and at load (the load reading after two equal looks).
+
+    ``viewport`` is the one the user gives ``new_page``; without it the page takes the viewport the core declares for the main window."""
     with Sites() as sites:
         sites.route("A", "/page", TOP)
         sites.route("A", "/popup", POPUP)
         with launch_case(firefox_binary, case) as browser:
-            page = browser.new_page()
+            page = browser.new_page(viewport=viewport) if viewport else browser.new_page()
             page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
             page.evaluate("([url, features]) => { window.__popupUrl = url; window.__popupFeatures = features; }", [sites.url("A", "/popup"), features])
             with page.expect_popup(timeout=30000) as opened:
@@ -180,3 +182,18 @@ def test_a_popup_with_a_position_and_no_size_opens_normal_at_the_stored_size_whe
 @pytest.mark.parametrize("case", ORDER)
 def test_a_popup_with_a_position_far_off_screen_opens_normal_at_the_right_edge(firefox_binary, case):
     _check_placed(firefox_binary, case, "left=5000,top=5000", FAR)
+
+
+#: A viewport the user sets, and a popup that names no size under it: Playwright's contract, kept. The viewport is the user's choice, so it pins the popup as it
+#: pins the page, where the viewport only declared for the main window leaves the popup to its own window (the tests above).
+USER_VIEWPORT = {"width": 1000, "height": 700}
+
+
+def test_a_popup_with_no_size_reads_the_viewport_the_user_set(firefox_binary):
+    case = ORDER[0]
+    r = _read_popup(firefox_binary, case, "popup", USER_VIEWPORT)["load"]
+    assert r is not None, "%s, viewport %r: nothing was read at load" % (case, USER_VIEWPORT)
+    seen = "(inner %rx%r, outer %rx%r, devicePixelRatio %r)" % (r["iw"], r["ih"], r["ow"], r["oh"], r["dpr"])
+    assert (r["iw"], r["ih"]) == (USER_VIEWPORT["width"], USER_VIEWPORT["height"]), (
+        "%s, new_page(viewport=%r), window.open(url, '', 'popup'): the popup is %rx%r inside, as stock Playwright it reads the viewport %s" % (
+            case, USER_VIEWPORT, r["iw"], r["ih"], seen))

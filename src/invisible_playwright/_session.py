@@ -26,7 +26,8 @@ from ._cursor import (ENGINE_PYTHON,
                       enable_for as _enable_cursor_engine,
                       max_seconds_for as _cursor_max_seconds)
 from ._engine import resolve_executable
-from ._juggler.server import COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF
+from ._juggler.server import (COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF,
+                              declared_viewport)
 from typing import Any, Dict, Optional
 
 from invisible_core import compose_session_prefs, context_geometry, make_virtual_display
@@ -514,8 +515,13 @@ class CommonLaunch:
         # the profile's screen is the PANEL, and until wrapper 0.28.0 the
         # panel's device pixels went out here as CSS (screen.width 1920 at
         # DPR 1.25).
+        geometry = context_geometry(self._profile)
         kwargs: Dict[str, Any] = {
-            **context_geometry(self._profile),
+            **geometry,
+            # ⛔ THE VIEWPORT IS MARKED AS THE CORE'S, not the user's: a viewport the user passes to `new_context` / `new_page` replaces
+            # this one whole, mark included, so what reaches the server without the mark is a choice. A popup that names no size is
+            # pinned to a chosen viewport as in Playwright and left to its own window under this one (`declared_viewport`).
+            "viewport": declared_viewport(geometry["viewport"]),
             # ⛔ device_scale_factor and color_scheme are NO LONGER passed.
             # They were a second source for two facts invisible_core already
             # declares (layout.css.devPixelsPerPx and, since 2026-08-24,

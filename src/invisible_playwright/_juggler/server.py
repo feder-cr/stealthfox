@@ -3154,6 +3154,29 @@ def _with_trace(failure: BaseException, trace: str) -> BaseException:
         return RuntimeError("%s [%s]" % (failure, trace))
 
 
+#: The key of a context's `viewport` that says the size is only the one the core declares for the main window (`context_geometry`), not one
+#: the user chose. The session puts it on its default context options (`_default_context_kwargs`); a viewport the user passes has no such
+#: key, so it replaces the declared one whole. It travels to the engine as `isDeclaredDefault` of `Browser.setDefaultViewport`, where a popup
+#: that names no size is then left to its own window; it never reaches the client (`_viewport_as_told`).
+DECLARED_VIEWPORT_KEY = "isDeclaredDefault"
+
+
+def declared_viewport(viewport: Dict[str, Any]) -> Dict[str, Any]:
+    """`viewport` (the core's `{"width", "height"}`) marked as the declared default of the session."""
+    return dict(viewport, **{DECLARED_VIEWPORT_KEY: True})
+
+
+def _viewport_is_declared(viewport: Optional[Dict[str, Any]]) -> bool:
+    return bool(viewport and viewport.get(DECLARED_VIEWPORT_KEY))
+
+
+def _viewport_as_told(viewport: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The size the client is told: the width and the height, never the mark."""
+    if not viewport:
+        return None
+    return {"width": viewport["width"], "height": viewport["height"]}
+
+
 def _target_is_gone(error: BaseException) -> bool:
     """Whether a failed command failed because the target or its session no longer exists (the engine closed the tab under it)."""
     if isinstance(error, juggler.TargetClosedError):
@@ -3423,7 +3446,7 @@ class PageDispatcher(Dispatcher):
             session, self.lifecycle, self.injected, self.number)
         #: The viewport as the client was told it (the initializer's, then
         #: `setViewportSize`): the hand plans inside it.
-        self.viewport_size = context.options.get("viewport") or {
+        self.viewport_size = _viewport_as_told(context.options.get("viewport")) or {
             "width": 1280, "height": 720}
         #: ⛔ THE HAND, built where the page's number and the session's seed
         #: meet: one stream per page, the seed the client's cursor drew from
@@ -3481,6 +3504,12 @@ class PageDispatcher(Dispatcher):
             name=getattr(known, "name", "") or "",
             load_states=sorted(getattr(known, "states", []) or []) or None,
             told_commit=self._last_commit(known))
+        # ⛔ A POPUP UNDER THE DECLARED DEFAULT IS NOT PINNED, SO IT HAS NO VIEWPORT TO REPEAT: the engine leaves it to its own window
+        # (`Browser.setDefaultViewport`, `isDeclaredDefault`), as on a real machine, and the size the client is told, and the hand
+        # plans inside, is the one the window has. A viewport the user chose pins the popup, as in Playwright, and stays what the
+        # context says. The measure is the window's own, as the screenshot's (`op_screenshot`); a popup that cannot be measured keeps
+        # the default, which is what it was told before.
+        self.viewport_size = self._unpinned_popup_viewport(context, opener) or self.viewport_size
         viewport = self.viewport_size
         # `pageNumber` is ours, not Playwright's: the number the page's
         # rhythms are drawn under (`pointer.py` and the actions' nonce read it
@@ -4437,6 +4466,29 @@ class PageDispatcher(Dispatcher):
         return None
 
     # ── viewport, media, capture ────────────────────────────────────────────
+    def _unpinned_popup_viewport(self, context: "BrowserContextDispatcher",
+                                 opener: Optional["PageDispatcher"]) -> Optional[Dict[str, int]]:
+        """The window's own size when this page is a popup the engine did not pin (the context's viewport is only the declared default),
+        else None: the viewport is then what the context says."""
+        if (opener is None or self.gone_while_building
+                or not _viewport_is_declared(context.options.get("viewport"))):
+            return None
+        return self._window_size()
+
+    def _window_size(self) -> Optional[Dict[str, int]]:
+        """The content size of this page's window, as the page reads it (`innerWidth`, `innerHeight`), or None when it cannot be read."""
+        try:
+            box = self.injected.evaluate(
+                self.main_frame_id,
+                "({width: window.innerWidth, height: window.innerHeight})")
+        except Exception:
+            return None
+        if (isinstance(box, dict) and isinstance(box.get("width"), (int, float))
+                and isinstance(box.get("height"), (int, float))
+                and box["width"] > 0 and box["height"] > 0):
+            return {"width": int(box["width"]), "height": int(box["height"])}
+        return None
+
     def op_set_viewport_size(self, params: Dict) -> Any:
         self.send("Page.setViewportSize", only_set(
             {"viewportSize": params.get("viewportSize")}))
@@ -6530,6 +6582,10 @@ class BrowserDispatcher(Dispatcher):
             # this project spends a pref on getting right.
             wanted: Dict[str, Any] = {"viewportSize": {
                 "width": viewport["width"], "height": viewport["height"]}}
+            # ⛔ ONE BIT: the size is the core's declaration for the main window, not the user's. The engine pins a tab to it either way;
+            # a popup that names no size is pinned only to a size the user chose, as upstream does.
+            if _viewport_is_declared(viewport):
+                wanted["isDeclaredDefault"] = True
             screen = params.get("screen")
             if screen:
                 wanted["screenSize"] = {"width": screen["width"],
