@@ -13,6 +13,9 @@ hear that press. The rules, for a ``<select>`` of six options at (20, 20), 200 x
   * a right press on the anchor closes the dropdown and the page hears the whole click on the select: ``pointerdown``, ``mousedown``, ``pointerup``, ``mouseup``, ``auxclick``, ``contextmenu``; the page context menu is open after it;
   * a double click on the anchor: the first press and release close the dropdown (the page hears the release), the second press is a press on a closed select and opens it again (the page hears ``pointerdown`` and ``mousedown``), and the second release,
     which the dropdown handles, reaches the page as the parent's ``mouseup`` and ``click`` on the select with no ``pointerup``; the dropdown is open at the end;
+  * a press and a release at once on a closed select that has the focus (the second press of the double click above, with nothing between them): the press opens the dropdown and the page hears ``pointerdown`` and ``mousedown``; the release,
+    which the dropdown handles, reaches the page as the parent's ``mouseup`` and ``click`` on the select with no ``pointerup``; the dropdown is open at the end. The release does not wait for the dropdown to be shown, so it is the one the
+    engine has to hold until the dropdown has said it is open;
   * a left press on the second item of the open dropdown selects it: the page hears ``mousedown`` and ``mouseup`` on the ``option``, ``input`` and ``change`` on the select, ``click`` on the ``option``; the dropdown is closed and ``selectedIndex`` is 1;
   * a turn of the wheel over the page, over the anchor, or (with the page context menu open instead of the dropdown) over the page reaches the page as nothing at all: no event, the page does not scroll, and the popup is still open;
   * the datalist list of an ``<input>`` (open after a click and one typed letter): a press on the input reaches the page whole: ``pointerdown``, ``mousedown``, ``pointerup``, ``mouseup``, ``click`` on the input;
@@ -250,6 +253,31 @@ def test_a_double_click_on_the_anchor_of_an_open_select_closes_it_and_opens_it_a
                     "select": "open", "active": "s"}
             problem = _press_case(page, chrome, "%s, a double click on the anchor" % case, lambda: page.mouse.dblclick(*ANCHOR_CENTRE), want)
     assert not problem, problem
+
+
+@pytest.mark.parametrize("case", SCALES)
+def test_a_press_and_a_release_at_once_on_a_select_reach_the_page_as_the_parents_mouseup_and_click(firefox_binary, monkeypatch, case):
+    """The press opens the dropdown and the release follows with no delay, as a script's ``click`` does: the release is the dropdown's own and the page hears the parent's ``mouseup`` and ``click`` with no ``pointerup``, as retail does for the
+    release of the second press of a double click. Red on an engine that sends the release while the dropdown is still opening: the dropdown drops it, and the page hears ``pointerdown`` and ``mousedown`` and nothing after them."""
+    problems: List[str] = []
+    want = {"events": ev(("pointerdown", "s"), ("mousedown", "s"), ("mouseup", "s"), ("click", "s")), "select": "open", "active": "s"}
+
+    def zero_delay_click(page: Any) -> None:
+        page.mouse.click(*ANCHOR_CENTRE, delay=0)
+
+    def press_then_release(page: Any) -> None:
+        page.mouse.move(*ANCHOR_CENTRE)
+        page.mouse.down()
+        page.mouse.up()
+
+    with _session(firefox_binary, monkeypatch, case) as (browser, chrome, sites):
+        for name, step in (("click with delay 0", zero_delay_click), ("down then up", press_then_release)):
+            with _fresh_page(browser, chrome, sites.url("A", "/page")) as page:
+                # The select has the focus and is closed, as at the second press of the double click: nothing but the click is left to hear.
+                page.evaluate("() => { document.getElementById('s').focus(); window.__reset(); }")
+                assert _states(chrome)["select"] != "open", "the dropdown is open before the click: %r" % _states(chrome)
+                problems.append(_press_case(page, chrome, "%s, %s on the anchor of a closed select" % (case, name), lambda step=step, page=page: step(page), want))
+    assert not [p for p in problems if p], "a press and a release at once on a select did not reach the page as retail does:\n  " + "\n  ".join(p for p in problems if p)
 
 
 @pytest.mark.parametrize("case", SCALES)

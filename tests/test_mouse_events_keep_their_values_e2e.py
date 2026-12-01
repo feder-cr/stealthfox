@@ -78,10 +78,11 @@ EXPECTED = {
         ('frame', 'mousemove', True, None, None, None, 0, 0, 0),
         ('frame', 'pointerdown', True, 0.5, 0, 'mouse', 2, 2, 0),
         ('frame', 'mousedown', True, None, None, None, 2, 2, 1),
-        ('frame', 'contextmenu', True, 0.5, 0, 'mouse', 2, 2, 1),
         ('frame', 'pointerup', True, 0, 0, 'mouse', 0, 2, 0),
         ('frame', 'mouseup', True, None, None, None, 0, 2, 1),
         ('frame', 'auxclick', True, 0, 0, 'mouse', 0, 2, 1),
+        # the contextmenu comes after the release, as on Windows (WM_CONTEXTMENU follows WM_RBUTTONUP): no button is held, so no pressure
+        ('frame', 'contextmenu', True, 0, 0, 'mouse', 0, 2, 1),
     ],
     'move with button down': [
         ('frame', 'pointermove', True, 0, 0, 'mouse', 0, -1, 0),
