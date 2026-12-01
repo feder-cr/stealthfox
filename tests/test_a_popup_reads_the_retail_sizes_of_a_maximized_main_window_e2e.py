@@ -16,8 +16,14 @@ function per feature string, each in a fresh browser and page with ONE popup per
   * ``width=300,height=200``: 300x200 at every scale.
   * ``width=800,height=600``: 800x600, 800x600, 800x594, 787x476.
 
-Also read, and named in the failure message but not asserted (no retail value was measured for them): ``visualViewport.width``, ``screenX``, ``screenY``.
-``devicePixelRatio`` is asserted equal to the case's scale.
+A popup that names a position and no size (``left=100,top=100``, ``left=5000,top=5000``) opens normal, not maximized, at the size the main window stored, at the page's
+position kept inside the work area (retail Firefox 159 on Windows, measured, the same main window): inner, outer and ``screenX``/``screenY`` are asserted.
+
+  * ``left=100,top=100``: inner 1280x856, 1280x662, 1153x533, 720x428; outer 1296x936, 1294x741, 1168x611, 733x504; screen 100,96, 100,75, 100,61, 67,48.
+  * ``left=5000,top=5000``: the same sizes, moved to the right edge, the same top: screen 624,96, 242,75, 112,61, 67,48.
+
+Also read, and named in the failure message but not asserted (no retail value was measured for them): ``visualViewport.width``, and ``screenX``, ``screenY`` for the
+feature strings that name no position. ``devicePixelRatio`` is asserted equal to the case's scale.
 
 Why a page reads it: the size of a popup it opened, and the outer size around it, are one line of script; a popup whose sizes are the host window manager's is a
 browser that does not run on Windows. Linux and Windows run the same assertions: the declaration, not the host, is what is read.
@@ -93,6 +99,31 @@ def _read_popup(firefox_binary: str, case: str, features: str) -> Dict[str, Any]
                 popup.close()
 
 
+#: case -> (inner, outer, screen): retail's numbers for a popup that names a position and no size, with the screen position the page's left and top give.
+Placed = Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]
+
+
+def _placed(*rows: Placed) -> Dict[str, Placed]:
+    return dict(zip(ORDER, rows))
+
+
+NEAR = _placed(((1280, 856), (1296, 936), (100, 96)), ((1280, 662), (1294, 741), (100, 75)), ((1153, 533), (1168, 611), (100, 61)), ((720, 428), (733, 504), (67, 48)))
+FAR = _placed(((1280, 856), (1296, 936), (624, 96)), ((1280, 662), (1294, 741), (242, 75)), ((1153, 533), (1168, 611), (112, 61)), ((720, 428), (733, 504), (67, 48)))
+
+
+def _check_placed(firefox_binary: str, case: str, features: str, table: Dict[str, Placed]) -> None:
+    inner, outer, screen = table[case]
+    reading = _read_popup(firefox_binary, case, features)
+    for when in ("first", "load"):
+        r = reading[when]
+        label = "%s, window.open(url, '', %r), read in the %s" % (case, features, "first inline script" if when == "first" else "load event")
+        assert r is not None, "%s: nothing was read" % label
+        seen = "(inner %rx%r, outer %rx%r, screen %r,%r)" % (r["iw"], r["ih"], r["ow"], r["oh"], r["sx"], r["sy"])
+        assert (r["iw"], r["ih"]) == inner, "%s: the popup is %rx%r inside, retail reads %rx%r %s" % (label, r["iw"], r["ih"], inner[0], inner[1], seen)
+        assert (r["ow"], r["oh"]) == outer, "%s: outerWidth x outerHeight is %rx%r, retail reads %rx%r %s" % (label, r["ow"], r["oh"], outer[0], outer[1], seen)
+        assert (r["sx"], r["sy"]) == screen, "%s: screenX, screenY is %r,%r, retail reads %r,%r %s" % (label, r["sx"], r["sy"], screen[0], screen[1], seen)
+
+
 def _check(firefox_binary: str, case: str, features: str, table: Dict[str, Row]) -> None:
     inner, outer, vv_height = table[case]
     scale = CASES[case][0]
@@ -139,3 +170,13 @@ def test_a_small_popup_reads_its_size_at_every_scale(firefox_binary, case):
 @pytest.mark.parametrize("case", ORDER)
 def test_a_medium_popup_reads_the_retail_size_at_every_scale(firefox_binary, case):
     _check(firefox_binary, case, "width=800,height=600", MEDIUM)
+
+
+@pytest.mark.parametrize("case", ORDER)
+def test_a_popup_with_a_position_and_no_size_opens_normal_at_the_stored_size_where_asked(firefox_binary, case):
+    _check_placed(firefox_binary, case, "left=100,top=100", NEAR)
+
+
+@pytest.mark.parametrize("case", ORDER)
+def test_a_popup_with_a_position_far_off_screen_opens_normal_at_the_right_edge(firefox_binary, case):
+    _check_placed(firefox_binary, case, "left=5000,top=5000", FAR)
