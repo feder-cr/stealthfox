@@ -5,7 +5,7 @@ a function the automation compiled, and a page that looks sees it: an `eval code
 client's function. Retail Firefox, where the page is called by an extension content script or by the browser itself, shows page frames only and `caller` is null
 (a function called from native code or from privileged code has no content caller).
 
-Eight cases, each says what it saw in its message:
+Ten cases, each says what it saw in its message:
 1. `page.evaluate("() => probe()")`: every line of the stack names the page's script (`name@URL:line:col`), the first one is `probe`, and `probe.caller` is null;
 2. `page.evaluate("() => a()")` with `a` calling `b` calling `probe`: exactly three lines, `probe`, `b`, `a`, in this order, and nothing else (`probe.caller` is the page's own `b`);
 3. `page.evaluate("() => { setTimeout(probe2, 0) }")`: the stack of the timer callback is read later from `window.__timer`: one page frame, `probe2`, and a null caller;
@@ -17,8 +17,11 @@ Eight cases, each says what it saw in its message:
 7. a `securitypolicyviolation` the client's evaluate causes (an image under `img-src 'none'`) reports a `sourceFile` that is not a location of the client's world;
 8. an uncaught error thrown by a listener the client's evaluate registered, triggered later by the page itself, reaches `window.onerror` with a file, line, column and stack
    that name no location of the client's world.
-Cases 7 and 8 each have a control that the page makes itself (a violation, a throwing listener), which must name the page's own script: it proves the page's record works.
-What stock gives for 7 and 8 is not known from a measurement (no browser runs here): the expectation asserted is the one that holds on any engine that hides its world, "not a
+9. the same as 8 with `throw 5` (not an Error): file, line and column told to `window.onerror` name no location of the client's world;
+10. `import()` called by the client's evaluate asks the server for the module like the page's own `import()` does: the same path base and the same Referer, none of them a
+   location of the client's world (the server records the path and the Referer of every request of the module).
+Cases 7 to 10 each have a control that the page makes itself (a violation, a throwing listener), which must name the page's own script: it proves the page's record works.
+What stock gives for 7 to 10 is not known from a measurement (no browser runs here): the expectation asserted is the one that holds on any engine that hides its world, "not a
 location of the world", and the message says what was seen, so a first run shows the stock value.
 
 WHAT STOCK GIVES, and how it is derived (nothing was measured here: no browser runs on this machine). In Firefox the stack of an `Error` is the chain of JS frames of the
@@ -112,10 +115,11 @@ var img = document.createElement('img'); img.src = '/by-the-page.png'; document.
 
 #: Case 8: a page whose `window.onerror` records what it is told; a listener of the page on #c that throws (the control), a button #b for the client's listener, and
 #: `fire`, which the page itself runs from a timer.
-OE_PAGE = b"""<!doctype html><title>oe</title><button id="b">b</button><button id="c">c</button><script src="/oe.js"></script>"""
+OE_PAGE = b"""<!doctype html><title>oe</title><button id="b">b</button><button id="c">c</button><button id="d">d</button><script src="/oe.js"></script>"""
 OE_SCRIPT = b"""window.__oe = null;
 window.onerror = function (msg, file, line, col, err) { window.__oe = {msg: String(msg), file: file, line: line, col: col, stack: err && err.stack}; };
 document.getElementById('c').addEventListener('click', function () { throw new Error('page-made'); });
+document.getElementById('d').addEventListener('click', function () { throw 5; });
 function fire(id) { document.getElementById(id).click(); }
 """
 
@@ -126,13 +130,24 @@ WORLD_MARKERS = ("debugger eval", "eval code", "eval", "chrome://", "resource://
 def _world_marks(text):
     return [m for m in WORLD_MARKERS if m in (text or "")]
 
+#: Case 10: a page whose own script imports a module at load (the control); the server records the path and the Referer of every request of `/mod.js`.
+IMP_PAGE = b"""<!doctype html><title>imp</title><script src="/imp.js"></script>"""
+IMP_SCRIPT = b"""window.__imported = import('/mod.js?from=page').then(function (m) { return m.default; });"""
+MOD_SCRIPT = b"export default 1;"
+
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/mod.js":
+            self.server.requests.append((self.path, self.headers.get("Referer")))
         body, kind = {
+            "/imp": (IMP_PAGE, "text/html; charset=utf-8"),
+            "/imp.js": (IMP_SCRIPT, "application/javascript"),
+            "/mod.js": (MOD_SCRIPT, "application/javascript"),
             "/csp": (CSP_PAGE, "text/html; charset=utf-8"),
             "/csp.js": (CSP_SCRIPT, "application/javascript"),
             "/oe": (OE_PAGE, "text/html; charset=utf-8"),
@@ -140,12 +155,12 @@ class _Handler(BaseHTTPRequestHandler):
             "/page.js": (SCRIPT, "application/javascript"),
             "/atoms": (ATOMS_PAGE, "text/html; charset=utf-8"),
             "/atoms.js": (ATOMS_SCRIPT, "application/javascript"),
-        }.get(self.path, (PAGE, "text/html; charset=utf-8"))
+        }.get(path, (PAGE, "text/html; charset=utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if self.path == "/csp":
+        if path == "/csp":
             self.send_header("Content-Security-Policy", "img-src 'none'")
         self.end_headers()
         self.wfile.write(body)
@@ -154,9 +169,10 @@ class _Handler(BaseHTTPRequestHandler):
 @pytest.fixture(scope="module")
 def site():
     srv = LocalServer(("127.0.0.1", 0), _Handler)
+    srv.requests = []
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        yield SimpleNamespace(url="http://127.0.0.1:%d/" % srv.server_address[1])
+        yield SimpleNamespace(url="http://127.0.0.1:%d/" % srv.server_address[1], requests=srv.requests)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -337,3 +353,50 @@ def test_an_error_thrown_by_a_listener_the_clients_evaluate_registered_names_no_
     marks = {name: _world_marks(str(seen[name])) for name in ("file", "stack")}
     assert not any(marks.values()), "window.onerror was told file %r, line %r, column %r, stack %r for the error of the evaluate's listener: it names the client's world (%r)" % (
         seen["file"], seen["line"], seen["col"], seen["stack"], marks)
+
+
+def test_a_non_error_thrown_by_a_listener_the_clients_evaluate_registered_names_no_location_of_the_clients_world(invisible, site):
+    context = invisible.new_context()
+    try:
+        page = context.new_page()
+        page.goto(site.url + "oe", wait_until="load")
+
+        def heard():
+            return page.evaluate("() => window.__oe")
+
+        # the control: a listener the page made does `throw 5`, the page's onerror names the page's script
+        page.evaluate("() => { setTimeout(() => fire('d'), 0); }")
+        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own `throw 5` never reached window.onerror (after %.0f s)" % DEADLINE
+        control = heard()
+        assert str(control["file"]).endswith("/oe.js"), "the control (`throw 5` in a listener made by the page) reported the file %r, not the page's script: %r" % (control["file"], control)
+        page.evaluate("() => { window.__oe = null; }")
+
+        page.evaluate("() => { document.getElementById('b').addEventListener('click', () => { throw 5; }); }")
+        page.evaluate("() => { setTimeout(() => fire('b'), 0); }")
+        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), (
+            "the `throw 5` of the listener of the client's evaluate never reached window.onerror (after %.0f s)" % DEADLINE)
+        seen = heard()
+    finally:
+        context.close()
+    marks = _world_marks(str(seen["file"]))
+    assert not marks, "window.onerror was told file %r, line %r, column %r (message %r) for the `throw 5` of the evaluate's listener: it names the client's world (%r)" % (
+        seen["file"], seen["line"], seen["col"], seen["msg"], marks)
+
+
+def test_an_import_called_by_the_clients_evaluate_asks_for_the_module_as_the_pages_own_import_does(invisible, site):
+    context = invisible.new_context()
+    try:
+        page = context.new_page()
+        page.goto(site.url + "imp", wait_until="load")
+        assert page.evaluate("() => window.__imported") == 1, "the page's own import() did not give the module"
+        # `.then` only so that the answer is a number the client can carry (a module namespace is not serializable); the request is the import's
+        assert page.evaluate("() => import('/mod.js?from=world').then(m => m.default)") == 1, "the import() of the client's evaluate did not give the module"
+    finally:
+        context.close()
+    asked = dict(site.requests)
+    assert "/mod.js?from=page" in asked and "/mod.js?from=world" in asked, "the server heard these requests of the module (path, Referer): %r" % site.requests
+    page_referer, world_referer = asked["/mod.js?from=page"], asked["/mod.js?from=world"]
+    assert world_referer == page_referer, "the import() of the client's evaluate came with the Referer %r, the page's own import() with %r (requests: %r)" % (
+        world_referer, page_referer, site.requests)
+    for who, referer in (("page", page_referer), ("world", world_referer)):
+        assert not _world_marks(referer), "the Referer of the %s's import() is %r, which names the client's world (%r)" % (who, referer, _world_marks(referer))
