@@ -3445,16 +3445,22 @@ class PageDispatcher(Dispatcher):
         self.actions = context.browser.actions_for_page(
             session, self.lifecycle, self.injected, self.number)
         #: The viewport as the client was told it (the initializer's, then
-        #: `setViewportSize`): the hand plans inside it.
+        #: `setViewportSize`): the hand plans inside it, unless the page is not pinned (`planning_viewport`).
         self.viewport_size = _viewport_as_told(context.options.get("viewport")) or {
             "width": 1280, "height": 720}
+        #: ⛔ A POPUP THE ENGINE DID NOT PIN has no viewport of its own: its size is its window's, which can still change after its first
+        #: script, so the client is told none (`viewport_size` None, Playwright's meaning of a page whose viewport is not emulated) and
+        #: the wrapper reads the size when it needs it (`planning_viewport`). True from birth for a popup under the declared default;
+        #: `setViewportSize` pins the page and ends it.
+        self.viewport_unpinned = self._is_unpinned_popup(context, opener)
+        self._last_window_size: Optional[Dict[str, int]] = None
         #: ⛔ THE HAND, built where the page's number and the session's seed
         #: meet: one stream per page, the seed the client's cursor drew from
         #: (`_cursor.page_motion_seed`). See `pointer.py`.
         self.pointer = Pointer(
             self.actions, self.injected, self.number,
             context.browser.session_seed, context.browser.motion_budget_s,
-            lambda: self.viewport_size,
+            self.planning_viewport,
             draws=context.browser.pointer_draws)
         self._frames: Dict[str, Any] = {}
         #: The child frames the client was told of (`frameAttached`), to tell it of the ones born before the hook was in.
@@ -3504,20 +3510,15 @@ class PageDispatcher(Dispatcher):
             name=getattr(known, "name", "") or "",
             load_states=sorted(getattr(known, "states", []) or []) or None,
             told_commit=self._last_commit(known))
-        # ⛔ A POPUP UNDER THE DECLARED DEFAULT IS NOT PINNED, SO IT HAS NO VIEWPORT TO REPEAT: the engine leaves it to its own window
-        # (`Browser.setDefaultViewport`, `isDeclaredDefault`), as on a real machine, and the size the client is told, and the hand
-        # plans inside, is the one the window has. A viewport the user chose pins the popup, as in Playwright, and stays what the
-        # context says. The measure is the window's own, as the screenshot's (`op_screenshot`); a popup that cannot be measured keeps
-        # the default, which is what it was told before.
-        self.viewport_size = self._unpinned_popup_viewport(context, opener) or self.viewport_size
-        viewport = self.viewport_size
+        viewport = self.told_viewport()
         # `pageNumber` is ours, not Playwright's: the number the page's
         # rhythms are drawn under (`pointer.py` and the actions' nonce read it
         # from `self.number`), told to the client so that it can name the page
         # the way the server does.
-        initializer = {"mainFrame": self.frame.channel,
-                       "viewportSize": viewport, "isClosed": False,
+        initializer = {"mainFrame": self.frame.channel, "isClosed": False,
                        "pageNumber": self.number}
+        if viewport is not None:
+            initializer["viewportSize"] = viewport
         if opener is not None:
             # ⛔ THE OPENER TRAVELS IN THE INITIALIZER, and nowhere else. The
             # client resolves `page.opener()` from it and emits `popup` on the
@@ -4466,14 +4467,24 @@ class PageDispatcher(Dispatcher):
         return None
 
     # ── viewport, media, capture ────────────────────────────────────────────
-    def _unpinned_popup_viewport(self, context: "BrowserContextDispatcher",
-                                 opener: Optional["PageDispatcher"]) -> Optional[Dict[str, int]]:
-        """The window's own size when this page is a popup the engine did not pin (the context's viewport is only the declared default),
-        else None: the viewport is then what the context says."""
-        if (opener is None or self.gone_while_building
-                or not _viewport_is_declared(context.options.get("viewport"))):
-            return None
-        return self._window_size()
+    @staticmethod
+    def _is_unpinned_popup(context: "BrowserContextDispatcher", opener: Optional["PageDispatcher"]) -> bool:
+        """Whether this page is a popup the engine did not pin: the context's viewport is only the declared default."""
+        return opener is not None and _viewport_is_declared(context.options.get("viewport"))
+
+    def told_viewport(self) -> Optional[Dict[str, int]]:
+        """The viewport the client is told (`page.viewport_size`): none for a popup the engine did not pin."""
+        return None if self.viewport_unpinned else self.viewport_size
+
+    def planning_viewport(self) -> Dict[str, int]:
+        """The size the hand plans inside and the bounds checks use, at the time of use: the window's own for a popup the engine did not
+        pin (the last one read when the window cannot be read now), else the viewport the client was told."""
+        if not self.viewport_unpinned:
+            return self.viewport_size
+        size = self._window_size()
+        if size is not None:
+            self._last_window_size = size
+        return self._last_window_size or self.viewport_size
 
     def _window_size(self) -> Optional[Dict[str, int]]:
         """The content size of this page's window, as the page reads it (`innerWidth`, `innerHeight`), or None when it cannot be read."""
@@ -4494,6 +4505,7 @@ class PageDispatcher(Dispatcher):
             {"viewportSize": params.get("viewportSize")}))
         if params.get("viewportSize"):
             self.viewport_size = params["viewportSize"]
+            self.viewport_unpinned = False          # a size the client set pins the page
         return None
 
     def op_emulate_media(self, params: Dict) -> Any:

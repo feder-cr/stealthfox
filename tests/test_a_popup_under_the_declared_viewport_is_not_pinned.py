@@ -6,8 +6,9 @@ Firefox reads the popup's own window. The wrapper now says, in one bit, whether 
 
   * the session marks the viewport of its defaults (`declared_viewport`); a viewport the user passes replaces it, mark included;
   * the server turns the mark into `isDeclaredDefault` of `Browser.setDefaultViewport`, and never tells it to the client;
-  * a popup the engine did not pin tells the client the size its window has, not the default; a pinned one, and a tab, keep what the
-    context says (Playwright's own contract).
+  * a popup the engine did not pin is told no viewport (`page.viewport_size` is None, as for a page whose viewport is not emulated) and the
+    wrapper reads the size of its window each time it plans inside it; a pinned one, and a tab, keep what the context says (Playwright's own
+    contract).
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import pytest
 from invisible_core.juggler.connection import EventListeners
 from invisible_playwright import InvisiblePlaywright
 from invisible_playwright._juggler.server import (DECLARED_VIEWPORT_KEY, BrowserDispatcher, PageDispatcher, Server,
-                                                  declared_viewport)
+                                                  _viewport_as_told, declared_viewport)
 from _browser_census import closes_with_the_test
 
 pytestmark = pytest.mark.unit
@@ -104,31 +105,22 @@ def test_a_viewport_the_user_chose_reaches_the_engine_with_no_bit():
     assert viewport["viewportSize"] == USER
 
 
-# ── the server: the size a popup is told ─────────────────────────────
+# ── the server: the size a popup is told, and the size the wrapper plans inside ──
 
 
 class _Injected:
-    def __init__(self, box):
-        self.box = box
+    """A page whose window can change size between two reads: `boxes` is the answer of each read in turn, the last one stays."""
+
+    def __init__(self, *boxes):
+        self.boxes = list(boxes)
         self.asked = []
 
     def evaluate(self, frame_id, expression):
         self.asked.append((frame_id, expression))
-        if isinstance(self.box, Exception):
-            raise self.box
-        return self.box
-
-
-def _page(box, gone=False):
-    page = PageDispatcher.__new__(PageDispatcher)
-    page.injected = _Injected(box)
-    page.gone_while_building = gone
-    page.main_frame_id = "F1"
-    return page
-
-
-def _context(viewport):
-    return types.SimpleNamespace(options={"viewport": viewport})
+        box = self.boxes.pop(0) if len(self.boxes) > 1 else self.boxes[0]
+        if isinstance(box, Exception):
+            raise box
+        return box
 
 
 POPUP = object()           # any opener: the page is a popup
@@ -136,34 +128,75 @@ WINDOW = {"width": 1920, "height": 968}
 DECLARED = declared_viewport({"width": 1920, "height": 947})
 
 
-def test_a_popup_under_the_declared_default_tells_the_size_of_its_window():
-    page = _page(WINDOW)
-    assert page._unpinned_popup_viewport(_context(DECLARED), POPUP) == WINDOW
-    assert page.injected.asked and page.injected.asked[0][0] == "F1"
-    assert "innerWidth" in page.injected.asked[0][1]
+def _page(context_viewport, opener, *boxes):
+    """A PageDispatcher with what `_build` sets before the hand and the initializer read it."""
+    page = PageDispatcher.__new__(PageDispatcher)
+    context = types.SimpleNamespace(options={"viewport": context_viewport})
+    page.injected = _Injected(*(boxes or (WINDOW,)))
+    page.main_frame_id = "F1"
+    page.viewport_size = _viewport_as_told(context_viewport)
+    page.viewport_unpinned = page._is_unpinned_popup(context, opener)
+    page._last_window_size = None
+    return page
 
 
-def test_the_window_size_is_whole_pixels():
-    assert _page({"width": 499.0, "height": 400.0})._unpinned_popup_viewport(_context(DECLARED), POPUP) == {"width": 499, "height": 400}
+def test_a_popup_under_the_declared_default_is_told_no_viewport():
+    page = _page(DECLARED, POPUP)
+    assert page.viewport_unpinned is True
+    assert page.told_viewport() is None
 
 
-def test_a_tab_keeps_the_viewport_the_context_says():
-    page = _page(WINDOW)
-    assert page._unpinned_popup_viewport(_context(DECLARED), None) is None
-    assert page.injected.asked == [], "a tab was measured"
-
-
-def test_a_popup_under_a_viewport_the_user_chose_keeps_it():
-    page = _page(WINDOW)
-    assert page._unpinned_popup_viewport(_context(USER), POPUP) is None
+def test_a_popup_under_a_viewport_the_user_chose_is_told_that_viewport():
+    page = _page(USER, POPUP)
+    assert page.viewport_unpinned is False
+    assert page.told_viewport() == USER
+    assert page.planning_viewport() == USER
     assert page.injected.asked == [], "a pinned popup was measured"
 
 
-def test_a_popup_that_cannot_be_measured_keeps_the_default():
-    assert _page(RuntimeError("gone"))._unpinned_popup_viewport(_context(DECLARED), POPUP) is None
-    assert _page(None)._unpinned_popup_viewport(_context(DECLARED), POPUP) is None
-    assert _page({"width": 0, "height": 0})._unpinned_popup_viewport(_context(DECLARED), POPUP) is None
-    assert _page(WINDOW, gone=True)._unpinned_popup_viewport(_context(DECLARED), POPUP) is None
+def test_a_tab_under_the_declared_default_is_told_the_declared_viewport_and_not_measured():
+    page = _page(DECLARED, None)
+    assert page.viewport_unpinned is False
+    assert page.told_viewport() == {"width": 1920, "height": 947}
+    assert page.planning_viewport() == {"width": 1920, "height": 947}
+    assert page.injected.asked == []
+
+
+def test_the_hand_of_an_unpinned_popup_plans_inside_the_live_size_of_its_window():
+    first, second = {"width": 1920, "height": 968}, {"width": 1000, "height": 600}
+    page = _page(DECLARED, POPUP, first, second)
+    assert page.planning_viewport() == first
+    assert page.planning_viewport() == second, "the second read answered the size of the first: the window was measured once"
+    assert "innerWidth" in page.injected.asked[0][1] and page.injected.asked[0][0] == "F1"
+    assert page.told_viewport() is None
+
+
+def test_the_pointer_of_an_unpinned_popup_reads_the_live_size_through_its_own_viewport_reader():
+    from invisible_playwright._juggler.pointer import Pointer
+
+    first, second = {"width": 1920, "height": 968}, {"width": 800, "height": 500}
+    page = _page(DECLARED, POPUP, first, second)
+    pointer = Pointer.__new__(Pointer)
+    pointer._viewport_of = page.planning_viewport
+    assert pointer._viewport() == (1920, 968)
+    assert pointer._viewport() == (800, 500)
+
+
+def test_a_window_that_cannot_be_read_now_keeps_the_last_size_read():
+    page = _page(DECLARED, POPUP, WINDOW, RuntimeError("gone"))
+    assert page.planning_viewport() == WINDOW
+    assert page.planning_viewport() == WINDOW
+    never = _page(DECLARED, POPUP, None)
+    assert never.planning_viewport() == {"width": 1920, "height": 947}, "with no reading ever, the hand falls back to the declared default"
+
+
+def test_a_viewport_set_on_a_popup_pins_it():
+    page = _page(DECLARED, POPUP)
+    page.send = lambda *a, **k: None
+    page.op_set_viewport_size({"viewportSize": USER})
+    assert page.viewport_unpinned is False
+    assert page.told_viewport() == USER
+    assert page.planning_viewport() == USER
 
 
 def test_the_client_is_never_told_the_mark():
