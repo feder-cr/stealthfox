@@ -178,6 +178,9 @@ def parent_exit_problems(lifecycle, root_code, **who) -> list:
 
 # -
 # Known Mozilla defects: a core of a crash that the list names is reported by its D<n>, never silently.
+#
+# The crash-record parser of this section (process_type, function_name, crashing_thread, reason_of, thread_name, phase_of, crash_record) moves to
+# the core in S1, next to the matcher, and is fetched by sha like it; the series' gtest_run then uses the same one. Until then this is the wrapper's copy.
 
 #: The matcher is the core's main `scripts/ci_mozilla_defects.py`: the judge is never the branch being judged. A caller that has it on disk names its path here; otherwise it is fetched once
 #: per process from the core's main (the sha is resolved with `git ls-remote` and printed).
@@ -185,7 +188,8 @@ MATCHER_ENV = "MOZILLA_DEFECTS_CHECKER"
 CORE_REPO = "oss-invisible/core"
 MATCHER_PATH_IN_CORE = "scripts/ci_mozilla_defects.py"
 MATCHER_API = ("load", "problems", "verdict")
-#: The wrapper's own list of known Mozilla defects, next to the scripts that run.
+#: The wrapper's own list of known Mozilla defects, next to the scripts that run: the list of the wrapper under test. It is read from the wrapper's
+#: main once main holds it (after the engine release that carries the first row), so that a branch cannot excuse its own crash.
 DEFECTS_LIST = Path(__file__).resolve().parent.parent / "ci" / "mozilla-defects.json"
 FETCH_TIMEOUT_S = 60
 #: The process types a Firefox child is started as (`-contentproc ... <type>`).
