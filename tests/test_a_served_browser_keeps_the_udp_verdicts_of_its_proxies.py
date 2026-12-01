@@ -126,3 +126,57 @@ def test_the_launch_hands_its_verdict_to_the_cache_of_the_browser_it_serves():
     cache.remember(OTHER, "unmeasured")
     assert cache.final_for(PROXY) == "coherent"
     assert UdpExitCache.key(OTHER) not in cache._values, "an unmeasured verdict is not kept"
+
+
+# the wait is paid off the loop ------------------------------------------------------------------------------------
+def test_a_context_proxy_that_is_being_measured_holds_up_no_other_command_of_the_browser(monkeypatch):
+    """The core WAITS for the final verdict (about 11 s for a first endpoint) inside `new_context(proxy=...)`. That call is
+    answered by a worker of the transport (`InProcessTransport._work`), never by the asyncio loop that carries every
+    command of the client: while a first context's measurement is held, a second `new_context` of the same browser is
+    answered. Red if the wait ran on the loop (it would never come back to read the second command)."""
+    import asyncio
+    import threading
+
+    from invisible_playwright._juggler.transport import InProcessTransport
+
+    entered, release = threading.Event(), threading.Event()
+
+    def held(proxy, udp_stun_servers):
+        entered.set()
+        # Bounded, so that a wait that blocks the loop fails this test instead of hanging it.
+        assert release.wait(8), "the measurement was never released"
+        return "coherent", True
+    monkeypatch.setattr(_udp_exit, "_measured", held)
+
+    async def scenario():
+        server = Server()
+        transport = InProcessTransport(asyncio.get_running_loop(), server)
+        replies = {}
+        got = {1: asyncio.Event(), 2: asyncio.Event()}
+
+        def on_message(message):
+            if message.get("id") in got:
+                replies[message["id"]] = message
+                got[message["id"]].set()
+        transport.on_message = on_message
+        await transport.connect()
+        browser = BrowserDispatcher(server, None, _Connection(), "151.0")
+        try:
+            transport.send({"id": 1, "guid": browser.guid, "method": "newContext", "params": {"proxy": dict(PROXY)}})
+            await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(None, entered.wait, 8), 10)
+            assert entered.is_set(), "the first context's measurement never began"
+            transport.send({"id": 2, "guid": browser.guid, "method": "newContext", "params": {}})
+            try:
+                await asyncio.wait_for(got[2].wait(), 5)
+            finally:
+                release.set()
+            await asyncio.wait_for(got[1].wait(), 10)
+        finally:
+            release.set()
+            transport.request_stop()
+            await asyncio.wait_for(transport.wait_until_stopped(), 30)
+        return replies
+
+    replies = asyncio.run(scenario())
+    assert "error" not in replies[2] and "error" not in replies[1], replies
+    assert replies[1]["result"]["context"]["guid"] != replies[2]["result"]["context"]["guid"]
