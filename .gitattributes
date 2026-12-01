@@ -28,3 +28,9 @@ ci/py-lock/** text eol=lf
 # The vendored bundles are third-party bytes whose sha256 is pinned in tests/vendor/README.md: no checkout converts their line endings
 # (a Windows runner with core.autocrlf=true would hand them over with CRLF and the hash would no longer match).
 tests/vendor/*.js -text
+
+# The evidence of the known-defects tests and the copy of the core's matcher are hashed byte for byte against tests/data/known_mozilla_defects/sources.json: no checkout converts their line endings.
+tests/data/known_mozilla_defects/** -text
+
+# The ready security state is hashed byte for byte against ci/security-state.pin.json.
+ci/security-state/** -text
