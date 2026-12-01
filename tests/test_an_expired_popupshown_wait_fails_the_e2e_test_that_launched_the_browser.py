@@ -73,3 +73,16 @@ def test_the_conftest_installs_the_check_for_every_e2e_test_only():
     assert "@pytest.fixture(autouse=True)" in text[text.index("def _the_browser_log_holds_no_line_that_fails_the_test") - 80:text.index("def _the_browser_log_holds_no_line_that_fails_the_test")]
     assert re.search(r'get_closest_marker\("e2e"\) is None', body)
     assert "_browser_log.install(monkeypatch, sink)" in body and "sink.fail_if_any()" in body
+
+
+#: The engine's line for a release whose press the page never handled (juggler/protocol/PageHandler.js, _holdReleaseForItsPress).
+UNHANDLED_PRESS = "WARNING: the press of this release was not handled by the page within 5 s, the release goes on"
+
+
+def test_an_expired_wait_for_the_press_of_a_release_fails_the_test_and_names_the_line(monkeypatch):
+    sink, output = _read(monkeypatch, CLEAN[:1] + [UNHANDLED_PRESS] + CLEAN[1:])
+    with pytest.raises(pytest.fail.Exception) as failed:
+        sink.fail_if_any()
+    assert UNHANDLED_PRESS in str(failed.value) and "handled by the page" in str(failed.value)
+    assert output.tail(20) == CLEAN[:1] + [UNHANDLED_PRESS] + CLEAN[1:]
+    assert not _browser_log.failing("the press of this release was handled by the page")

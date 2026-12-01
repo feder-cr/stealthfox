@@ -12,6 +12,8 @@ THE LINES.
   * An expired wait for ``popupshown``. The engine's Juggler (``juggler/protocol/PageHandler.js``, ``_waitForPopupOfPress``) holds the release of a click until the popup its press opened (a select dropdown) says ``popupshown``, at most one
     second, and when the second passes it goes on and writes ``WARNING: popup <id> did not say popupshown within <ms> ms of its press, the release goes on``. The release that goes on is one the dropdown may drop, so a click that a test saw
     pass can have lost its ``mouseup``. The text here is the engine's, character for character; the id is the popup's element id (or its tag name) and the number is ``POPUP_SHOWN_WAIT_MS``.
+  * An expired wait for the press of a release. The same handler holds a click's release at its gate until the page has handled the press (``_holdReleaseForItsPress``), at most five seconds, and then writes ``WARNING: the press of
+    this release was not handled by the page within 5 s, the release goes on``: the release may reach a page that never saw its press.
 """
 from __future__ import annotations
 
@@ -25,6 +27,8 @@ import pytest
 FAILING_LINES = (
     (re.compile(r"WARNING: popup \S+ did not say popupshown within \d+ ms of its press, the release goes on"),
      "a release waited for the popup its press opened to say popupshown, and went on without it (the engine's bound passed)"),
+    (re.compile(r"WARNING: the press of this release was not handled by the page within \d+ s, the release goes on"),
+     "a release waited for its press to be handled by the page, and went on without it (the engine's bound passed)"),
 )
 
 
