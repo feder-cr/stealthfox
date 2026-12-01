@@ -18,7 +18,7 @@ Ten cases, each says what it saw in its message:
 8. an uncaught error thrown by a listener the client's evaluate registered, triggered later by the page itself, reaches `window.onerror` with a file, line, column and stack
    that name no location of the client's world.
 9. the same as 8 with `throw 5` (not an Error): file, line and column told to `window.onerror` name no location of the client's world;
-10. `import()` called by the client's evaluate asks the server for the module like the page's own `import()` does: the same path base and the same Referer, none of them a
+10. `import()` called by the client's evaluate asks the server for the module like the page's own `import()` of an inline script does: the same path base and the same Referer, none of them a
    location of the client's world (the server records the path and the Referer of every request of the module).
 Cases 7 to 10 each have a control that the page makes itself (a violation, a throwing listener), which must name the page's own script: it proves the page's record works.
 What stock gives for 7 to 10 is not known from a measurement (no browser runs here): the expectation asserted is the one that holds on any engine that hides its world, "not a
@@ -130,9 +130,11 @@ WORLD_MARKERS = ("debugger eval", "eval code", "eval", "chrome://", "resource://
 def _world_marks(text):
     return [m for m in WORLD_MARKERS if m in (text or "")]
 
-#: Case 10: a page whose own script imports a module at load (the control); the server records the path and the Referer of every request of `/mod.js`.
-IMP_PAGE = b"""<!doctype html><title>imp</title><script src="/imp.js"></script>"""
-IMP_SCRIPT = b"""window.__imported = import('/mod.js?from=page').then(function (m) { return m.default; });"""
+#: Case 10: a page whose own inline script imports a module at load (the control); the server records the path and the Referer of every request of `/mod.js`.
+#: The control is an INLINE classic script of the document: a dynamic import() takes its referrer and base from the script that runs it, so the inline one has the document's URL
+#: as the evaluate's import has. `/imp.js` makes a second import (`from=file`), informational only: its referrer is the script file, and nothing is compared with it.
+IMP_PAGE = b"""<!doctype html><title>imp</title><script>window.__imported = import('/mod.js?from=page').then(function (m) { return m.default; });</script><script src="/imp.js"></script>"""
+IMP_SCRIPT = b"""window.__file = import('/mod.js?from=file').then(function (m) { return m.default; });"""
 MOD_SCRIPT = b"export default 1;"
 
 
@@ -389,6 +391,7 @@ def test_an_import_called_by_the_clients_evaluate_asks_for_the_module_as_the_pag
         page = context.new_page()
         page.goto(site.url + "imp", wait_until="load")
         assert page.evaluate("() => window.__imported") == 1, "the page's own import() did not give the module"
+        assert page.evaluate("() => window.__file") == 1, "the import() of the page's script file did not give the module"
         # `.then` only so that the answer is a number the client can carry (a module namespace is not serializable); the request is the import's
         assert page.evaluate("() => import('/mod.js?from=world').then(m => m.default)") == 1, "the import() of the client's evaluate did not give the module"
     finally:
@@ -396,7 +399,7 @@ def test_an_import_called_by_the_clients_evaluate_asks_for_the_module_as_the_pag
     asked = dict(site.requests)
     assert "/mod.js?from=page" in asked and "/mod.js?from=world" in asked, "the server heard these requests of the module (path, Referer): %r" % site.requests
     page_referer, world_referer = asked["/mod.js?from=page"], asked["/mod.js?from=world"]
-    assert world_referer == page_referer, "the import() of the client's evaluate came with the Referer %r, the page's own import() with %r (requests: %r)" % (
-        world_referer, page_referer, site.requests)
+    assert world_referer == page_referer, "the import() of the client's evaluate came with the Referer %r, the page's own import() with %r (the import() of the script file had %r; requests: %r)" % (
+        world_referer, page_referer, asked.get("/mod.js?from=file"), site.requests)
     for who, referer in (("page", page_referer), ("world", world_referer)):
         assert not _world_marks(referer), "the Referer of the %s's import() is %r, which names the client's world (%r)" % (who, referer, _world_marks(referer))
