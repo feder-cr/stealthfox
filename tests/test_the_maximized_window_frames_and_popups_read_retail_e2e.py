@@ -680,3 +680,23 @@ def test_the_main_window_with_no_viewport_reads_the_retail_sizes(firefox_binary,
         assert window[key] == pytest.approx(expected[key], abs=FLOAT), (
             "%s: %s reads %r, retail Firefox 159.0 on Windows reads %r (whole reading: %r)" % (step, name, window[key], expected[key], window))
     _check_probe(step, probe, RETAIL_PROBE[case]["maximized"], "retail Firefox 159.0 on Windows")
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_screen_origin_and_the_work_area_origin_read_zero(firefox_binary, case):
+    """``screen.left``, ``screen.top``, ``screen.availLeft`` and ``screen.availTop`` read 0 at every scale (retail Firefox 159.0 on Windows with the taskbar at
+    the bottom of the primary monitor reads 0 for all four). A page reads them in one line each; a work area that starts away from the origin is a screen
+    that is not the one of a Windows desktop with the taskbar at the bottom. Linux and Windows run the same assertions."""
+    from invisible_playwright import InvisiblePlaywright
+
+    spec = CASES[case]
+    panel = spec["panel"]
+    pin = {"screen.width": panel[0], "screen.height": panel[1], "screen.dpr": spec["dpr"]}
+    with Sites() as s:
+        s.route("A", "/page", PAGE)
+        with InvisiblePlaywright(seed=42, pin=pin, binary_path=firefox_binary, headless=True, humanize=False) as browser:
+            page = browser.new_page()
+            page.goto(s.url("A", "/page"), wait_until="load", timeout=30000)
+            seen = page.evaluate("() => ({left: screen.left, top: screen.top, availLeft: screen.availLeft, availTop: screen.availTop})")
+    for key in ("left", "top", "availLeft", "availTop"):
+        assert seen[key] == 0, "%s: screen.%s reads %r, retail Firefox 159.0 on Windows reads 0 (whole reading: %r)" % (case, key, seen[key], seen)
