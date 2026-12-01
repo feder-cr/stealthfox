@@ -19,6 +19,8 @@ hear that press. The rules, for a ``<select>`` of six options at (20, 20), 200 x
   * a left press on the second item of the open dropdown selects it: the page hears ``mousedown`` and ``mouseup`` on the ``option``, ``input`` and ``change`` on the select, ``click`` on the ``option``; the dropdown is closed and ``selectedIndex`` is 1;
   * a turn of the wheel over the page, over the anchor, or (with the page context menu open instead of the dropdown) over the page reaches the page as nothing at all: no event, the page does not scroll, and the popup is still open;
   * the datalist list of an ``<input>`` (open after a click and one typed letter): a press on the input reaches the page whole: ``pointerdown``, ``mousedown``, ``pointerup``, ``mouseup``, ``click`` on the input;
+  * a notification panel (the password doorhanger, ``#notification-popup``, an arrow panel) open over the page takes no part in the page's input: a press on a page element under it reaches the page whole, as stock Playwright sends it through
+    the panels of the browser's chrome. Only the popups whose rollup Mozilla consumes on that path (the select dropdown, the menus, the autocomplete list) change where a press goes;
   * with the select in a frame of another site (an out-of-process iframe at (200, 20), the select at (20, 20) of the frame): a press on the anchor is heard by the frame as ``pointerup``, ``mouseup``, ``click`` and by the top document as nothing.
 
 HOW IT IS READ. The client's own mouse (``page.mouse``) opens the popup with a real click, and the same mouse does the step. The page records ``pointerdown``, ``mousedown``, ``pointerup``, ``mouseup``, ``click``, ``dblclick``, ``auxclick``,
@@ -30,7 +32,7 @@ by the parent and comes to the page later). Every case runs on a fresh page, at 
 THE POSITIVE CONTROLS. The dropdown is open (read from chrome) before every step. The second item is found from the chrome's own rectangle of the open dropdown, and its press must select it. After the wheel with a popup open, the same
 turn over the same page with the popup closed from chrome must scroll the page and be heard: the page scrolls and a ``wheel`` is recorded, so a page that does not scroll is not a page that cannot.
 
-Red on an engine whose input does not roll the popups up the way the platform does (the engine of the first measurements: a press on the anchor of an open dropdown reaches the page as a ``pointerdown`` and a ``mousedown`` and the dropdown opens again).
+Red on an engine whose door hit-tests an arrow panel (the press over the doorhanger goes to the panel and the page hears nothing), and red on an engine whose input does not roll the popups up the way the platform does (the engine of the first measurements: a press on the anchor of an open dropdown reaches the page as a ``pointerdown`` and a ``mousedown`` and the dropdown opens again).
 """
 from __future__ import annotations
 
@@ -87,6 +89,10 @@ PAGE = ("<!doctype html><meta charset=utf-8><title>rollup</title>"
         "<body><select id=s>" + OPTIONS + "</select>"
         "<input id=i list=d><datalist id=d><option value=apple><option value=apricot><option value=avocado><option value=banana><option value=blueberry></datalist>"
         "<div id=box>box</div>" + RECORDER)
+#: A page that is one element over the whole viewport, so that any point of the viewport (also the one under a panel of the chrome) is a point of ``#target``.
+PANEL_PAGE = ("<!doctype html><meta charset=utf-8><title>panel</title>"
+              "<style>html,body{margin:0;padding:0;height:100%}#target{position:fixed;left:0;top:0;right:0;bottom:0;background:#bd9}</style>"
+              "<body><div id=target>target</div>" + RECORDER)
 CROSS = ("<!doctype html><meta charset=utf-8><title>rollup cross</title>"
          "<style>html,body{margin:0;padding:0;height:100%}"
          "#f{position:absolute;left:200px;top:20px;width:400px;height:300px;border:0}"
@@ -104,11 +110,28 @@ const state = e => e && typeof e.state === "string" ? e.state : "absent";
 return JSON.stringify({select: state(doc.querySelector("#ContentSelectDropdown > menupopup")), autocomplete: state(doc.getElementById("PopupAutoComplete")),
                        context: state(doc.getElementById("contentAreaContextMenu"))});
 """
+#: Opens the notification panel as a sign-in's password doorhanger is opened: a popup notification of the selected tab, shown at once (not dismissed to its icon), and kept across a press on the page.
+SHOW_PANEL_JS = """
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+win.PopupNotifications.show(win.gBrowser.selectedBrowser, "stealth-test-doorhanger", "Save the password?", null,
+  {label: "Save", accessKey: "S", callback() {}}, [{label: "Not now", accessKey: "N", callback() {}}], {persistent: true});
+return JSON.stringify({});
+"""
+#: The state of the notification panel, and its rectangle in the chrome's CSS pixels from the top left of the content area (the unit of ``ITEM_JS``), with the content area's size.
+PANEL_JS = """
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+const panel = win.document.getElementById("notification-popup");
+const outer = panel.getOuterScreenRect();
+const b = win.gBrowser.selectedBrowser.getBoundingClientRect();
+const origin = win.windowUtils.toScreenRectInCSSUnits(b.left, b.top, 1, 1);
+return JSON.stringify({state: panel.state, type: panel.getAttribute("type"), dpr: win.devicePixelRatio,
+  left: outer.left - origin.left, top: outer.top - origin.top, width: outer.width, height: outer.height, content: {width: b.width, height: b.height}});
+"""
 #: Closes whatever of the three is open, so the next page starts clean.
 HIDE_JS = """
 const win = Services.wm.getMostRecentWindow("navigator:browser");
 const doc = win.document;
-for (const popup of [doc.querySelector("#ContentSelectDropdown > menupopup"), doc.getElementById("PopupAutoComplete"), doc.getElementById("contentAreaContextMenu")]) {
+for (const popup of [doc.querySelector("#ContentSelectDropdown > menupopup"), doc.getElementById("PopupAutoComplete"), doc.getElementById("contentAreaContextMenu"), doc.getElementById("notification-popup")]) {
   if (popup && typeof popup.hidePopup === "function" && popup.state !== "closed") popup.hidePopup();
 }
 return JSON.stringify({});
@@ -230,6 +253,28 @@ def test_a_press_outside_an_open_select_closes_it_and_is_heard_whole(firefox_bin
             want = {"events": ev(("pointerdown", "box"), ("mousedown", "box"), ("blur", "s"), ("pointerup", "box"), ("mouseup", "box"), ("click", "box")),
                     "select": "closed", "active": "body"}
             problem = _press_case(page, chrome, "%s, a press on a plain box" % case, lambda: page.mouse.click(*BOX_CENTRE), want)
+    assert not problem, problem
+
+
+@pytest.mark.parametrize("case", SCALES)
+def test_a_press_on_a_page_element_under_an_open_notification_panel_reaches_the_page(firefox_binary, monkeypatch, case):
+    """The doorhanger (``#notification-popup``, an arrow panel) is open over the page, and a click lands on the page element under it: the page hears the whole click, as with stock Playwright (its press goes to the page through the panels
+    of the chrome). Red on an engine whose door hit-tests every popup of the rollup chain: the press goes to the panel and the page hears nothing of it."""
+    with _session(firefox_binary, monkeypatch, case) as (browser, chrome, sites):
+        sites.route("A", "/panel", PANEL_PAGE)
+        with _fresh_page(browser, chrome, sites.url("A", "/panel")) as page:
+            chrome.script(SHOW_PANEL_JS)
+            assert wait_for(page, lambda: chrome.script(PANEL_JS)["state"] == "open", DEADLINE_S), "the notification panel did not open (reading %r)" % chrome.script(PANEL_JS)
+            panel = chrome.script(PANEL_JS)
+            assert panel["type"] == "arrow", "the panel that opened is not an arrow panel: %r" % panel
+            page_scale = page.evaluate("() => window.devicePixelRatio")
+            ratio = panel["dpr"] / page_scale
+            # A point of the panel's body (its bottom, clear of the arrow) that is also a point of the content area: the page element under it is ``#target``.
+            point = ((panel["left"] + panel["width"] / 2) * ratio, (panel["top"] + panel["height"] - 25) * ratio)
+            assert 0 <= point[0] < panel["content"]["width"] and 0 <= point[1] < panel["content"]["height"], "the panel does not cover the content area at %r: %r" % (point, panel)
+            page.evaluate("() => window.__reset()")
+            want = {"events": ev(("pointerdown", "target"), ("mousedown", "target"), ("pointerup", "target"), ("mouseup", "target"), ("click", "target"))}
+            problem = _press_case(page, chrome, "%s, a press at %r under the notification panel %r" % (case, point, panel), lambda: page.mouse.click(*point), want)
     assert not problem, problem
 
 
