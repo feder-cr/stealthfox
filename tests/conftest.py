@@ -274,6 +274,20 @@ def _no_test_asks_the_world_where_it_leaves_from():
         pytest.fail("the question of the exit went toward the internet: " + "; ".join(asked), pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def _the_browser_log_holds_no_line_that_fails_the_test(request, monkeypatch):
+    """An e2e test fails when a browser it launched wrote a line that fails it (``tests/_browser_log.py``: the engine's expired wait for ``popupshown`` among them), and the failure names the line."""
+    if request.node.get_closest_marker("e2e") is None:
+        yield
+        return
+    import _browser_log
+
+    sink = _browser_log.Sink()
+    _browser_log.install(monkeypatch, sink)
+    yield
+    sink.fail_if_any()
+
+
 def _park_the_os_cursor():
     """Windows: the OS cursor goes where no window of the browsers below the test process covers (the bottom-right corner while none is open), read back."""
     if sys.platform == "win32":
