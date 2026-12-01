@@ -77,7 +77,7 @@ from ._marshal import (_js_number, _as_script, _button, _caller_timeout,
 # the same duplication that produced the defect, one layer down.
 from invisible_core import SessionLocale, parse_proxy
 from invisible_core._proxy import UDP_EXIT_VALUES
-from invisible_core._udp_exit import context_proxy_command, launch_proxy_command, stun_servers
+from invisible_core._udp_exit import UdpExitCache, context_proxy_command, launch_proxy_command, stun_servers
 
 from invisible_core import write_user_js
 from invisible_core.juggler import (SessionFiles, domain_matches, host_of,
@@ -5744,6 +5744,10 @@ class BrowserDispatcher(Dispatcher):
         #: Where this session measures a proxy's UDP exit from (the launch's `udp_stun_servers`, "ip:port"
         #: strings; None = the two public defaults): the launch and every context proxy use the same list.
         self.udp_stun_servers = udp_stun_servers
+        #: The final UDP verdicts this served browser has measured, per proxy endpoint (the core's `UdpExitCache`, kept the way
+        #: the core's own `Browser` keeps one): the first context given an endpoint waits for its measurement, the later ones
+        #: reuse it. ONE per browser, never shared with another one, and it dies with it.
+        self.udp_exit_cache = UdpExitCache()
         #: Chosen for this browser: the prefix of the native names of its exposed functions (see `_bindings`), and the
         #: directory of its engine (set by `launch`), which says whether the engine has what they need.
         self.binding_token = secrets.token_hex(6)
@@ -6530,8 +6534,10 @@ class BrowserDispatcher(Dispatcher):
                 # proxy. The core discovers the TCP exit through the proxy and measures the UDP beside it, once per
                 # proxy (cached by endpoint, a hash of the credentials and the servers), from the STUN servers the
                 # SESSION was launched with: this is the ONE place a context's proxy is applied, for the sync and
-                # async clients and for a remote one alike. A `udp` key in what the caller wrote is not read.
-                proxy = context_proxy_command(params["proxy"], self.udp_stun_servers)
+                # async clients and for a remote one alike. A `udp` key in what the caller wrote is not read. The core WAITS for
+                # the final verdict before it returns, and this browser's cache keeps it: only the first context given an
+                # endpoint pays the wait.
+                proxy = context_proxy_command(params["proxy"], self.udp_stun_servers, self.udp_exit_cache)
             except ValueError as exc:
                 raise ProtocolException(
                     "new_context(proxy=...) cannot be applied: %s" % exc)
@@ -6970,6 +6976,10 @@ class BrowserTypeDispatcher(Dispatcher):
         except BaseException:
             conn.close()
             raise
+        # The verdict the launch's geo step measured for the session's proxy is the browser's first one, as the core's `launch`
+        # keeps it: a context given the same endpoint does not measure it again.
+        if params.get("proxy"):
+            browser.udp_exit_cache.remember(params["proxy"], udp_exit)
         browser.engine_dir = os.path.dirname(str(executable))
         return {"browser": browser.channel}
 
