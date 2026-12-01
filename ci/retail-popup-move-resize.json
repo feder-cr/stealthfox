@@ -1,0 +1,452 @@
+{
+  "about": "What retail Firefox reads in a popup of the maximized window after resizeBy(0, 0), moveBy(10, 10) and moveTo(99999, 0), per display case, extracted by scripts/extract_retail_popup_move_resize.py. Never edited by hand.",
+  "capture": {
+    "rounds": [
+      "2026-11-29-window-geometry-r8",
+      "2026-11-30-window-geometry-r9",
+      "2026-11-30-window-geometry-r11",
+      "2026-12-01-window-geometry-r12"
+    ],
+    "retail_captures_commit": "ef2250dee8704d3023c36661e39ea9525fe41a04",
+    "popup_features": "width=500,height=400",
+    "moments_in_order": [
+      "initial",
+      "resized",
+      "moved",
+      "moved_to"
+    ],
+    "browser": {
+      "firefox_version": "159.0",
+      "build_id": "20261022150525",
+      "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790"
+    }
+  },
+  "files": [
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr1/1920x1080/a/raw.json",
+      "sha256": "89214477f6c886dc2cfb21e3e75860b732aca49ba8038a11adce7bd68ed46b67"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr1/1920x1080/b/raw.json",
+      "sha256": "606ac446949a60ca2d8c806406cdb5e264a3fc0f70e4c5dc4367cdc65793a71e"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr1/1920x1080/a/raw.json",
+      "sha256": "b143a68943da9bb42f59bea3ae094c2b1add3c1c94fc2841c76c3ec87fe9db52"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr1/1920x1080/b/raw.json",
+      "sha256": "0a07d72d9a4b66ed7815a515301b2996829f27989708690c6b9605f64652d876"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr1/1920x1080/a/raw.json",
+      "sha256": "1c54cfffe1a95066958d1c7d838a21f577faff11e327bd19eb93f92f92b3a557"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr1/1920x1080/b/raw.json",
+      "sha256": "d67698a32cfa68eac92fa27e61e3992d098545d25c8f4a4f0be51a7b384ecc6c"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr1/1920x1080/a/raw.json",
+      "sha256": "1e4413e6e06ff1a8fc49eba8d87cd2c1e3642550bd67242fcd8ebd03777baf6a"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr1/1920x1080/b/raw.json",
+      "sha256": "ee2d4d2b60dea8e56450fca62446a5c3135e358b6f47ead030b55eea174a35a8"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr1.25/1920x1080/a/raw.json",
+      "sha256": "55ab5aa154c3d08acad191e36c404e84a13302e68be398f4e83086a777440522"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr1.25/1920x1080/b/raw.json",
+      "sha256": "cd35296e3eacca2c8cc5cd1a6a9d8ffab1f0f855ed85f812381a3a85caa472a1"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr1.25/1920x1080/a/raw.json",
+      "sha256": "7e0ceabe1211390eb9124b2a7ebd4140cb3a93bb2a4fcb67c47cdeb96b44116c"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr1.25/1920x1080/b/raw.json",
+      "sha256": "258b1f3c757ff52dca39fe24432f95aae2562e324d1d7bb07ea7e59eca8fef0c"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr1.25/1920x1080/a/raw.json",
+      "sha256": "915247fd1176acc9fa14fdc66925179d2d69f125e6b13c0f54b38f0444b4c917"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr1.25/1920x1080/b/raw.json",
+      "sha256": "1144c2b97e260e7f587b3ec556c589b04942dc1dc431e9ddbbe4efd9feb8e99f"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr1.25/1920x1080/a/raw.json",
+      "sha256": "440d03adc9782905764e34e983c202f816d79059e81f298316e7a0d9d19f29ab"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr1.25/1920x1080/b/raw.json",
+      "sha256": "4110bbc9b49f5f5c47b340b4a3e6f91328fe14f10247f888fbb301f9f3ff6f80"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr1.5/1920x1080/a/raw.json",
+      "sha256": "c5a1e5588a849aac14c1dc9c0abcdcfa2972aae5bf55ab63d2adc2f8fa3aca0b"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr1.5/1920x1080/b/raw.json",
+      "sha256": "a61f89aab5934ef8c8e7b50dc76f5fc110e1314db96ddfe48b9a4807c9c10d26"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr1.5/1920x1080/a/raw.json",
+      "sha256": "b9260f61aa552e48daee9fa7647e239e63fe7c79338c444385d0a9bfe575c3c5"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr1.5/1920x1080/b/raw.json",
+      "sha256": "672d5f3086d533bbb653f0b049d15b0bd458f718a5b071c513a8820e2569cf57"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr1.5/1920x1080/a/raw.json",
+      "sha256": "9d6d0e24d23684f6cba3583a79ddc9976c8dc6079000a0cec1f288a7ca67cc4d"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr1.5/1920x1080/b/raw.json",
+      "sha256": "2f5413b0b44472365b69ac45de560a3e1d790a9d13bc72c375a0ba2291f7a615"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr1.5/1920x1080/a/raw.json",
+      "sha256": "69ba9333f235aab0cf6ef86ddf14f076d67e23aec22616b5a95dabd67680a19f"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr1.5/1920x1080/b/raw.json",
+      "sha256": "ac9200c9ed122b35ba448149f08e2a560b868e80e20fa92fc2864a3b3856a1f3"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr2/1600x1200/a/raw.json",
+      "sha256": "20a490c78fc4f3fccb879f2c8fa47cd00521a295256f179afb1be54b7209f6a5"
+    },
+    {
+      "path": "2026-11-29-window-geometry-r8/dpr2/1600x1200/b/raw.json",
+      "sha256": "5edf354cc3840d396a688aa87ddd28cf8129fa8621d3ec860e0e436db4c57a2b"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr2/1600x1200/a/raw.json",
+      "sha256": "fd87017dd01b148a82cd9f07b1f2ec4d21cb8c748447dc956aa7c58b673b4989"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r9/dpr2/1600x1200/b/raw.json",
+      "sha256": "e4f126ef09bb2a9c7e83e07a4b031e61dea20fbeca1646aa5968ce1e376237ac"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr2/1600x1200/a/raw.json",
+      "sha256": "ef4c8a812d5bbfa523474fe471b60cf04beb9c7d1e2a63cd5bf694e92c033527"
+    },
+    {
+      "path": "2026-11-30-window-geometry-r11/dpr2/1600x1200/b/raw.json",
+      "sha256": "cf1bdef5dafc6813729723ee5112d83be1a87c0ff2eb62b6e25dfac902ef7a73"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr2/1600x1200/a/raw.json",
+      "sha256": "947921aac122dd18dab3227b83b47146a9016ac5591adaa956a6bd11d9c3aa64"
+    },
+    {
+      "path": "2026-12-01-window-geometry-r12/dpr2/1600x1200/b/raw.json",
+      "sha256": "7566628ff7822d7de6d9233cb4d2e94e3d129fd79df6920dd39cee3c96c07dac"
+    }
+  ],
+  "cases": {
+    "1920x1080-dpr1.0": {
+      "initial": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          516,
+          480
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "avail": [
+          0,
+          1920
+        ]
+      },
+      "resized": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          516,
+          480
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "avail": [
+          0,
+          1920
+        ]
+      },
+      "moved": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          516,
+          480
+        ],
+        "screen": [
+          14,
+          14
+        ],
+        "avail": [
+          0,
+          1920
+        ]
+      },
+      "moved_to": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          516,
+          480
+        ],
+        "screen": [
+          1404,
+          0
+        ],
+        "avail": [
+          0,
+          1920
+        ]
+      }
+    },
+    "1920x1080-dpr1.25": {
+      "initial": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          514,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "avail": [
+          0,
+          1536
+        ]
+      },
+      "resized": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          514,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "avail": [
+          0,
+          1536
+        ]
+      },
+      "moved": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          514,
+          478
+        ],
+        "screen": [
+          13,
+          13
+        ],
+        "avail": [
+          0,
+          1536
+        ]
+      },
+      "moved_to": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          514,
+          478
+        ],
+        "screen": [
+          1022,
+          0
+        ],
+        "avail": [
+          0,
+          1536
+        ]
+      }
+    },
+    "1920x1080-dpr1.5": {
+      "initial": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          515,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "avail": [
+          0,
+          1280
+        ]
+      },
+      "resized": {
+        "inner": [
+          501,
+          400
+        ],
+        "outer": [
+          515,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "avail": [
+          0,
+          1280
+        ]
+      },
+      "moved": {
+        "inner": [
+          501,
+          400
+        ],
+        "outer": [
+          515,
+          478
+        ],
+        "screen": [
+          13,
+          13
+        ],
+        "avail": [
+          0,
+          1280
+        ]
+      },
+      "moved_to": {
+        "inner": [
+          501,
+          400
+        ],
+        "outer": [
+          515,
+          478
+        ],
+        "screen": [
+          764,
+          0
+        ],
+        "avail": [
+          0,
+          1280
+        ]
+      }
+    },
+    "1600x1200-dpr2.0": {
+      "initial": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          513,
+          476
+        ],
+        "screen": [
+          2,
+          2
+        ],
+        "avail": [
+          0,
+          800
+        ]
+      },
+      "resized": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          513,
+          476
+        ],
+        "screen": [
+          2,
+          2
+        ],
+        "avail": [
+          0,
+          800
+        ]
+      },
+      "moved": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          513,
+          476
+        ],
+        "screen": [
+          12,
+          12
+        ],
+        "avail": [
+          0,
+          800
+        ]
+      },
+      "moved_to": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          513,
+          476
+        ],
+        "screen": [
+          287,
+          0
+        ],
+        "avail": [
+          0,
+          800
+        ]
+      }
+    }
+  }
+}
