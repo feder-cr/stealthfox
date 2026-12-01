@@ -63,6 +63,7 @@ class _Browser:
 
     def new_page(self, **kw):
         self.context_kwargs.append(kw)
+        return types.SimpleNamespace(context=types.SimpleNamespace(add_cookies=lambda c: None))
 
 
 def _made_with(**user):
@@ -128,14 +129,14 @@ WINDOW = {"width": 1920, "height": 968}
 DECLARED = declared_viewport({"width": 1920, "height": 947})
 
 
-def _page(context_viewport, opener, *boxes):
-    """A PageDispatcher with what `_build` sets before the hand and the initializer read it."""
+def _page(context_viewport, opener, *boxes, **options):
+    """A PageDispatcher with what `_build` sets before the hand and the initializer read it (`options`: more options of the context, e.g. `noDefaultViewport`)."""
     page = PageDispatcher.__new__(PageDispatcher)
-    context = types.SimpleNamespace(options={"viewport": context_viewport})
+    context = types.SimpleNamespace(options={"viewport": context_viewport, **options})
     page.injected = _Injected(*(boxes or (WINDOW,)))
     page.main_frame_id = "F1"
     page.viewport_size = _viewport_as_told(context_viewport)
-    page.viewport_unpinned = page._is_unpinned_popup(context, opener)
+    page.viewport_unpinned = page._is_unpinned(context, opener)
     page._last_window_size = None
     return page
 
@@ -204,3 +205,66 @@ def test_the_client_is_never_told_the_mark():
 
     assert server._viewport_as_told(DECLARED) == {"width": 1920, "height": 947}
     assert server._viewport_as_told(None) is None
+
+
+# ── no_viewport=True: Playwright's meaning is no pin, for a tab as for a popup ────────────────────────────────
+
+
+def _made_page_with(**user):
+    ip = InvisiblePlaywright(seed=42)
+    browser = _Browser()
+    ip._patch_new_context_defaults(browser)
+    browser.new_page(**user)
+    return browser.context_kwargs[0]
+
+
+def test_a_context_that_asks_for_no_viewport_is_made_without_the_declared_viewport_and_screen():
+    made = _made_with(no_viewport=True)
+    assert made["no_viewport"] is True
+    assert "viewport" not in made and "screen" not in made, "the declared geometry pins the page the client asked not to pin: %r" % sorted(made)
+
+
+def test_a_page_that_asks_for_no_viewport_is_made_without_the_declared_viewport_and_screen():
+    made = _made_page_with(no_viewport=True)
+    assert made["no_viewport"] is True
+    assert "viewport" not in made and "screen" not in made, "the declared geometry pins the page the client asked not to pin: %r" % sorted(made)
+
+
+def test_a_page_and_a_context_that_do_not_ask_keep_the_declared_viewport_and_screen():
+    for made in (_made_with(), _made_page_with(), _made_with(no_viewport=False), _made_page_with(no_viewport=False)):
+        assert made["viewport"].get(DECLARED_VIEWPORT_KEY) is True and "screen" in made
+
+
+def test_the_declared_defaults_of_a_served_context_follow_the_same_rule():
+    from invisible_playwright._juggler.server import context_defaults_for
+
+    defaults = InvisiblePlaywright(seed=42)._default_context_kwargs()
+    free = context_defaults_for(defaults, True)
+    assert "viewport" not in free and "screen" not in free
+    assert set(defaults) - set(free) == {"viewport", "screen"}, "only the pinned geometry is dropped"
+    assert context_defaults_for(defaults, None) == defaults
+
+
+def test_a_context_with_no_viewport_sends_no_default_viewport_to_the_engine():
+    conn = _Connection()
+    dispatcher = BrowserDispatcher(Server(), None, conn, "151.0")
+    conn.sent.clear()
+    dispatcher._apply_context_options("CTX", {"noDefaultViewport": True, "viewport": declared_viewport({"width": 1920, "height": 947})})
+    assert [m for m, _ in conn.sent if m == "Browser.setDefaultViewport"] == []
+
+
+def test_a_tab_of_a_context_with_no_viewport_is_told_none_and_the_hand_plans_inside_the_live_window():
+    first, second = {"width": 1920, "height": 947}, {"width": 1500, "height": 700}
+    page = _page(None, None, first, second, noDefaultViewport=True)
+    assert page.viewport_unpinned is True
+    assert page.told_viewport() is None
+    assert page.planning_viewport() == first
+    assert page.planning_viewport() == second, "the hand planned inside a stale size"
+
+
+def test_a_popup_of_a_context_with_no_viewport_is_unpinned_too_and_a_set_viewport_pins_the_tab():
+    assert _page(None, POPUP, noDefaultViewport=True).viewport_unpinned is True
+    tab = _page(None, None, noDefaultViewport=True)
+    tab.send = lambda *a, **k: None
+    tab.op_set_viewport_size({"viewportSize": USER})
+    assert tab.viewport_unpinned is False and tab.told_viewport() == USER

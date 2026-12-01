@@ -27,7 +27,7 @@ from ._cursor import (ENGINE_PYTHON,
                       max_seconds_for as _cursor_max_seconds)
 from ._engine import resolve_executable
 from ._juggler.server import (COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF,
-                              declared_viewport)
+                              declared_viewport, merged_context_kwargs)
 from typing import Any, Dict, Optional
 
 from invisible_core import compose_session_prefs, context_geometry, make_virtual_display

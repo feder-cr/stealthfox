@@ -3170,6 +3170,32 @@ def _viewport_is_declared(viewport: Optional[Dict[str, Any]]) -> bool:
     return bool(viewport and viewport.get(DECLARED_VIEWPORT_KEY))
 
 
+#: The keys of a context's declared geometry that a context with NO viewport emulation does not get: in Playwright `no_viewport=True` means no pin, so the
+#: window keeps its own size (the engine gives the real window the declared frame and maximizes it). The ONE list of the three paths that merge the
+#: declared defaults into a context: the in-process launchers (`merged_context_kwargs`), the served browser (`remote.py`) and the engine commands
+#: (`_apply_context_options`).
+NO_VIEWPORT_DROPS = ("viewport", "screen")
+
+
+def context_defaults_for(defaults: Dict[str, Any], no_viewport: Any) -> Dict[str, Any]:
+    """The session's declared context defaults for a context that asks for `no_viewport` (Playwright's `noViewport` / `noDefaultViewport`) or not."""
+    if not no_viewport:
+        return dict(defaults)
+    return {key: value for key, value in defaults.items() if key not in NO_VIEWPORT_DROPS}
+
+
+def merged_context_kwargs(defaults: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """The keywords a `new_context` / `new_page` is made with: the declared defaults (none of the pinned geometry under `no_viewport=True`), then the user's."""
+    merged = context_defaults_for(defaults, user.get("no_viewport"))
+    merged.update(user)
+    return merged
+
+
+def _context_has_no_viewport(options: Dict[str, Any]) -> bool:
+    """Whether the context was made with `no_viewport=True` (the client says it as `noDefaultViewport`): its pages are not pinned."""
+    return bool(options.get("noDefaultViewport"))
+
+
 def _viewport_as_told(viewport: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The size the client is told: the width and the height, never the mark."""
     if not viewport:
@@ -3452,7 +3478,7 @@ class PageDispatcher(Dispatcher):
         #: script, so the client is told none (`viewport_size` None, Playwright's meaning of a page whose viewport is not emulated) and
         #: the wrapper reads the size when it needs it (`planning_viewport`). True from birth for a popup under the declared default;
         #: `setViewportSize` pins the page and ends it.
-        self.viewport_unpinned = self._is_unpinned_popup(context, opener)
+        self.viewport_unpinned = self._is_unpinned(context, opener)
         self._last_window_size: Optional[Dict[str, int]] = None
         #: ⛔ THE HAND, built where the page's number and the session's seed
         #: meet: one stream per page, the seed the client's cursor drew from
@@ -4468,9 +4494,10 @@ class PageDispatcher(Dispatcher):
 
     # ── viewport, media, capture ────────────────────────────────────────────
     @staticmethod
-    def _is_unpinned_popup(context: "BrowserContextDispatcher", opener: Optional["PageDispatcher"]) -> bool:
-        """Whether this page is a popup the engine did not pin: the context's viewport is only the declared default."""
-        return opener is not None and _viewport_is_declared(context.options.get("viewport"))
+    def _is_unpinned(context: "BrowserContextDispatcher", opener: Optional["PageDispatcher"]) -> bool:
+        """Whether the engine did not pin this page: any page of a context made with `no_viewport=True`, or a popup whose context viewport is only the
+        declared default."""
+        return _context_has_no_viewport(context.options) or (opener is not None and _viewport_is_declared(context.options.get("viewport")))
 
     def told_viewport(self) -> Optional[Dict[str, int]]:
         """The viewport the client is told (`page.viewport_size`): none for a popup the engine did not pin."""
@@ -6604,7 +6631,7 @@ class BrowserDispatcher(Dispatcher):
             self._context_send("Browser.grantPermissions",
                            {"browserContextId": context_id, "origin": "*",
                             "permissions": _engine_permissions(permissions)})
-        viewport = params.get("viewport")
+        viewport = None if _context_has_no_viewport(params) else params.get("viewport")
         if viewport:
             # ⛔ `screen` is a SEPARATE option from `viewport` and rides in
             # the same command. Without it the page reports a screen the size

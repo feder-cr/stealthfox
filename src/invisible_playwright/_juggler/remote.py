@@ -72,7 +72,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import memprobe, wire
 from .dispatcher import Deferred, ProtocolException
 from .server import (BrowserDispatcher, BrowserTypeDispatcher, JugglerServer,
-                     LocalUtilsDispatcher, RefusingDispatcher)
+                     LocalUtilsDispatcher, RefusingDispatcher, context_defaults_for)
 from .transport import _error_payload
 
 #: The client whose call a worker thread is answering.
@@ -484,9 +484,7 @@ class RemoteEndpoint:
         if method == "newPage" and "pageNumber" not in params:
             params["pageNumber"] = next(self._pages)
         if message.get("guid") == self.browser.guid:
-            for key, value in self.context_defaults.items():
-                if key in ("viewport", "screen") and params.get("noDefaultViewport"):
-                    continue
+            for key, value in context_defaults_for(self.context_defaults, params.get("noDefaultViewport")).items():
                 if self.context_options_override or key not in params:
                     params[key] = value
         return dict(message, params=params)

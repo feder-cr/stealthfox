@@ -501,8 +501,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
 
         def patched(**kw):
             self._assert_uscita_invariata()
-            merged = dict(defaults)
-            merged.update(kw)  # user-supplied wins
+            merged = _session.merged_context_kwargs(defaults, kw)
             ctx = original(**merged)
             if prep:
                 seed_cookies(ctx)
@@ -536,8 +535,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
 
         def patched_page(**kw):
             self._assert_uscita_invariata()
-            merged = dict(defaults)
-            merged.update(kw)  # user-supplied wins, same rule as new_context
+            merged = _session.merged_context_kwargs(defaults, kw)
             page = original_page(**merged)
             ctx = page.context
             if prep:
