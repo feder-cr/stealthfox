@@ -5,7 +5,7 @@ a function the automation compiled, and a page that looks sees it: an `eval code
 client's function. Retail Firefox, where the page is called by an extension content script or by the browser itself, shows page frames only and `caller` is null
 (a function called from native code or from privileged code has no content caller).
 
-Six cases, each says what it saw in its message:
+Eight cases, each says what it saw in its message:
 1. `page.evaluate("() => probe()")`: every line of the stack names the page's script (`name@URL:line:col`), the first one is `probe`, and `probe.caller` is null;
 2. `page.evaluate("() => a()")` with `a` calling `b` calling `probe`: exactly three lines, `probe`, `b`, `a`, in this order, and nothing else (`probe.caller` is the page's own `b`);
 3. `page.evaluate("() => { setTimeout(probe2, 0) }")`: the stack of the timer callback is read later from `window.__timer`: one page frame, `probe2`, and a null caller;
@@ -13,7 +13,13 @@ Six cases, each says what it saw in its message:
 5. `page.evaluate("() => { throw new Error('x') }")` still raises in the client, with the message;
 6. the atoms (`Page.elementAtom`, `isElementDisplayed` and `getVisibleText`, sent raw: no client call reaches them) run in the engine's own sandbox over Xrays: the page wrapped
    `getClientRects`, `getBoundingClientRect`, `checkVisibility`, `getComputedStyle`, the `innerText` and `textContent` getters, and each wrapper was either never called (the
-   expectation, through Xrays) or, if called, saw only page frames and a null caller.
+   expectation, through Xrays) or, if called, saw only page frames and a null caller;
+7. a `securitypolicyviolation` the client's evaluate causes (an image under `img-src 'none'`) reports a `sourceFile` that is not a location of the client's world;
+8. an uncaught error thrown by a listener the client's evaluate registered, triggered later by the page itself, reaches `window.onerror` with a file, line, column and stack
+   that name no location of the client's world.
+Cases 7 and 8 each have a control that the page makes itself (a violation, a throwing listener), which must name the page's own script: it proves the page's record works.
+What stock gives for 7 and 8 is not known from a measurement (no browser runs here): the expectation asserted is the one that holds on any engine that hides its world, "not a
+location of the world", and the message says what was seen, so a first run shows the stock value.
 
 WHAT STOCK GIVES, and how it is derived (nothing was measured here: no browser runs on this machine). In Firefox the stack of an `Error` is the chain of JS frames of the
 current JS stack that the reader may see, and `Function.prototype.caller` is the JS function below on that same stack, null when the one below is native or privileged.
@@ -95,6 +101,31 @@ el.getClientRects(); el.getBoundingClientRect(); if (el.checkVisibility) el.chec
 getComputedStyle(el); void el.innerText; void el.textContent;
 """
 
+#: Case 7: a page under `img-src 'none'` that records every `securitypolicyviolation` (file, line, column, what was blocked); the page causes one itself at load (the control).
+CSP_PAGE = b"""<!doctype html><title>csp</title><body><script src="/csp.js"></script>"""
+CSP_SCRIPT = b"""window.__violations = [];
+document.addEventListener('securitypolicyviolation', function (e) {
+  window.__violations.push({file: e.sourceFile, line: e.lineNumber, column: e.columnNumber, blocked: e.blockedURI});
+});
+var img = document.createElement('img'); img.src = '/by-the-page.png'; document.body.appendChild(img);
+"""
+
+#: Case 8: a page whose `window.onerror` records what it is told; a listener of the page on #c that throws (the control), a button #b for the client's listener, and
+#: `fire`, which the page itself runs from a timer.
+OE_PAGE = b"""<!doctype html><title>oe</title><button id="b">b</button><button id="c">c</button><script src="/oe.js"></script>"""
+OE_SCRIPT = b"""window.__oe = null;
+window.onerror = function (msg, file, line, col, err) { window.__oe = {msg: String(msg), file: file, line: line, col: col, stack: err && err.stack}; };
+document.getElementById('c').addEventListener('click', function () { throw new Error('page-made'); });
+function fire(id) { document.getElementById(id).click(); }
+"""
+
+#: What identifies the client's world in anything a page reads: the code of an evaluate, the debugger's code, the engine's own URLs.
+WORLD_MARKERS = ("debugger eval", "eval code", "eval", "chrome://", "resource://", "moz-extension://", "juggler", "about:", "createElement('img')", "=>")
+
+
+def _world_marks(text):
+    return [m for m in WORLD_MARKERS if m in (text or "")]
+
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -102,6 +133,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         body, kind = {
+            "/csp": (CSP_PAGE, "text/html; charset=utf-8"),
+            "/csp.js": (CSP_SCRIPT, "application/javascript"),
+            "/oe": (OE_PAGE, "text/html; charset=utf-8"),
+            "/oe.js": (OE_SCRIPT, "application/javascript"),
             "/page.js": (SCRIPT, "application/javascript"),
             "/atoms": (ATOMS_PAGE, "text/html; charset=utf-8"),
             "/atoms.js": (ATOMS_SCRIPT, "application/javascript"),
@@ -110,6 +145,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if self.path == "/csp":
+            self.send_header("Content-Security-Policy", "img-src 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -246,3 +283,57 @@ def test_the_atoms_call_nothing_of_the_page_or_are_seen_with_page_frames_only(in
             if not lines or not all(pattern.fullmatch(line) for line in lines) or entry["caller"] is not None:
                 bad.append("%s: stack %r, caller %r" % (key, entry["stack"], entry["caller"]))
     assert not bad, "the atoms called %r of the page's wrappers (call counts), and these calls saw more than page frames or a caller: %s" % (after["calls"], "; ".join(bad))
+
+
+def test_a_violation_the_clients_evaluate_causes_does_not_name_a_location_of_the_clients_world(invisible, site):
+    context = invisible.new_context()
+    try:
+        page = context.new_page()
+        page.goto(site.url + "csp", wait_until="load")
+
+        def violations():
+            return page.evaluate("() => window.__violations.slice()")
+
+        assert wait_until(lambda: len(violations()) >= 1, DEADLINE, lambda: page.wait_for_timeout(50)), (
+            "the violation the page itself causes was never recorded (after %.0f s)" % DEADLINE)
+        control = violations()[0]
+        assert control["file"].endswith("/csp.js"), "the control (a violation caused by the page's own script) reported the file %r, not the page's script" % control["file"]
+        page.evaluate("() => { const i = document.createElement('img'); i.src = '/by-evaluate.png'; document.body.appendChild(i); }")
+        assert wait_until(lambda: len(violations()) >= 2, DEADLINE, lambda: page.wait_for_timeout(50)), (
+            "the violation the client's evaluate causes was never recorded (after %.0f s): %r" % (DEADLINE, violations()))
+        seen = violations()[1]
+    finally:
+        context.close()
+    assert "by-evaluate" in seen["blocked"], "the second violation was not the evaluate's: %r" % seen
+    marks = _world_marks(seen["file"])
+    assert not marks, "the violation caused by the client's evaluate reported sourceFile %r (line %r, column %r), which names the client's world (%r)" % (
+        seen["file"], seen["line"], seen["column"], marks)
+
+
+def test_an_error_thrown_by_a_listener_the_clients_evaluate_registered_names_no_location_of_the_clients_world(invisible, site):
+    context = invisible.new_context()
+    try:
+        page = context.new_page()
+        page.goto(site.url + "oe", wait_until="load")
+
+        def heard():
+            return page.evaluate("() => window.__oe")
+
+        # the control: a listener the page made throws, the page's onerror names the page's script
+        page.evaluate("() => { setTimeout(() => fire('c'), 0); }")
+        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own throwing listener never reached window.onerror (after %.0f s)" % DEADLINE
+        control = heard()
+        assert str(control["file"]).endswith("/oe.js"), "the control (a listener made by the page) reported the file %r, not the page's script: %r" % (control["file"], control)
+        page.evaluate("() => { window.__oe = null; }")
+
+        # the listener is made IN the evaluate; the PAGE (its own function, from its own timer) clicks the button
+        page.evaluate("() => { document.getElementById('b').addEventListener('click', () => { throw new Error('w'); }); }")
+        page.evaluate("() => { setTimeout(() => fire('b'), 0); }")
+        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), (
+            "the error thrown by the listener of the client's evaluate never reached window.onerror (after %.0f s)" % DEADLINE)
+        seen = heard()
+    finally:
+        context.close()
+    marks = {name: _world_marks(str(seen[name])) for name in ("file", "stack")}
+    assert not any(marks.values()), "window.onerror was told file %r, line %r, column %r, stack %r for the error of the evaluate's listener: it names the client's world (%r)" % (
+        seen["file"], seen["line"], seen["col"], seen["stack"], marks)
