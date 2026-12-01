@@ -14,7 +14,10 @@ What it checks, per display scale, against retail Firefox 159.0 on Windows 11 me
      again: EVERY value, the probe included, must be the one it had before, exactly;
   3. the frames of the maximized window, same-origin and cross-site, against retail round 5 (below);
   4. the popups opened from the maximized window, against retail round 5 (below);
-  5. the cross-site frames under a CSS transform, against retail round 6 (below).
+  5. the cross-site frames under a CSS transform, against retail round 6 (below);
+  6. the main window with NO viewport emulation (``new_page(no_viewport=True)``), so that ``innerWidth`` and ``innerHeight`` are the real window's and not
+     a pin's: inner, outer, ``screenX/Y``, ``mozInnerScreen``, ``devicePixelRatio`` and the probe (``visualViewport``, media queries) equal to the maximized
+     state of retail (``test_the_main_window_with_no_viewport_reads_the_retail_sizes``; no skip on any system).
 
 Four display scales: 1.0, 1.25 and 1.5 on a 1920x1080 panel (device pixels) and 2.0 on a 1600x1200 one. At 1.5 and 2.0 the browser chrome is the compact bar
 (``screen.availHeight`` 672 CSS pixels at 1.5, 552 at 2.0).
@@ -637,3 +640,43 @@ def test_the_maximized_window_frames_and_popups_read_retail(firefox_binary, case
 
             # 5. the cross-site frames under a transform
             _check_transformed_frames(page, s, "maximized (%s)" % case, case, maximized, dpr)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_main_window_with_no_viewport_reads_the_retail_sizes(firefox_binary, case):
+    """The main (tab) window, NOT pinned to the declared viewport, reads what the maximized retail window reads.
+
+    ``new_page(no_viewport=True)`` is Playwright's way to say the page has no emulated viewport: nothing pins ``innerWidth`` and ``innerHeight`` to the
+    context's size, so they are the real window's. The engine gives the real window the declared frame and maximizes it; this test reads that window, with
+    the numbers of the maximized state of retail (``CASES``, ``RETAIL_FRAMES`` for the outer size and ``screenX/Y`` where ``CASES`` does not name them,
+    ``RETAIL_PROBE`` for the visual viewport and the media queries). No skip on any system: a host that cannot maximize the window reads other numbers and
+    this test is red, which is what it is for."""
+    from invisible_playwright import InvisiblePlaywright
+
+    spec = CASES[case]
+    dpr = spec["dpr"]
+    panel = spec["panel"]
+    parent = RETAIL_FRAMES[case]["maximized"]["same"]
+    expected = {"ow": parent["ow"], "oh": parent["oh"], "sx": parent["sx"], "sy": parent["sy"], "mx": parent["parent_mx"], "my": parent["parent_my"]}
+    expected.update(spec["maximized"])
+    pin = {"screen.width": panel[0], "screen.height": panel[1], "screen.dpr": dpr}
+    with Sites() as s:
+        s.route("A", "/page", PAGE)
+        with InvisiblePlaywright(seed=42, pin=pin, binary_path=firefox_binary, headless=True, humanize=False) as browser:
+            page = browser.new_page(no_viewport=True)
+            # a page the client was told has a viewport is a pinned one: its inner size would be the pin's, not the window's
+            assert page.viewport_size is None, (
+                "%s: new_page(no_viewport=True) gave a page with viewport %r: the page is pinned, the test would read the pin and not the window" % (case, page.viewport_size))
+            page.goto(s.url("A", "/page"), wait_until="load", timeout=30000)
+            window = _stable(page, None)
+            probe = _probe(page)
+
+    step = "the main window with no viewport (%s)" % case
+    assert window["dpr"] == dpr, "%s: the page reads devicePixelRatio %r, the test declared %r: %r" % (step, window["dpr"], dpr, window)
+    if "availH" in spec:
+        assert window["availH"] == spec["availH"], "%s: screen.availHeight reads %r, retail %r" % (step, window["availH"], spec["availH"])
+    for key, name in (("iw", "innerWidth"), ("ih", "innerHeight"), ("ow", "outerWidth"), ("oh", "outerHeight"),
+                      ("sx", "screenX"), ("sy", "screenY"), ("mx", "mozInnerScreenX"), ("my", "mozInnerScreenY")):
+        assert window[key] == pytest.approx(expected[key], abs=FLOAT), (
+            "%s: %s reads %r, retail Firefox 159.0 on Windows reads %r (whole reading: %r)" % (step, name, window[key], expected[key], window))
+    _check_probe(step, probe, RETAIL_PROBE[case]["maximized"], "retail Firefox 159.0 on Windows")
