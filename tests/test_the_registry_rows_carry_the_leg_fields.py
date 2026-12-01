@@ -35,7 +35,6 @@ EXPECTED = {
     "wrapper.e2e.stock_twin.dnd": {"stock_firefox": True},
     "wrapper.e2e.stock_twin.select": {"stock_firefox": True},
     "wrapper.e2e.stock_twin.tooltip": {"stock_firefox": True},
-    "wrapper.e2e.stock_twin.datalist": {"stock_firefox": True},
     "wrapper.e2e.stock_twin.intersection": {"stock_firefox": True},
     "wrapper.e2e.suite.linux.1": {"run": "suite_run"},
     "wrapper.e2e.suite.linux.2": {"run": "suite_run"},
