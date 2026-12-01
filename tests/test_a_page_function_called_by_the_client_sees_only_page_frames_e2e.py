@@ -15,7 +15,7 @@ Ten cases, each says what it saw in its message:
    `getClientRects`, `getBoundingClientRect`, `checkVisibility`, `getComputedStyle`, the `innerText` and `textContent` getters, and each wrapper was either never called (the
    expectation, through Xrays) or, if called, saw only page frames and a null caller;
 7. a `securitypolicyviolation` the client's evaluate causes (an image under `img-src 'none'`) reports a `sourceFile` that is not a location of the client's world;
-8. an uncaught error thrown by a listener the client's evaluate registered, triggered later by the page itself, reaches `window.onerror` with a file, line, column and stack
+8. an uncaught error thrown by a listener the client's evaluate registered, triggered by the page itself (its own listener, run when the test clicks a trigger button), reaches `window.onerror` with a file, line, column and stack
    that name no location of the client's world.
 9. the same as 8 with `throw 5` (not an Error): file, line and column told to `window.onerror` name no location of the client's world;
 10. `import()` called by the client's evaluate asks the server for the module like the page's own `import()` of an inline script does: the same path base and the same Referer, none of them a
@@ -114,13 +114,14 @@ var img = document.createElement('img'); img.src = '/by-the-page.png'; document.
 """
 
 #: Case 8: a page whose `window.onerror` records what it is told; a listener of the page on #c that throws (the control), a button #b for the client's listener, and
-#: `fire`, which the page itself runs from a timer.
-OE_PAGE = b"""<!doctype html><title>oe</title><button id="b">b</button><button id="c">c</button><button id="d">d</button><script src="/oe.js"></script>"""
+#: `fire`, which the page itself runs when the test clicks a trigger button (#go-b, #go-c, #go-d): the page's own listener of the trigger clicks the target.
+OE_PAGE = b"""<!doctype html><title>oe</title><button id="b">b</button><button id="c">c</button><button id="d">d</button><button id="go-b">go-b</button><button id="go-c">go-c</button><button id="go-d">go-d</button><script src="/oe.js"></script>"""
 OE_SCRIPT = b"""window.__oe = null;
 window.onerror = function (msg, file, line, col, err) { window.__oe = {msg: String(msg), file: file, line: line, col: col, stack: err && err.stack}; };
 document.getElementById('c').addEventListener('click', function () { throw new Error('page-made'); });
 document.getElementById('d').addEventListener('click', function () { throw 5; });
 function fire(id) { document.getElementById(id).click(); }
+['b', 'c', 'd'].forEach(function (id) { document.getElementById('go-' + id).addEventListener('click', function () { fire(id); }); });
 """
 
 #: What identifies the client's world in anything a page reads: the code of an evaluate, the debugger's code, the engine's own URLs.
@@ -338,15 +339,15 @@ def test_an_error_thrown_by_a_listener_the_clients_evaluate_registered_names_no_
             return page.evaluate("() => window.__oe")
 
         # the control: a listener the page made throws, the page's onerror names the page's script
-        page.evaluate("() => { setTimeout(() => fire('c'), 0); }")
+        page.click("#go-c")
         assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own throwing listener never reached window.onerror (after %.0f s)" % DEADLINE
         control = heard()
         assert str(control["file"]).endswith("/oe.js"), "the control (a listener made by the page) reported the file %r, not the page's script: %r" % (control["file"], control)
         page.evaluate("() => { window.__oe = null; }")
 
-        # the listener is made IN the evaluate; the PAGE (its own function, from its own timer) clicks the button
+        # the listener is made IN the evaluate; the test clicks the trigger, and the PAGE (its own function `fire`, run by its own listener of the trigger) clicks the button
         page.evaluate("() => { document.getElementById('b').addEventListener('click', () => { throw new Error('w'); }); }")
-        page.evaluate("() => { setTimeout(() => fire('b'), 0); }")
+        page.click("#go-b")
         assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), (
             "the error thrown by the listener of the client's evaluate never reached window.onerror (after %.0f s)" % DEADLINE)
         seen = heard()
@@ -367,14 +368,14 @@ def test_a_non_error_thrown_by_a_listener_the_clients_evaluate_registered_names_
             return page.evaluate("() => window.__oe")
 
         # the control: a listener the page made does `throw 5`, the page's onerror names the page's script
-        page.evaluate("() => { setTimeout(() => fire('d'), 0); }")
+        page.click("#go-d")
         assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own `throw 5` never reached window.onerror (after %.0f s)" % DEADLINE
         control = heard()
         assert str(control["file"]).endswith("/oe.js"), "the control (`throw 5` in a listener made by the page) reported the file %r, not the page's script: %r" % (control["file"], control)
         page.evaluate("() => { window.__oe = null; }")
 
         page.evaluate("() => { document.getElementById('b').addEventListener('click', () => { throw 5; }); }")
-        page.evaluate("() => { setTimeout(() => fire('b'), 0); }")
+        page.click("#go-b")
         assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), (
             "the `throw 5` of the listener of the client's evaluate never reached window.onerror (after %.0f s)" % DEADLINE)
         seen = heard()
