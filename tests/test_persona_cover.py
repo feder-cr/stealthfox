@@ -206,15 +206,16 @@ def test_the_derived_prefs_of_the_core_in_use_are_functions_of_their_dimensions(
 
 def test_the_screen_size_in_device_pixels_is_the_formula_of_the_screen_panel():
     # The core declares the screen as the whole panel and the work area as the screen minus the taskbar
-    # (invisible_core/_fpforge/profile.py:121-145): so the two prefs are the panel's own work area and taskbar, to the pixel.
+    # (invisible_core/_fpforge/profile.py:121-145). The prefs are compared with the core's own ScreenProfile, per seed.
+    from invisible_core._fpforge.profile import generate_profile
+
     width, height = "zoom.stealth.screen.device_width", "zoom.stealth.screen.device_height"
     assert pc.DERIVED[width] == pc.DERIVED[height] == "screen_panel"
-    assert set(pc.SCREEN_DERIVED) == {width, height}
-    dpr = set()
+    scales = set()
     for seed in range(0, 400, 7):
+        screen = generate_profile(seed).screen
         prefs = {k: json.loads(v) for k, v in pc.seed_features(seed)[1].items()}
-        for pref, formula in pc.SCREEN_DERIVED.items():
-            assert prefs[pref] == formula(prefs), "seed %d: %s is %r, the formula of the panel gives %r" % (
-                seed, pref, prefs[pref], formula(prefs))
-        dpr.add(prefs["layout.css.devPixelsPerPx"])
-    assert len(dpr) > 1, "the seeds checked must cover more than one scale, or the taskbar term is not exercised"
+        assert prefs[width] == screen.avail_device_width == screen.device_width, seed
+        assert prefs[height] == screen.avail_device_height + screen.taskbar_device == screen.device_height, seed
+        scales.add(screen.dpr)
+    assert len(scales) > 1, "the seeds checked must cover more than one scale, or the taskbar term is not exercised"

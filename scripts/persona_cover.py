@@ -84,20 +84,12 @@ EXCLUDED = {
 #: The screen's size in device pixels is of the panel too: the core declares it as the whole panel (device_width and
 #: device_height of ScreenProfile, invisible_core/_fpforge/profile.py:121 and :126; the prefs, invisible_core/prefs.py:1293-1294)
 #: and the work area as the screen minus the taskbar (profile.py:131-145). So, from the panel's own prefs, the width is
-#: avail_device_width and the height is avail_device_height plus the taskbar, int(48 * devPixelsPerPx + 0.5) device pixels
-#: (SCREEN_DERIVED below: the formula the test checks).
+#: avail_device_width and the height is avail_device_height plus the taskbar in device pixels. The test compares the prefs with
+#: the core's own ScreenProfile for each seed: no copy of the taskbar or of the formula lives here.
 DERIVED = {
     P + "screen.maximized_ui": "screen_panel",
     P + "screen.device_width": "screen_panel",
     P + "screen.device_height": "screen_panel",
-}
-#: The taskbar's height in CSS pixels at every scale (ScreenProfile.taskbar_px, profile.py:63; retail 151).
-TASKBAR_CSS_PX = 48
-#: {derived pref: its formula from the prefs of its dimension}; profile.py:121-145 of the core.
-SCREEN_DERIVED = {
-    P + "screen.device_width": lambda prefs: prefs[P + "screen.avail_device_width"],
-    P + "screen.device_height": lambda prefs: prefs[P + "screen.avail_device_height"]
-                                 + int(TASKBAR_CSS_PX * float(prefs["layout.css.devPixelsPerPx"]) + 0.5),
 }
 #: What the candidate run visits: the smallest set that reaches every one of these dimensions' values.
 CANDIDATE_DIMENSIONS = ("webgl_renderer", "dpr")
