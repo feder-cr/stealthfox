@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Breaking:** the environment variable `INVPW_TRUE_HEADLESS` is retired and is now refused at launch, on the sync, the async and the server
+  entry points, with an error that says to unset it. The product always runs a real browser window on a hidden display; it no longer
+  has a second mode that runs without a window.
+
 ## [0.61.0] - 2026-11-30
 
 ### Changed

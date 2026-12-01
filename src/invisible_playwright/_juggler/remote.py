@@ -828,7 +828,11 @@ def launch_server(host: str = DEFAULT_HOST, port: int = 0, *,
     and the launch FAILS if the version it reports is not the seal's.
     """
     from invisible_playwright import InvisiblePlaywright
+    from invisible_playwright import _session
     from invisible_playwright._engine import assert_wire_version
+
+    # A retired variable is refused before anything starts (the network, a display, a process).
+    _session.refuse_retired_true_headless()
 
     if humanize and motion_budget_s:
         humanize = float(motion_budget_s)

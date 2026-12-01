@@ -109,6 +109,8 @@ class InvisiblePlaywright(_session.CommonLaunch):
         self._uscite_non_misurabili: int = 0
 
     async def __aenter__(self) -> Union[Browser, BrowserContext]:
+        # A retired variable is refused before anything starts (the network, a display, a process).
+        _session.refuse_retired_true_headless()
         # Resolve timezone="auto" AND discover the proxy egress IP in one
         # round-trip, off the event loop, before anything reads self._timezone
         # or builds prefs/env. Fail-early if a proxy is set but the egress
