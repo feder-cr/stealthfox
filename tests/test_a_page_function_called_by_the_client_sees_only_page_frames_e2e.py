@@ -5,12 +5,15 @@ a function the automation compiled, and a page that looks sees it: an `eval code
 client's function. Retail Firefox, where the page is called by an extension content script or by the browser itself, shows page frames only and `caller` is null
 (a function called from native code or from privileged code has no content caller).
 
-Five cases, each says what it saw in its message:
+Six cases, each says what it saw in its message:
 1. `page.evaluate("() => probe()")`: every line of the stack names the page's script (`name@URL:line:col`), the first one is `probe`, and `probe.caller` is null;
 2. `page.evaluate("() => a()")` with `a` calling `b` calling `probe`: exactly three lines, `probe`, `b`, `a`, in this order, and nothing else (`probe.caller` is the page's own `b`);
 3. `page.evaluate("() => { setTimeout(probe2, 0) }")`: the stack of the timer callback is read later from `window.__timer`: one page frame, `probe2`, and a null caller;
 4. a click listener of the page records its stack and `arguments.callee.caller`, the client does `page.click('#btn')`: the listener is the only frame and the caller is null;
-5. `page.evaluate("() => { throw new Error('x') }")` still raises in the client, with the message.
+5. `page.evaluate("() => { throw new Error('x') }")` still raises in the client, with the message;
+6. the atoms (`Page.elementAtom`, `isElementDisplayed` and `getVisibleText`, sent raw: no client call reaches them) run in the engine's own sandbox over Xrays: the page wrapped
+   `getClientRects`, `getBoundingClientRect`, `checkVisibility`, `getComputedStyle`, the `innerText` and `textContent` getters, and each wrapper was either never called (the
+   expectation, through Xrays) or, if called, saw only page frames and a null caller.
 
 WHAT STOCK GIVES, and how it is derived (nothing was measured here: no browser runs on this machine). In Firefox the stack of an `Error` is the chain of JS frames of the
 current JS stack that the reader may see, and `Function.prototype.caller` is the JS function below on that same stack, null when the one below is native or privileged.
@@ -55,13 +58,54 @@ document.getElementById('btn').addEventListener('click', function listener() {
 });
 """
 
+#: The page of the atoms: a visible element and a hidden one, and a script that wraps what the atoms (Marionette's `isElementDisplayed` and `getVisibleText`) could read
+#: of the page's elements: the methods `getClientRects`, `getBoundingClientRect`, `checkVisibility` of Element, `getComputedStyle` of the window, and the getters
+#: `innerText` of HTMLElement and `textContent` of Node. Each wrapper counts the call and records `new Error().stack` and the type of its own `caller`; the page calls
+#: each one once itself at load (the control: a count of 1 proves the wrapper runs when something calls it).
+ATOMS_PAGE = b"""<!doctype html><title>atoms</title><p id="shown">hello visible world</p><p id="none" style="display:none">secret</p><script src="/atoms.js"></script>"""
+
+ATOMS_SCRIPT = b"""window.__calls = {}; window.__seen = {}; window.__wrapped = [];
+function record(key, stack, caller) {
+  window.__calls[key] = (window.__calls[key] || 0) + 1;
+  (window.__seen[key] = window.__seen[key] || []).push({stack: stack, caller: caller});
+}
+function wrapMethod(owner, name) {
+  if (typeof owner[name] !== 'function') return;
+  var orig = owner[name];
+  var w = function w() { record(name, new Error().stack, w.caller === null ? null : typeof w.caller); return orig.apply(this, arguments); };
+  Object.defineProperty(owner, name, {value: w, writable: true, configurable: true});
+  window.__wrapped.push(name);
+}
+function wrapGetter(owner, name) {
+  var d = Object.getOwnPropertyDescriptor(owner, name);
+  if (!d || !d.get) return;
+  var g = function g() { record(name, new Error().stack, g.caller === null ? null : typeof g.caller); return d.get.call(this); };
+  Object.defineProperty(owner, name, {get: g, set: d.set, configurable: true});
+  window.__wrapped.push(name);
+}
+wrapMethod(Element.prototype, 'getClientRects');
+wrapMethod(Element.prototype, 'getBoundingClientRect');
+wrapMethod(Element.prototype, 'checkVisibility');
+wrapMethod(window, 'getComputedStyle');
+wrapGetter(HTMLElement.prototype, 'innerText');
+wrapGetter(Node.prototype, 'textContent');
+window.__reset = function () { window.__calls = {}; window.__seen = {}; };
+var el = document.getElementById('shown');
+el.getClientRects(); el.getBoundingClientRect(); if (el.checkVisibility) el.checkVisibility();
+getComputedStyle(el); void el.innerText; void el.textContent;
+"""
+
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def do_GET(self):
-        body, kind = (SCRIPT, "application/javascript") if self.path == "/page.js" else (PAGE, "text/html; charset=utf-8")
+        body, kind = {
+            "/page.js": (SCRIPT, "application/javascript"),
+            "/atoms": (ATOMS_PAGE, "text/html; charset=utf-8"),
+            "/atoms.js": (ATOMS_SCRIPT, "application/javascript"),
+        }.get(self.path, (PAGE, "text/html; charset=utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -162,3 +206,43 @@ def test_an_error_thrown_by_an_evaluate_still_reaches_the_client_with_its_messag
     with pytest.raises(Error) as raised:
         page.evaluate("() => { throw new Error('x') }")
     assert "x" in str(raised.value), "the client raised %r for a thrown Error('x'): the message is lost" % str(raised.value)
+
+
+def _raw_atom(page, handle, atom):
+    """What `Page.elementAtom` answers for the element of `handle`, sent on the in-process connection of the page's session as tests/test_page_element_atoms_run_in_a_sandbox_e2e.py does."""
+    impl = handle._impl_obj
+    server = impl._connection._transport._server
+    element = server.object(impl._guid)
+    injected = server.object(page._impl_obj._guid).injected
+    return injected.c.send(
+        "Page.elementAtom",
+        {"frameId": element.frame.frame_id, "objectId": element.object_id, "atom": atom},
+        session=injected.session, timeout=None)["result"]
+
+
+def test_the_atoms_call_nothing_of_the_page_or_are_seen_with_page_frames_only(invisible, site):
+    context = invisible.new_context()
+    try:
+        page = context.new_page()
+        page.goto(site.url + "atoms", wait_until="load")
+        handles = [page.query_selector("#shown"), page.query_selector("#none")]
+        control = page.evaluate("() => ({calls: {...window.__calls}, wrapped: window.__wrapped})")
+        wrong = {key: control["calls"].get(key) for key in control["wrapped"] if control["calls"].get(key) != 1}
+        assert control["wrapped"] and not wrong, "the page's own call of each wrapper did not count 1 (the wrappers do not work as the test needs): %r of %r" % (wrong, control["wrapped"])
+        page.evaluate("() => window.__reset()")
+
+        for handle in handles:
+            for atom in ("isElementDisplayed", "getVisibleText"):
+                _raw_atom(page, handle, atom)
+        after = page.evaluate("() => ({calls: window.__calls, seen: window.__seen})")
+    finally:
+        context.close()
+
+    pattern = re.compile(r"[^@\s]*@" + re.escape(site.url + "atoms.js") + r":\d+:\d+")
+    bad = []
+    for key, entries in after["seen"].items():
+        for entry in entries:
+            lines = _frames(entry["stack"])
+            if not lines or not all(pattern.fullmatch(line) for line in lines) or entry["caller"] is not None:
+                bad.append("%s: stack %r, caller %r" % (key, entry["stack"], entry["caller"]))
+    assert not bad, "the atoms called %r of the page's wrappers (call counts), and these calls saw more than page frames or a caller: %s" % (after["calls"], "; ".join(bad))
