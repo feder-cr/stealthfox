@@ -77,8 +77,14 @@ NUMERIC_JS = """() => {
       r[name] = {value: view ? Array.from(v) : v,
                  type: v === null ? "null" : (view ? v.constructor.name : typeof v), error};
     }
-    r.float32 = {line_width: gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE) instanceof Float32Array,
-                 point_size: gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) instanceof Float32Array};
+    // The evaluate world has constructors of its own: a bare `Float32Array` here is that world's, and the
+    // page's typed array (ours or Mozilla's) has the page's prototype, so `instanceof Float32Array` is false
+    // for every one of them. The page's own class is `window.Float32Array`.
+    const PageFloat32Array = window.Float32Array;
+    // DEPTH_RANGE is not overridden by the engine, so it is the control: true on both contexts.
+    r.float32 = {depth_range_control: gl.getParameter(gl.DEPTH_RANGE) instanceof PageFloat32Array,
+                 line_width: gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE) instanceof PageFloat32Array,
+                 point_size: gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) instanceof PageFloat32Array};
     out[kind] = r;
   }
   return out;
@@ -280,9 +286,15 @@ def test_declared_numeric_parameters_replace_the_hosts_and_webgl2_only_names_sta
     }
     want_webgl2_only = {"MAX_3D_TEXTURE_SIZE": 4321, "MAX_ARRAY_TEXTURE_LAYERS": 777}
 
+    # The control first: DEPTH_RANGE is not overridden by the engine, so it is a Float32Array of the page's realm.
+    for kind in ("webgl", "webgl2"):
+        assert declared[kind]["float32"]["depth_range_control"] is True, (
+            "%s: DEPTH_RANGE, which nothing overrides, is not an instance of the page's Float32Array: "
+            "the check is not in the page's realm: %r" % (kind, declared[kind]["float32"]))
     # The two ranges are Float32Array of the page's own realm, as on retail (not only an array-like of that name).
     for kind in ("webgl", "webgl2"):
-        assert declared[kind]["float32"] == {"line_width": True, "point_size": True}, (kind, declared[kind]["float32"])
+        got32 = declared[kind]["float32"]
+        assert (got32["line_width"], got32["point_size"]) == (True, True), (kind, got32)
 
     for kind in ("webgl", "webgl2"):
         for name, (value, type_) in want.items():
