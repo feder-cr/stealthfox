@@ -1,0 +1,147 @@
+# -----------------------------------------------------------------------------
+# d72-sandbox-fix.yml - TEMPORARY MEASUREMENT, not a gate.
+#
+# What it asks. With the core's fix in place (the hidden Windows desktop made with the interactive desktop's DACL and a Low mandatory label,
+# and no security.sandbox.* pref written by the core: patch scripts/hunt_d72_core_fix.patch, core commit de3e5156 on top of 20e5d50), and Firefox's
+# own sandbox levels in force (content 9, GPU 2), does the browser on the hidden desktop keep a GPU process, a hardware compositor and WebGL, and
+# does anything of it read c:/windows/fonts? The patch is NOT on GitHub as a commit: it is applied here to a checkout of oss-invisible/core at 20e5d50.
+# One variant: InvisiblePlaywright(seed=1, headless=True), no extra_prefs. The script (scripts/hunt_d72_sandbox_fix.py) records about:support,
+# the profile's prefs (user.js must hold no security.sandbox.* line), WebGL, three cross-origin navigations, every firefox.exe process with the
+# integrity level of its token (the GPU process alive at the END is the evidence), crashes, the label of the desktops (GetSecurityInfo), and an
+# ETW Kernel-File + process-creation-audit trace of the whole run (the recorder of the host oracle, scripts/ci_ab_host.py WindowsTrace, the method of
+# RetailCaptures branch hunt/abhost-retail-hidden-desktop) to say which firefox.exe process type opened a path under c:/windows/fonts.
+#
+# The engine is the artifact asset-win-x86_64 of run 46792115974 of the series, sealed as before.
+#
+# It runs only on a push to the branch hunt/d72-sandbox-fix, and is deleted with that branch once the question is answered.
+# -----------------------------------------------------------------------------
+name: d72 sandbox fix hunt
+
+on:
+  push:
+    branches: [hunt/d72-sandbox-fix]
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_RUN: "46792115974"
+  ENGINE_REPO: oss-invisible/firefox_antidetect_patch
+  CORE_BASE_SHA: 20e5d50e1360deb043a4cc0a7980cd1283f04707
+  CORE_PATCH: scripts/hunt_d72_core_fix.patch
+  INVISIBLE_CORE_AUTOFIX: "off"
+  INVISIBLE_CORE_PIN: allow
+
+jobs:
+  hunt:
+    name: d72 sandbox fix (windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # TEMP and TMP on D:\a\_temp, as e2e-hunt.yml does: the Firefox profiles land in TEMP and on C: they saturate the disk.
+    env:
+      TEMP: 'D:\a\_temp'
+      TMP: 'D:\a\_temp'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # LF in every checkout: the patch is LF and the core's files are LF, and `git apply` refuses a patch whose lines do not match byte for byte.
+      - name: LF in every checkout
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { fetch-depth: 1 }
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: oss-invisible/core
+          ref: ${{ env.CORE_BASE_SHA }}
+          path: core-fix
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: '3.11' }
+      - name: The engine (the artifact of the series' build run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: asset-win-x86_64
+          path: art
+          repository: ${{ env.ENGINE_REPO }}
+          run-id: ${{ env.ENGINE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Extract and locate the engine
+        run: |
+          set -e
+          ls -la art
+          python - <<'PY'
+          import hashlib, os, sys, zipfile
+          from pathlib import Path
+          art, dest = Path("art"), Path("ff")
+          dest.mkdir(exist_ok=True)
+          zips = sorted(art.glob("firefox-*-stealth-win-x86_64.zip")) or sorted(art.glob("*.zip"))
+          if len(zips) > 1:
+              sys.exit("ERROR: expected one archive in art/, found: %s" % [str(z) for z in zips])
+          if zips:
+              h = hashlib.sha256(zips[0].read_bytes()).hexdigest()
+              print("archive", zips[0], h)
+              with zipfile.ZipFile(zips[0]) as z:
+                  z.extractall(dest)
+              root = dest
+          else:
+              root = art    # the artifact already holds the tree
+          exes = sorted(p for p in root.rglob("firefox.exe") if p.parent.name != "uninstall")
+          if len(exes) != 1:
+              sys.exit("ERROR: expected one firefox.exe, found: %s" % [str(p) for p in exes])
+          exe = exes[0].resolve()
+          print("firefox.exe", exe, hashlib.sha256(exe.read_bytes()).hexdigest())
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as f:
+              f.write("FF_EXE=%s\n" % exe)
+          PY
+      - name: The core's fix (the patch, applied to the checkout of the core at 20e5d50)
+        run: |
+          set -e
+          git -C core-fix rev-parse HEAD
+          test "$(git -C core-fix rev-parse HEAD)" = "$CORE_BASE_SHA"
+          sha256sum "$CORE_PATCH"
+          git -C core-fix apply --check "$(cygpath -w "$PWD/$CORE_PATCH")"
+          git -C core-fix apply --stat "$(cygpath -w "$PWD/$CORE_PATCH")"
+          git -C core-fix apply "$(cygpath -w "$PWD/$CORE_PATCH")"
+          echo "---- git diff --stat of the core now (the fix is in) ----"
+          git -C core-fix add -N .
+          git -C core-fix diff --stat
+          git -C core-fix status --short
+          grep -n "_label_the_hidden_desktop" core-fix/src/invisible_core/_headless.py
+          if grep -n "security.sandbox" core-fix/src/invisible_core/prefs.py; then echo "NOTE: security.sandbox still named in prefs.py (see lines above)"; fi
+      - name: Install the wrapper, then the core with the fix
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip install "playwright==$(cat scripts/playwright_pin.txt)"
+          python -m pip install --no-deps --force-reinstall "$(cygpath -w "$PWD/core-fix")"
+          python -m pip list 2>/dev/null | grep -i -E "invisible|playwright|psutil"
+          python - <<'PY'
+          import invisible_core, invisible_core._headless as h
+          print("invisible_core from", invisible_core.__file__)
+          assert hasattr(h, "_label_the_hidden_desktop"), "the installed core does not hold the fix"
+          print("the installed core holds _label_the_hidden_desktop")
+          PY
+      - name: The security state (a fixed directory of the repository)
+        run: python scripts/ci_lab_security_state.py set --pin ci/security-state.pin.json
+      - name: The GeoIP database (made by the repository, same bytes every run)
+        run: python scripts/ci_lab_geoip.py build --pin ci/geoip.json
+      - name: Seal of the binary under test
+        run: |
+          python -m invisible_core seal --binary "$FF_EXE" --tag firefox-72-candidate -o "$(cygpath -w "$PWD/gate.seal.json")"
+      - name: The measurement (the wrapper's normal launch, headless=True, one variant, traced)
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          export INVISIBLE_SEAL_FILE="$(cygpath -w "$PWD/gate.seal.json")" INVPW_BINARY_PATH="$FF_EXE" STEALTHFOX_E2E_BINARY="$FF_EXE"
+          mkdir -p evidence
+          python -u scripts/hunt_d72_sandbox_fix.py --binary "$FF_EXE" --out evidence
+      - name: Upload the record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: d72-sandbox-fix
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,679 @@
+From de3e5156b06cdb99767bbd20884279c173ce78e2 Mon Sep 17 00:00:00 2001
+From: feder-cr <85809106+feder-cr@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 15:41:12 +0100
+Subject: [PATCH] Give the hidden desktop the interactive DACL and a Low label;
+ drop the two sandbox prefs
+
+The core created its hidden desktop with a null security descriptor, which
+carries no mandatory label and reads as Medium. At every GPU sandbox level of
+1 or more Firefox's GPU process runs at Low integrity and inherits that
+desktop (sandboxBroker.cpp:1347-1348), and the sandbox assumes the desktop
+admits Low (broker_services.cc:685-700). Retail 159.0 on such a desktop lost
+its GPU process 3 of 3 launches and read WebGL as null (RetailCaptures run
+46903007316).
+
+_headless._label_the_hidden_desktop now copies the DACL of the desktop the
+thread is on (GetSecurityInfo/SetSecurityInfo, SE_WINDOW_OBJECT) and sets a
+Low mandatory label (SDDL S:(ML;;NW;;;LW)), as Chromium's CreateAltDesktop and
+alternate_desktop.cc do. A failure closes the new desktop and raises; it never
+leaves a null descriptor. Every LocalAlloc block is freed.
+
+With that, security.sandbox.gpu.level 0 (an unsandboxed GPU process) and
+security.sandbox.content.level 4 (effectively 6, Windows' minimum) are no
+longer needed: _WIN_VIRT_DESKTOP_WORKAROUNDS and _apply_platform_workarounds
+are removed, and Firefox's own defaults (content 9, GPU 2) apply. The two
+"measured on this exact setup" comments are replaced by what is true now.
+
+Tests:
+- new tests/test_the_hidden_desktop_admits_a_low_process.py (Windows only)
+  creates the desktop through _WindowsVirtualDesktop.start() and reads its
+  label and DACL back; on 20e5d50 it reads 0x2000 (Medium), not 0x1000.
+- tests/test_prefs.py: test_virtual_display_workaround_applied_on_windows
+  asserted security.sandbox.gpu.level == 0 and the "absent when disabled"
+  test asserted the key missing; both are now one test asserting no
+  security.sandbox.* key on win32 with virtual_display True or False. The
+  old assertion is wrong because retail 159.0 needs its own levels and the
+  fix is the desktop's label, not the pref. VD3 (Linux) asserts the same.
+- tests/test_prefs_sections.py: the parametrised test of the table's
+  setdefault is removed with the table; the order test now expects
+  _apply_extension_lists before the overlay.
+- tests/test_canvas_2d_on_the_cpu.py and
+  tests/test_webgl_not_decided_by_host_blocklist.py asserted a pref is not in
+  the removed table; the webgl one now asserts the prefs of a hidden desktop
+  do not carry them, the canvas one is covered by the existing value test.
+- docs/decisions/core-07 and core-10 say how it is now.
+---
+ ...refs-go-to-user-js-from-one-composition.md |   4 +-
+ ...er-is-always-headed-on-a-hidden-surface.md |   8 +-
+ src/invisible_core/_headless.py               | 130 +++++++++++++++++-
+ src/invisible_core/config.py                  |   6 +-
+ src/invisible_core/prefs.py                   |  78 +----------
+ tests/test_canvas_2d_on_the_cpu.py            |   9 +-
+ tests/test_prefs.py                           |  33 ++---
+ tests/test_prefs_sections.py                  |  35 +----
+ ...the_hidden_desktop_admits_a_low_process.py | 119 ++++++++++++++++
+ ...est_webgl_not_decided_by_host_blocklist.py |  13 +-
+ 10 files changed, 280 insertions(+), 155 deletions(-)
+ create mode 100644 tests/test_the_hidden_desktop_admits_a_low_process.py
+
+diff --git a/docs/decisions/core-07-prefs-go-to-user-js-from-one-composition.md b/docs/decisions/core-07-prefs-go-to-user-js-from-one-composition.md
+index fbb0c8e..50eb177 100644
+--- a/docs/decisions/core-07-prefs-go-to-user-js-from-one-composition.md
++++ b/docs/decisions/core-07-prefs-go-to-user-js-from-one-composition.md
+@@ -7,9 +7,9 @@
+ - `translate_profile_to_prefs` writes only the fingerprint, not the whole session. *Question:* Does `translate_profile_to_prefs` write only the fingerprint (file:line)?
+ - The core declares how each pref `translate_profile_to_prefs` emits varies across seeds, in `pref_classification.py`: a dimension, a derivation by a function the core holds, or an exclusion with its reason. A pref that varies across `SAMPLE_SEEDS` and is classified nowhere is red. *Question:* Is every pref that varies across seeds a member of a dimension, derived by the core's own function, or excluded with a reason (file:line, test)?
+ - The base prefs are in `_BASELINE` and are applied first. *Question:* Is `_BASELINE` applied first (file:line, test)?
+-- On headless Windows the dicts of the helper and of the wrapper differ by `_WIN_VIRT_DESKTOP_WORKAROUNDS`; this is intended. Hiding the surface belongs to the caller. *Question:* Do the helper and wrapper dicts differ on headless Windows only by `_WIN_VIRT_DESKTOP_WORKAROUNDS` (test)?
++- On headless Windows the dicts of the helper and of the wrapper do not differ because of the hidden desktop: it writes no pref. Hiding the surface belongs to the caller. *Question:* Does the hidden desktop write no pref (`tests/test_prefs.py::test_the_hidden_desktop_writes_no_sandbox_pref_on_windows`)?
+ 
+-**Enforced by.** `tests/test_launch.py::test_write_user_js_float_is_quoted`, `::test_write_user_js_writes_lf_bytes_in_insertion_order`, `::test_write_user_js_refuses_a_type_firefox_has_no_pref_for` and `::test_write_user_js_creates_dir_and_overwrites` fail when the file format, the key order, the type rule or the rewrite changes. `tests/test_prefs.py::test_no_pref_is_emitted_as_a_python_float` fails when a bare float reaches the prefs. `tests/test_prefs_composition.py::test_the_two_core_paths_compose_the_same_prefs` fails when the direct launch and the public helper compose different prefs. `tests/test_prefs_composition.py::test_extra_prefs_beat_the_crash_prefs_and_humanize_beats_extra_prefs` and `tests/test_prefs_sections.py::test_the_pipeline_runs_the_overlay_last` fail when the order of the layers changes. `tests/test_prefs_sections.py::test_the_platform_workarounds_never_take_a_choice_away` fails when a workaround overwrites a value an earlier layer chose. `tests/test_pref_types.py::test_every_declared_pref_has_the_type_the_engine_reads_and_a_reader` fails when a declared pref has a type the engine does not read. `tests/test_pref_classification.py::test_the_core_declares_how_every_varying_pref_varies` fails when a pref varies across the sample of seeds and is classified nowhere, and `::test_a_varying_pref_that_is_not_classified_is_red_naming_it`, `::test_a_derived_pref_with_two_values_for_one_dimension_value_is_red` and `::test_a_classified_pref_that_no_longer_varies_is_red` fail when the rule stops naming it.
++**Enforced by.** `tests/test_launch.py::test_write_user_js_float_is_quoted`, `::test_write_user_js_writes_lf_bytes_in_insertion_order`, `::test_write_user_js_refuses_a_type_firefox_has_no_pref_for` and `::test_write_user_js_creates_dir_and_overwrites` fail when the file format, the key order, the type rule or the rewrite changes. `tests/test_prefs.py::test_no_pref_is_emitted_as_a_python_float` fails when a bare float reaches the prefs. `tests/test_prefs_composition.py::test_the_two_core_paths_compose_the_same_prefs` fails when the direct launch and the public helper compose different prefs. `tests/test_prefs_composition.py::test_extra_prefs_beat_the_crash_prefs_and_humanize_beats_extra_prefs` and `tests/test_prefs_sections.py::test_the_pipeline_runs_the_overlay_last` fail when the order of the layers changes. `tests/test_pref_types.py::test_every_declared_pref_has_the_type_the_engine_reads_and_a_reader` fails when a declared pref has a type the engine does not read. `tests/test_pref_classification.py::test_the_core_declares_how_every_varying_pref_varies` fails when a pref varies across the sample of seeds and is classified nowhere, and `::test_a_varying_pref_that_is_not_classified_is_red_naming_it`, `::test_a_derived_pref_with_two_values_for_one_dimension_value_is_red` and `::test_a_classified_pref_that_no_longer_varies_is_red` fail when the rule stops naming it.
+ 
+ **Why.** Prefs set at run time give different results from one launch to the next, and `Browser.enable` does not accept prefs. The direct launch and the wrapper must produce the same prefs, and several layers write the same keys. A fixed order and one composer make the final value of each key deterministic, and the profile identical and checkable byte for byte at every launch.
+ 
+diff --git a/docs/decisions/core-10-the-browser-is-always-headed-on-a-hidden-surface.md b/docs/decisions/core-10-the-browser-is-always-headed-on-a-hidden-surface.md
+index ef6affb..4c8f781 100644
+--- a/docs/decisions/core-10-the-browser-is-always-headed-on-a-hidden-surface.md
++++ b/docs/decisions/core-10-the-browser-is-always-headed-on-a-hidden-surface.md
+@@ -3,15 +3,15 @@
+ **Rule.** The browser never runs in the native headless mode of Firefox, and it never opens a window on the desktop of the user. *Question:* Does the browser never run in the native headless mode of Firefox and never open a window on the desktop of the user (which test and which run show it)?
+ - On Windows it runs on a dedicated Win32 desktop made with `CreateDesktopW`. The name travels only in the launch environment as `INVPW_DESKTOP`, and the spawner sets it in `STARTUPINFO.lpDesktop` for the whole process tree. *Question:* On Windows, does the browser run on a `CreateDesktopW` desktop whose name travels only as `INVPW_DESKTOP` and is set in `STARTUPINFO.lpDesktop` (file:line, tests)?
+ - On Linux it runs on a private Xvfb with an auth cookie per session, a display chosen among the free ones, ready when it answers, and `-nolisten tcp`. *Question:* On Linux, does it run on a private Xvfb with a cookie per session, a free display, a readiness check and `-nolisten tcp` (tests)?
+-- On a Windows virtual desktop with `virtual_display`, `security.sandbox.gpu.level` is 0 and `security.sandbox.content.level` is 4. The workarounds enter with `setdefault`, only with `virtual_display` on win32, and live in the Windows section of `prefs.py` (`_WIN_VIRT_DESKTOP_WORKAROUNDS`). *Question:* Are `security.sandbox.gpu.level` 0 and `security.sandbox.content.level` 4 set with `setdefault`, only with `virtual_display` on win32, in `_WIN_VIRT_DESKTOP_WORKAROUNDS` (file:line, test)?
++- The Windows desktop carries the DACL of the interactive desktop and a Low mandatory label (`_headless._label_the_hidden_desktop`), so the browser's own sandbox levels apply on it (content 9, GPU 2) and the core writes no `security.sandbox.*` pref. A failure to set either raises; it never leaves a desktop with a null descriptor. *Question:* Does the created desktop read back a Low label and the interactive desktop's DACL, and does the core write no `security.sandbox.*` key (file:line, `tests/test_the_hidden_desktop_admits_a_low_process.py`, `tests/test_prefs.py::test_the_hidden_desktop_writes_no_sandbox_pref_on_windows`)?
+ - Stopping the Xvfb leaves no descriptor and no TCP port. *Question:* After the Xvfb stops, is no descriptor and no TCP port left (test)?
+ 
+-**Enforced by.** `tests/test_headless.py::test_the_desktop_variable_name_is_a_contract` and `::test_the_desktop_never_touches_the_process_environment` fail when the desktop name moves out of the launch environment. `tests/test_headless.py::test_two_sessions_never_share_a_desktop` fails when two sessions share a desktop. `tests/test_headless.py::test_the_display_is_not_on_the_network`, `::test_xvfb_is_started_off_the_network_and_with_access_control` and `::test_the_display_refuses_a_client_without_the_session_cookie` fail when the Xvfb listens on TCP or accepts a client without its cookie. `tests/test_headless.py::test_no_descriptor_outlives_start_and_stop` and `::test_stop_right_after_start_leaves_nothing_behind` fail when a stop leaves a descriptor or a process. `tests/test_prefs_sections.py::test_the_platform_workarounds_never_take_a_choice_away` fails when a workaround is assigned instead of defaulted.
++**Enforced by.** `tests/test_headless.py::test_the_desktop_variable_name_is_a_contract` and `::test_the_desktop_never_touches_the_process_environment` fail when the desktop name moves out of the launch environment. `tests/test_headless.py::test_two_sessions_never_share_a_desktop` fails when two sessions share a desktop. `tests/test_headless.py::test_the_display_is_not_on_the_network`, `::test_xvfb_is_started_off_the_network_and_with_access_control` and `::test_the_display_refuses_a_client_without_the_session_cookie` fail when the Xvfb listens on TCP or accepts a client without its cookie. `tests/test_headless.py::test_no_descriptor_outlives_start_and_stop` and `::test_stop_right_after_start_leaves_nothing_behind` fail when a stop leaves a descriptor or a process. `tests/test_the_hidden_desktop_admits_a_low_process.py` fails when the created desktop has no Low label or not the interactive desktop's DACL. `tests/test_prefs.py::test_the_hidden_desktop_writes_no_sandbox_pref_on_windows` fails when a `security.sandbox.*` key is written.
+ 
+-**Why.** A native headless Firefox has a rendering pipeline a site can measure, and the browser must not open windows on the desktop of the user. The hidden surface is the dedicated desktop, not the headless mode of the engine. The GPU process cannot parent its window across desktops under the default GPU sandbox, so that level is lowered on the virtual desktop. Above content level 4 the content process would go to another window station and the navigation would fail, so the content sandbox must stay on the desktop of the browser.
++**Why.** A native headless Firefox has a rendering pipeline a site can measure, and the browser must not open windows on the desktop of the user. The hidden surface is the dedicated desktop, not the headless mode of the engine. At every GPU sandbox level of 1 or more the GPU process runs at Low integrity and inherits the desktop of its parent; the sandbox assumes that desktop admits a Low process. A desktop with no label counts as Medium, so the GPU process cannot create its window there (retail 159.0: the GPU process died 3 of 3 launches, WebGL null). The label and the DACL make the desktop one the browser's sandbox can use, so no level is lowered.
+ 
+ **Files.** `src/invisible_core/_headless.py`, `src/invisible_core/prefs.py`, `src/invisible_core/environment.py`, `invisible_playwright: src/invisible_playwright/_session.py`.
+ 
+ **Don't.**
+ - Use the native headless mode of Firefox, write `INVPW_DESKTOP` in `os.environ`, or rename the desktop on one side only. *Question:* Is the native headless mode used, `INVPW_DESKTOP` written in `os.environ`, or the desktop renamed on one side only (grep result)?
+-- Apply `gpu.level` 0 outside the virtual desktop, raise `content.level` above 4, or assign the workarounds with `update` instead of `setdefault`. *Question:* Is `gpu.level` 0 applied outside the virtual desktop, `content.level` raised above 4, or a workaround assigned with `update` (grep result, test)?
++- Write a `security.sandbox.*` pref for the hidden desktop, or create the desktop with a null security descriptor. *Question:* Is a `security.sandbox.*` pref written for the desktop, or is the desktop created without the interactive DACL and the Low label (grep result, test)?
+diff --git a/src/invisible_core/_headless.py b/src/invisible_core/_headless.py
+index 5c2a7f6..a335d5c 100644
+--- a/src/invisible_core/_headless.py
++++ b/src/invisible_core/_headless.py
+@@ -442,6 +442,109 @@ class _LinuxVirtualDisplay:
+             self._auth_dir = None
+ 
+ 
++# Low integrity, no write-up, on the Low integrity level SID (``LW``).
++_LOW_LABEL_SDDL = "S:(ML;;NW;;;LW)"
++
++
++def _label_the_hidden_desktop(handle: int) -> None:
++    """Give a new desktop the interactive desktop's DACL and a Low label.
++
++    Chromium's alternate desktop does the same two things (``CreateAltDesktop``
++    copies the current desktop's DACL; ``alternate_desktop.cc`` lowers the
++    integrity label). Both are set on the open handle with ``SetSecurityInfo``
++    rather than through ``SECURITY_ATTRIBUTES`` at creation: the DACL is read
++    from the live desktop as a pointer into its own descriptor and the label
++    comes from a one-line SDDL, so each is one call that reports its own
++    error, with no absolute descriptor to assemble. Nothing runs on the
++    desktop before ``start()`` returns.
++
++    Any failure raises: a desktop left at the default (Medium) label breaks
++    the GPU process at every sandbox level of 1 or more, so it is never
++    ignored and never replaced by a null descriptor.
++    """
++    import ctypes
++    from ctypes import wintypes
++
++    se_window_object = 7
++    dacl_information = 0x4
++    label_information = 0x10
++    sddl_revision_1 = 1
++
++    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++    user32 = ctypes.WinDLL("user32", use_last_error=True)
++    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
++    pvoid = ctypes.c_void_p
++    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
++    kernel32.LocalFree.argtypes = (pvoid,)
++    kernel32.LocalFree.restype = pvoid
++    user32.GetThreadDesktop.argtypes = (wintypes.DWORD,)
++    user32.GetThreadDesktop.restype = wintypes.HANDLE
++    advapi32.GetSecurityInfo.argtypes = (
++        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, pvoid, pvoid,
++        ctypes.POINTER(pvoid), ctypes.POINTER(pvoid), ctypes.POINTER(pvoid))
++    advapi32.GetSecurityInfo.restype = wintypes.DWORD
++    advapi32.SetSecurityInfo.argtypes = (
++        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, pvoid, pvoid, pvoid,
++        pvoid)
++    advapi32.SetSecurityInfo.restype = wintypes.DWORD
++    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
++    convert.argtypes = (
++        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(pvoid), pvoid)
++    convert.restype = wintypes.BOOL
++    advapi32.GetSecurityDescriptorSacl.argtypes = (
++        pvoid, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(pvoid),
++        ctypes.POINTER(wintypes.BOOL))
++    advapi32.GetSecurityDescriptorSacl.restype = wintypes.BOOL
++
++    def fail(what: str, err: int) -> RuntimeError:
++        return RuntimeError(
++            "invisible_playwright headless=True could not secure its hidden "
++            "desktop (%s failed, WinError %d). Without the interactive "
++            "desktop's access list and a Low integrity label the browser's "
++            "GPU process cannot create its window there; run from a "
++            "logged-on session." % (what, err))
++
++    held = []  # LocalAlloc blocks, freed whatever happens below
++    try:
++        # The desktop this thread is on (WinSta0\Default in a normal logon).
++        # The handle belongs to the thread and is not closed here.
++        current = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
++        if not current:
++            raise fail("GetThreadDesktop", ctypes.get_last_error())
++        dacl, sd = pvoid(), pvoid()
++        err = advapi32.GetSecurityInfo(
++            current, se_window_object, dacl_information, None, None,
++            ctypes.byref(dacl), None, ctypes.byref(sd))
++        if err:
++            raise fail("GetSecurityInfo(DACL)", err)
++        held.append(sd)
++        err = advapi32.SetSecurityInfo(
++            handle, se_window_object, dacl_information, None, None, dacl, None)
++        if err:
++            raise fail("SetSecurityInfo(DACL)", err)
++
++        label_sd = pvoid()
++        if not convert(_LOW_LABEL_SDDL, sddl_revision_1,
++                       ctypes.byref(label_sd), None):
++            raise fail("ConvertStringSecurityDescriptorToSecurityDescriptorW",
++                       ctypes.get_last_error())
++        held.append(label_sd)
++        present, defaulted, sacl = wintypes.BOOL(), wintypes.BOOL(), pvoid()
++        if (not advapi32.GetSecurityDescriptorSacl(
++                label_sd, ctypes.byref(present), ctypes.byref(sacl),
++                ctypes.byref(defaulted)) or not present.value or not sacl):
++            raise fail("GetSecurityDescriptorSacl", ctypes.get_last_error())
++        err = advapi32.SetSecurityInfo(
++            handle, se_window_object, label_information, None, None, None,
++            sacl)
++        if err:
++            raise fail("SetSecurityInfo(label)", err)
++    finally:
++        for block in held:
++            if block:
++                kernel32.LocalFree(block)
++
++
+ class _WindowsVirtualDesktop:
+     """A Win32 desktop object nobody switches to, owned by this session.
+ 
+@@ -454,13 +557,19 @@ class _WindowsVirtualDesktop:
+     the GPU is the real one; only ``SwitchDesktop`` would show it, and nothing
+     here ever calls that.
+ 
+-    Two facts about that desktop are consequences, not choices, and the prefs
+-    that follow from them live in ``prefs._WIN_VIRT_DESKTOP_WORKAROUNDS``:
+-    the GPU process cannot parent its compositor window across desktops under
+-    the default GPU sandbox, and content processes above sandbox level 4 are
+-    put on the sandbox's own window station. Both were measured on this exact
+-    setup in 2026-05 (`22-patch-port-history.md` §P16, `71-bug-archive.md`
+-    #18 Bug A) and are what ``virtual_display=True`` switches on.
++    The desktop is made to fit the browser's own sandbox, not to work around
++    it. At every GPU sandbox level of 1 or more the GPU process runs at Low
++    integrity and inherits the desktop its parent is on; the sandbox assumes
++    that desktop admits a Low process. A desktop made with a null security
++    descriptor has no mandatory label, which Windows reads as Medium, and a
++    Low process cannot create its compositor window there (retail 159.0
++    measured on such a desktop: the GPU process died 3 of 3 launches and
++    WebGL read null). So ``start()`` gives the desktop the access list of the
++    interactive desktop and a Low mandatory label, as Chromium does for its
++    alternate desktop (``CreateAltDesktop`` in sandbox/win/src/window.cc,
++    alternate_desktop.cc). The browser's own sandbox levels (content 9,
++    GPU 2) then apply on it unchanged, and the core writes no
++    ``security.sandbox.*`` pref.
+ 
+     ⛔ ``SetThreadDesktop`` on the launching thread is NOT enough, and that is
+     the mistake this class replaces for the second time: with ``lpDesktop``
+@@ -503,6 +612,13 @@ class _WindowsVirtualDesktop:
+                 "no interactive window station - a service, a scheduled task "
+                 "with no logon - cannot host a headed browser; run from a "
+                 "logged-on session." % err)
++        try:
++            _label_the_hidden_desktop(int(handle))
++        except BaseException:
++            user32.CloseDesktop.argtypes = (wintypes.HANDLE,)
++            user32.CloseDesktop.restype = wintypes.BOOL
++            user32.CloseDesktop(handle)
++            raise
+         self._handle = int(handle)
+         self._name = name
+ 
+diff --git a/src/invisible_core/config.py b/src/invisible_core/config.py
+index 85df210..31c1a29 100644
+--- a/src/invisible_core/config.py
++++ b/src/invisible_core/config.py
+@@ -113,9 +113,9 @@ def get_default_stealth_prefs(
+             silently change behaviour for existing integrations; the choice
+             between a shared-shape trajectory and no trajectory at all is
+             yours, and it is a real one.
+-        virtual_display: When True on Windows, apply GPU-disabling prefs
+-            to prevent GPU process crashes on virtual desktops without
+-            D3D11 backend.
++        virtual_display: Accepted so that callers need not change; it adds
++            no pref (the hidden desktop is made to fit the browser's own
++            sandbox, see ``_headless``).
+         proxy: Optional endpoint dict. A SOCKS endpoint writes the
+             ``network.proxy.*`` auth prefs the patched binary reads; an
+             HTTP/HTTPS one is Playwright's to apply, so pass it to
+diff --git a/src/invisible_core/prefs.py b/src/invisible_core/prefs.py
+index 1f58a7c..a050fcf 100644
+--- a/src/invisible_core/prefs.py
++++ b/src/invisible_core/prefs.py
+@@ -1038,59 +1038,6 @@ _BASELINE: Dict[str, Any] = {
+ }
+ 
+ 
+-# ──────────────────────────────────────────────────────────────────────
+-#  Windows hidden-desktop workarounds - when headless=True on Windows,
+-#  Firefox is CREATED on a fresh Win32 desktop (`_headless._WindowsVirtualDesktop`,
+-#  named in `STARTUPINFO.lpDesktop` by the wrapper's spawner). Two of the
+-#  engine's sandboxes assume the parent lives on the interactive desktop, and
+-#  each of the two keys below closes one of those assumptions. They are
+-#  emitted only when `virtual_display=True`, i.e. only when that desktop was
+-#  actually created (B172: the REAL fact, never a guess from the platform).
+-#
+-#  The path this replaced, for the record: from 2026-06-11 to 2026-09-20 the
+-#  window was hidden by a DWMWA_CLOAK inside the binary instead, on the normal
+-#  desktop, and these two keys were dead code. The owner chose a stock engine
+-#  on this surface and the desktop as the hiding place, which is also what
+-#  the mass-test harness had used since 2026-05.
+-#
+-#  Rejected before either key, measured 2026-05-05 (`22-patch-port-history.md`
+-#  §P16): forcing WARP (`layers.d3d11.force-warp`, `webgl.angle.force-warp`)
+-#  gives "Microsoft Basic Render Driver" and WebGL fields still null under
+-#  load; `webgl.out-of-process=False` moves WebGL into the content sandbox,
+-#  where ANGLE crashes the content process.
+-# ──────────────────────────────────────────────────────────────────────
+-
+-_WIN_VIRT_DESKTOP_WORKAROUNDS: Dict[str, Any] = {
+-    # FF150 regression vs FF146 on CreateDesktop alt-desktop:
+-    # The GPU process sandbox (level=1, default since FF110) tries to parent
+-    # its compositor window to the parent process's window. Our worker spawns
+-    # Firefox on a CreateDesktop-created alt desktop - parent and GPU process
+-    # do not share the same desktop/HWND namespace, so window parenting fails
+-    # silently. WebRender falls back to "Software D3D11" and OOP-WebGL never
+-    # publishes a hardware ANGLE renderer → getContext('webgl') returns a
+-    # context but extensions/parameters/$hash all come back null/empty (FF146
+-    # had a more permissive sandbox, so the same setup worked there).
+-    # Bugzilla refs: 1798091, 1524591, 1229829. Lowering the GPU sandbox to 0
+-    # restores hardware compositor + functional WebGL on alt desktops.
+-    "security.sandbox.gpu.level": 0,
+-    # Same root cause as above, content process side. Wrapper repo issue #18
+-    # (tab crash on cross-process navigation under headless=True). Sandbox
+-    # content level > 4 puts content processes on the sandbox's own
+-    # kAlternateWinstation (see security/sandbox/win/src/sandboxbroker/
+-    # sandboxBroker.cpp line 1113-1114:
+-    # `if (aSandboxLevel > 4) config->SetDesktop(kAlternateWinstation)`).
+-    # Combined with our CreateDesktop alt-desktop, that puts browser process
+-    # and content processes on DIFFERENT desktops. Cross-process navigation
+-    # then fails window parenting between parent and child, the content
+-    # process exits cleanly (exitCode=0, signal=null) and Playwright fires
+-    # page.on('crash') ~10s after page load. Lowering content sandbox to 4
+-    # keeps content processes on the same desktop as the browser process,
+-    # which is what we want here (still tight enough - level 4 blocks
+-    # file/registry write, network calls, hardware access).
+-    "security.sandbox.content.level": 4,
+-}
+-
+-
+ # The language table and its application moved to `_locale.py` in 36.x, with
+ # the one decision that applies it (`decide_session_locale`): a table that
+ # lives beside its only caller cannot be applied a second time somewhere
+@@ -1971,18 +1918,6 @@ def _apply_extension_lists(prefs: Dict[str, Any], persona) -> None:
+         prefs["zoom.stealth.webgl2.extensions"] = ""
+ 
+ 
+-def _apply_platform_workarounds(prefs: Dict[str, Any], *, virtual_display: bool) -> None:
+-    """`setdefault`, deliberately: anything a section above chose already wins."""
+-    # No Linux table. It held `gfx.webrender.all=False`, the engine's own default, which does nothing: WebRender is mandatory in 159 and on
+-    # llvmpipe `gfx.webrender.reject-software-driver` (true on GTK) is what sends it to software WebRender. The reason it carried
+-    # ("`ConnectToCompositor` retries forever under Xvfb") named a function that is not in 159's gfx/ or widget/. A pref is declared once and only if it does something.
+-
+-    # Windows virtual-desktop workarounds (headless=True on Windows).
+-    if virtual_display and sys.platform == "win32":
+-        for k, v in _WIN_VIRT_DESKTOP_WORKAROUNDS.items():
+-            prefs.setdefault(k, v)
+-
+-
+ def _apply_caller_overlay(prefs: Dict[str, Any],
+                           extra_prefs: Optional[Dict[str, Any]]) -> None:
+     """LAST, so users can override anything we set.
+@@ -2025,14 +1960,14 @@ def translate_profile_to_prefs(
+                          REQUIRED: a missing zone is refused, never left to
+                          the host (see ``_apply_timezone``).
+         extra_prefs:     Optional overlay applied LAST.
+-        virtual_display: When True on Windows, apply GPU-disabling workarounds
+-                         to prevent the GPU process from crashing on virtual
+-                         desktops that have no D3D11 backend.
++        virtual_display: Accepted so that callers need not change; it adds
++                         no pref. The hidden desktop is made to fit the
++                         browser's own sandbox (``_headless``), so no
++                         ``security.sandbox.*`` pref is written for it.
+ 
+     The body is the ORDER, and the order is the contract: the caller overlay
+-    runs last so it can override or delete anything, and the platform
+-    workarounds `setdefault` so they never take a choice away from a section
+-    above them. Each step keeps the reasoning it was written with.
++    runs last so it can override or delete anything. Each step keeps the
++    reasoning it was written with.
+     """
+     prefs: Dict[str, Any] = dict(_BASELINE)
+ 
+@@ -2053,7 +1988,6 @@ def translate_profile_to_prefs(
+     _apply_timezone(prefs, timezone)
+     _apply_render_seed(prefs, profile)
+     _apply_extension_lists(prefs, persona)
+-    _apply_platform_workarounds(prefs, virtual_display=virtual_display)
+     _apply_caller_overlay(prefs, extra_prefs)
+ 
+     return prefs
+diff --git a/tests/test_canvas_2d_on_the_cpu.py b/tests/test_canvas_2d_on_the_cpu.py
+index a36b7df..117a7a8 100644
+--- a/tests/test_canvas_2d_on_the_cpu.py
++++ b/tests/test_canvas_2d_on_the_cpu.py
+@@ -14,10 +14,7 @@ import sys
+ import pytest
+ 
+ from invisible_core._fpforge import generate_profile
+-from invisible_core.prefs import (
+-    _WIN_VIRT_DESKTOP_WORKAROUNDS,
+-    translate_profile_to_prefs,
+-)
++from invisible_core.prefs import translate_profile_to_prefs
+ 
+ pytestmark = pytest.mark.unit
+ 
+@@ -30,7 +27,3 @@ def test_canvas_is_not_accelerated_on_any_host(monkeypatch, platform, virtual_di
+     prefs = translate_profile_to_prefs(generate_profile(seed=seed), timezone="America/New_York",
+                                        virtual_display=virtual_display)
+     assert prefs["gfx.canvas.accelerated"] is False
+-
+-
+-def test_declared_once_not_in_a_platform_table():
+-    assert "gfx.canvas.accelerated" not in _WIN_VIRT_DESKTOP_WORKAROUNDS
+diff --git a/tests/test_prefs.py b/tests/test_prefs.py
+index e833385..2bd2056 100644
+--- a/tests/test_prefs.py
++++ b/tests/test_prefs.py
+@@ -443,21 +443,17 @@ def test_xvfb_workarounds_absent_on_windows(monkeypatch):
+ 
+ 
+ @pytest.mark.unit
+-def test_virtual_display_workaround_applied_on_windows(monkeypatch):
+-    # VD1
++@pytest.mark.parametrize("virtual_display", [False, True])
++def test_the_hidden_desktop_writes_no_sandbox_pref_on_windows(monkeypatch, virtual_display):
++    # VD1: the hidden desktop is made to fit the browser's own sandbox
++    # (``_headless._label_the_hidden_desktop``), so Firefox's own levels apply (content 9,
++    # GPU 2) and the core writes no ``security.sandbox.*`` key. Lowering them (GPU 0,
++    # content 4) was a workaround for a desktop with no Low label, where retail 159.0's
++    # GPU process died 3 of 3 launches.
+     monkeypatch.setattr(sys, "platform", "win32")
+     p = generate_profile(seed=42)
+-    prefs = translate_profile_to_prefs(p, virtual_display=True, timezone="America/New_York")
+-    assert prefs["security.sandbox.gpu.level"] == 0
+-
+-
+-@pytest.mark.unit
+-def test_virtual_display_workaround_absent_when_disabled(monkeypatch):
+-    # VD2
+-    monkeypatch.setattr(sys, "platform", "win32")
+-    p = generate_profile(seed=42)
+-    prefs = translate_profile_to_prefs(p, virtual_display=False, timezone="America/New_York")
+-    assert "security.sandbox.gpu.level" not in prefs
++    prefs = translate_profile_to_prefs(p, virtual_display=virtual_display, timezone="America/New_York")
++    assert [k for k in prefs if k.startswith("security.sandbox.")] == []
+ 
+ 
+ # ──────────────────────────────────────────────────────────────────────
+@@ -536,7 +532,7 @@ def test_webgl_extensions_preserved_on_linux(monkeypatch):
+ 
+ @pytest.mark.unit
+ def test_xvfb_workarounds_applied_on_linux(monkeypatch):
+-    # XW1: there is no Linux table any more (it held one dead pref, see _apply_platform_workarounds):
++    # XW1: there is no Linux table any more (it held one dead pref):
+     # nothing of it reaches the prefs, and what a caller passes in ``extra_prefs`` still wins.
+     monkeypatch.setattr(sys, "platform", "linux")
+     p = generate_profile(seed=42)
+@@ -563,14 +559,13 @@ def test_xvfb_workarounds_caller_can_override(monkeypatch):
+ 
+ 
+ @pytest.mark.unit
+-def test_virtual_display_no_op_on_linux(monkeypatch):
+-    # VD3: ``virtual_display`` is a Windows-only concept (CreateDesktop
+-    # alt-desktop GPU sandbox workaround). Even when True, Linux must
+-    # not pick up ``security.sandbox.gpu.level``.
++def test_virtual_display_writes_no_sandbox_pref_on_linux(monkeypatch):
++    # VD3: Even when True, Linux writes no ``security.sandbox.*`` pref: Firefox's own
++    # defaults apply under Xvfb.
+     monkeypatch.setattr(sys, "platform", "linux")
+     p = generate_profile(seed=42)
+     prefs = translate_profile_to_prefs(p, virtual_display=True, timezone="America/New_York")
+-    assert "security.sandbox.gpu.level" not in prefs
++    assert [k for k in prefs if k.startswith("security.sandbox.")] == []
+ 
+ 
+ # ──────────────────────────────────────────────────────────────────────
+diff --git a/tests/test_prefs_sections.py b/tests/test_prefs_sections.py
+index 12e3e54..7704810 100644
+--- a/tests/test_prefs_sections.py
++++ b/tests/test_prefs_sections.py
+@@ -49,39 +49,6 @@ def test_the_caller_overlay_can_delete_a_pref_entirely(profile):
+     assert key not in got
+ 
+ 
+-@pytest.mark.parametrize("platform,table", [
+-    ("win32", "_WIN_VIRT_DESKTOP_WORKAROUNDS"),
+-])
+-def test_the_platform_workarounds_never_take_a_choice_away(
+-        monkeypatch, platform, table):
+-    """`setdefault`, so a section above always wins. Anything else and a
+-    workaround silently overrides a sampled value on one platform only - a bug
+-    that reproduces on one developer's machine and nowhere else.
+-
+-    BOTH branches, with the platform patched. The first version of this ran on
+-    the host platform only, and a mutation flipping the LINUX branch to plain
+-    assignment SURVIVED the whole suite on Windows - the exact "reproduces
+-    nowhere you are looking" shape the test is about. Measured: with
+-    `sys.platform` left alone, 1 of the 2 mutations was caught; patched, both.
+-    """
+-    monkeypatch.setattr(P.sys, "platform", platform)
+-    sentinel = object()
+-    prefs = {key: sentinel for key in getattr(P, table)}
+-    assert prefs, f"{table} is empty; this test would pass over nothing"
+-
+-    P._apply_platform_workarounds(prefs, virtual_display=True)
+-
+-    assert all(v is sentinel for v in prefs.values()), (
+-        f"a {platform} workaround overwrote a value the pipeline had already "
+-        f"chosen")
+-
+-    # And it DOES apply them when nothing chose first, or the parametrisation
+-    # above would pass against a function that does nothing at all.
+-    fresh = {}
+-    P._apply_platform_workarounds(fresh, virtual_display=True)
+-    assert set(fresh) == set(getattr(P, table))
+-
+-
+ def test_the_pipeline_runs_the_overlay_last():
+     """Read off the source, because the property is the ORDER and the order is
+     only visible as a sequence of calls."""
+@@ -96,7 +63,7 @@ def test_the_pipeline_runs_the_overlay_last():
+     assert calls[-1] == "_apply_caller_overlay", (
+         f"the caller overlay is not last; the pipeline ends with {calls[-1]!r}, "
+         f"so a user override can be silently overwritten by whatever follows it")
+-    assert calls[-2] == "_apply_platform_workarounds"
++    assert calls[-2] == "_apply_extension_lists"
+     assert calls[0] == "_apply_gpu_persona", (
+         "the persona must be applied first: _apply_extension_lists is told "
+         "whether one was, and everything else may overwrite what it set")
+diff --git a/tests/test_the_hidden_desktop_admits_a_low_process.py b/tests/test_the_hidden_desktop_admits_a_low_process.py
+new file mode 100644
+index 0000000..b25f12e
+--- /dev/null
++++ b/tests/test_the_hidden_desktop_admits_a_low_process.py
+@@ -0,0 +1,119 @@
++"""The hidden desktop must admit the browser's own sandboxed processes.
++
++At every GPU sandbox level of 1 or more Firefox's GPU process runs at Low integrity and inherits the desktop its parent is on
++(sandboxBroker.cpp:1347-1348); the sandbox assumes that desktop admits a Low process (broker_services.cc:685-700). A desktop made
++with a null security descriptor has no mandatory label, which Windows reads as Medium, and a Low process cannot create its
++compositor window on it: retail 159.0 on such a desktop lost its GPU process 3 of 3 launches and read WebGL as null
++(RetailCaptures run 46903007316). So the core creates the desktop with the DACL of the interactive desktop and a Low label, as
++Chromium does for its alternate desktop, and writes no ``security.sandbox.*`` pref.
++
++The test creates the desktop through the real ``_WindowsVirtualDesktop.start()`` and reads the label and the DACL back from the
++created object. Windows only: a desktop and a mandatory label exist nowhere else.
++"""
++from __future__ import annotations
++
++import sys
++
++import pytest
++
++from invisible_core._headless import _WindowsVirtualDesktop
++
++pytestmark = [
++    pytest.mark.unit,
++    pytest.mark.skipif(sys.platform != "win32",
++                       reason="a Win32 desktop and its mandatory label exist only on Windows"),
++]
++
++SE_WINDOW_OBJECT = 7
++DACL_SECURITY_INFORMATION = 0x4
++LABEL_SECURITY_INFORMATION = 0x10
++SYSTEM_MANDATORY_LABEL_ACE_TYPE = 0x11
++SECURITY_MANDATORY_LOW_RID = 0x1000
++SECURITY_MANDATORY_MEDIUM_RID = 0x2000
++
++
++class _Win:
++    def __init__(self):
++        import ctypes
++        from ctypes import wintypes
++        self.ctypes, self.wintypes = ctypes, wintypes
++        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
++        self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
++        pv = ctypes.c_void_p
++        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
++        self.kernel32.LocalFree.argtypes = (pv,)
++        self.kernel32.LocalFree.restype = pv
++        self.user32.GetThreadDesktop.argtypes = (wintypes.DWORD,)
++        self.user32.GetThreadDesktop.restype = wintypes.HANDLE
++        self.advapi32.GetSecurityInfo.argtypes = (
++            wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, pv, pv,
++            ctypes.POINTER(pv), ctypes.POINTER(pv), ctypes.POINTER(pv))
++        self.advapi32.GetSecurityInfo.restype = wintypes.DWORD
++        to_string = self.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
++        to_string.argtypes = (pv, wintypes.DWORD, wintypes.DWORD,
++                              ctypes.POINTER(ctypes.c_void_p), pv)
++        to_string.restype = wintypes.BOOL
++
++    def label_rid(self, handle):
++        """The integrity RID of the object's mandatory label; Medium when it carries none (Windows' default)."""
++        ct = self.ctypes
++        sacl, sd = ct.c_void_p(), ct.c_void_p()
++        err = self.advapi32.GetSecurityInfo(
++            self.wintypes.HANDLE(handle), SE_WINDOW_OBJECT, LABEL_SECURITY_INFORMATION,
++            None, None, None, ct.byref(sacl), ct.byref(sd))
++        assert err == 0, "GetSecurityInfo(label) failed, WinError %d" % err
++        try:
++            if not sacl.value:
++                return SECURITY_MANDATORY_MEDIUM_RID
++            acl = ct.string_at(sacl.value, 8)
++            ace_count = int.from_bytes(acl[4:6], "little")
++            assert ace_count == 1, "the label ACL holds %d entries" % ace_count
++            ace = ct.string_at(sacl.value + 8, 8)
++            assert ace[0] == SYSTEM_MANDATORY_LABEL_ACE_TYPE, "the SACL entry is not a mandatory label"
++            sid_at = sacl.value + 8 + 8
++            sub_count = ct.string_at(sid_at + 1, 1)[0]
++            sub_authorities = ct.string_at(sid_at + 8, 4 * sub_count)
++            return int.from_bytes(sub_authorities[-4:], "little")
++        finally:
++            self.kernel32.LocalFree(sd)
++
++    def dacl_sddl(self, handle):
++        """The object's DACL as SDDL text, which spells every entry's SID and rights."""
++        ct = self.ctypes
++        sd = ct.c_void_p()
++        err = self.advapi32.GetSecurityInfo(
++            self.wintypes.HANDLE(handle), SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION,
++            None, None, None, None, ct.byref(sd))
++        assert err == 0, "GetSecurityInfo(DACL) failed, WinError %d" % err
++        text = ct.c_void_p()
++        try:
++            assert self.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
++                sd, 1, DACL_SECURITY_INFORMATION, ct.byref(text), None)
++            try:
++                return ct.wstring_at(text.value)
++            finally:
++                self.kernel32.LocalFree(text)
++        finally:
++            self.kernel32.LocalFree(sd)
++
++    def interactive_desktop(self):
++        return self.user32.GetThreadDesktop(self.kernel32.GetCurrentThreadId())
++
++
++def test_the_hidden_desktop_is_labelled_low_and_carries_the_interactive_dacl():
++    win = _Win()
++    interactive = win.interactive_desktop()
++    assert interactive, "this thread is on no desktop"
++    vd = _WindowsVirtualDesktop()
++    vd.start()
++    try:
++        rid = win.label_rid(vd._handle)
++        assert rid == SECURITY_MANDATORY_LOW_RID, (
++            "the hidden desktop's integrity label is 0x%x, not Low (0x1000): the browser's Low-integrity GPU process "
++            "cannot create its window on it" % rid)
++        assert win.dacl_sddl(vd._handle) == win.dacl_sddl(interactive), (
++            "the hidden desktop does not carry the access list of the interactive desktop")
++    finally:
++        vd.stop()
++    assert vd._handle is None
+diff --git a/tests/test_webgl_not_decided_by_host_blocklist.py b/tests/test_webgl_not_decided_by_host_blocklist.py
+index d0a65ac..6f87aff 100644
+--- a/tests/test_webgl_not_decided_by_host_blocklist.py
++++ b/tests/test_webgl_not_decided_by_host_blocklist.py
+@@ -16,10 +16,7 @@ import sys
+ import pytest
+ 
+ from invisible_core._fpforge import generate_profile
+-from invisible_core.prefs import (
+-    _WIN_VIRT_DESKTOP_WORKAROUNDS,
+-    translate_profile_to_prefs,
+-)
++from invisible_core.prefs import translate_profile_to_prefs
+ 
+ pytestmark = pytest.mark.unit
+ 
+@@ -43,6 +40,10 @@ def test_webgl_is_declared_ok_on_every_host(monkeypatch, platform, virtual_displ
+     assert "gfx.blacklist.webgl.angle" not in prefs
+ 
+ 
+-def test_no_platform_table_brings_them_back():
++@pytest.mark.parametrize("platform", ["win32", "linux"])
++def test_a_hidden_desktop_does_not_bring_them_back(monkeypatch, platform):
++    monkeypatch.setattr(sys, "platform", platform)
++    prefs = translate_profile_to_prefs(generate_profile(seed=1), timezone="America/New_York",
++                                       virtual_display=True)
+     for name in ("webgl.force-enabled", "gfx.blacklist.webgl.angle"):
+-        assert name not in _WIN_VIRT_DESKTOP_WORKAROUNDS
++        assert name not in prefs
+-- 
+2.55.0.windows.5
+
