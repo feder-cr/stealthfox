@@ -448,5 +448,275 @@
         ]
       }
     }
+  },
+  "move_to_far_right": {
+    "about": "What retail Firefox reads in the third popup of one launch (phase 3 of the test, in the test's order) after moveBy(10, 10) and moveTo(99999, 0), per display case, launch a of the popup-move-to capture. Never edited by hand.",
+    "capture": {
+      "run_id": "46821521582",
+      "retail_captures_commit": "61979f0bc0f248dece157785b15021e709fe65db",
+      "folder": "2026-12-02",
+      "format": "retail-popup-move-to/1",
+      "launch": "a",
+      "popup_features": "width=500,height=400",
+      "popup_ordinal": 3,
+      "moments_in_order": [
+        "initial",
+        "moved",
+        "moved_to"
+      ],
+      "browser": {
+        "firefox_version": "159.0",
+        "build_id": "20261022150525",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790"
+      },
+      "binaries_sha256": {
+        "firefox.exe": "d8b5ed82fcd9c0f159dc86dc1c4526ceae981c4d9651f21908b6de90d0a56d85",
+        "xul.dll": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29"
+      }
+    },
+    "files": [
+      {
+        "path": "dpr1/1920x1080/a/raw.json",
+        "sha256": "5aff7a7368aee4dd836f3d540747125a9e7ccb1ec372be3425cd0452b4c4490b"
+      },
+      {
+        "path": "dpr1.25/1920x1080/a/raw.json",
+        "sha256": "ba159b96f548fceca60bb2f756f54f452f21903df4eb4711390f6b84906886eb"
+      },
+      {
+        "path": "dpr1.5/1920x1080/a/raw.json",
+        "sha256": "e3a868404158b27429a3b6c42df91f93e21421f564c89d581326edeeb8eff109"
+      },
+      {
+        "path": "dpr2/1600x1200/a/raw.json",
+        "sha256": "6b629c374671d14ac2ddaa63497bbac96ab22387ec582ed069deb6cfe3ac9b20"
+      }
+    ],
+    "cases": {
+      "1920x1080-dpr1.0": {
+        "initial": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            516,
+            480
+          ],
+          "screen": [
+            4,
+            4
+          ],
+          "avail": [
+            0,
+            1920
+          ]
+        },
+        "moved": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            516,
+            480
+          ],
+          "screen": [
+            14,
+            14
+          ],
+          "avail": [
+            0,
+            1920
+          ]
+        },
+        "moved_to": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            516,
+            480
+          ],
+          "screen": [
+            1404,
+            0
+          ],
+          "avail": [
+            0,
+            1920
+          ]
+        }
+      },
+      "1920x1080-dpr1.25": {
+        "initial": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            514,
+            478
+          ],
+          "screen": [
+            3,
+            3
+          ],
+          "avail": [
+            0,
+            1536
+          ]
+        },
+        "moved": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            514,
+            478
+          ],
+          "screen": [
+            13,
+            13
+          ],
+          "avail": [
+            0,
+            1536
+          ]
+        },
+        "moved_to": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            514,
+            478
+          ],
+          "screen": [
+            1022,
+            0
+          ],
+          "avail": [
+            0,
+            1536
+          ]
+        }
+      },
+      "1920x1080-dpr1.5": {
+        "initial": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            515,
+            478
+          ],
+          "screen": [
+            3,
+            3
+          ],
+          "avail": [
+            0,
+            1280
+          ]
+        },
+        "moved": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            515,
+            478
+          ],
+          "screen": [
+            13,
+            13
+          ],
+          "avail": [
+            0,
+            1280
+          ]
+        },
+        "moved_to": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            515,
+            478
+          ],
+          "screen": [
+            765,
+            0
+          ],
+          "avail": [
+            0,
+            1280
+          ]
+        }
+      },
+      "1600x1200-dpr2.0": {
+        "initial": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            513,
+            476
+          ],
+          "screen": [
+            2,
+            2
+          ],
+          "avail": [
+            0,
+            800
+          ]
+        },
+        "moved": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            513,
+            476
+          ],
+          "screen": [
+            12,
+            12
+          ],
+          "avail": [
+            0,
+            800
+          ]
+        },
+        "moved_to": {
+          "inner": [
+            500,
+            400
+          ],
+          "outer": [
+            513,
+            476
+          ],
+          "screen": [
+            287,
+            0
+          ],
+          "avail": [
+            0,
+            800
+          ]
+        }
+      }
+    }
   }
 }

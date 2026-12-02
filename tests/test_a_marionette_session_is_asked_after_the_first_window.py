@@ -263,8 +263,8 @@ def test_ours_gets_the_answer_of_its_session_in_a_retail_twin(world, monkeypatch
         def __exit__(self, *exc):
             return False
 
-        def set_window_size(self, outer):
-            return {"outer": [800, 600], "inner": [790, 500]}
+        def set_inner_size(self, inner):
+            return {"outer": [800, 600], "inner": [790, 500], "asked_outer": [800, 600]}
 
     monkeypatch.setattr(_retail_reference, "retail_executable", lambda: "retail")
     monkeypatch.setattr(_retail_reference, "RetailSession", FakeRetail)

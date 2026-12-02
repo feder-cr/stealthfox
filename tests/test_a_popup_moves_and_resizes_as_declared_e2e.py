@@ -37,7 +37,11 @@ pytestmark = pytest.mark.e2e
 #: What RETAIL read: the file ``scripts/extract_retail_popup_move_resize.py`` writes from the retail captures (the step ``popup_move_resize`` of rounds 8, 9, 11 and 12 of the window-geometry
 #: capture, launches a and b, all equal; Firefox 159.0; the file carries the rounds, the RetailCaptures commit, the browser's build id and installer sha256 and the sha256 of each raw.json): a popup
 #: opened with ``width=500,height=400``, then ``resizeBy(0, 0)``, ``moveBy(10, 10)``, ``moveTo(99999, 0)``. The numbers are the capture's, never typed or computed here.
-MOMENTS = json.loads((Path(__file__).resolve().parent.parent / "ci" / "retail-popup-move-resize.json").read_text(encoding="utf-8"))["cases"]
+_RETAIL = json.loads((Path(__file__).resolve().parent.parent / "ci" / "retail-popup-move-resize.json").read_text(encoding="utf-8"))
+MOMENTS = _RETAIL["cases"]
+#: What RETAIL read in phase 3, from its own capture in the test's order (the third popup of one launch; ``popup-move-to``, launch a; the section carries the run id, the RetailCaptures commit, the build id,
+#: the sha256 of ``firefox.exe`` and ``xul.dll`` and of each raw.json, verified against the capture's meta.json): the same file, section ``move_to_far_right``, never typed or computed here.
+MOVE_TO = _RETAIL["move_to_far_right"]["cases"]
 #:
 #: Why ``moveTo(99999, 0)`` stops at 1022 at scale 1.25: Mozilla's ``CheckSecurityLeftAndTop`` (dom/base/nsGlobalWindowOuter.cpp) clamps
 #: ``x_css = availLeft + availWidth - W``, where ``W`` is the outer width ROUNDED BY ITS EDGES, ``CSSIntRect::Round(deviceRect / scale).width``
@@ -48,8 +52,8 @@ MOMENTS = json.loads((Path(__file__).resolve().parent.parent / "ci" / "retail-po
 
 
 def _retail(case: str) -> Tuple[Tuple[int, int], Tuple[int, int], int]:
-    """(moved (screenX, screenY), moved_to (screenX, screenY), outerWidth) of retail for the sequence of the capture."""
-    m = MOMENTS[case]
+    """(moved (screenX, screenY), moved_to (screenX, screenY), outerWidth) of retail in phase 3, from the capture made in the test's own order."""
+    m = MOVE_TO[case]
     return tuple(m["moved"]["screen"]), tuple(m["moved_to"]["screen"]), m["moved_to"]["outer"][0]
 
 

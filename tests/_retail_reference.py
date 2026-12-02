@@ -182,6 +182,24 @@ return JSON.stringify({ok: true});
 """
 
 
+#: Sizes the window so that its content area (``innerWidth`` x ``innerHeight`` of the chrome window, fractional CSS pixels) is the one asked, and reads the window's own frame in DEVICE pixels in the same
+#: chrome read: frame = ``nsIBaseWindow.getSize`` (the whole window, device pixels) less the content area in device pixels (``inner * devicePixelRatio``, whole device pixels as the widget gives them).
+#: The window is then set to the asked content area plus that frame, all in device pixels, so an odd number of device pixels (558.5 CSS = 1117 device at a scale of 2) is reachable, which no whole CSS
+#: ``outerHeight`` is: ``outerWidth`` and ``outerHeight`` are whole CSS pixels (nsGlobalWindowOuter::GetOuterSize rounds, nsGlobalWindowOuter.cpp:3573), ``innerWidth`` and ``innerHeight`` are not.
+CONTENT_JS = """
+const [width, height] = arguments;
+const win = Services.wm.getMostRecentWindow("navigator:browser");
+const scale = win.devicePixelRatio;
+const base = win.docShell.treeOwner.QueryInterface(Ci.nsIBaseWindow);
+const w = {}, h = {};
+base.getSize(w, h);
+const frame = [w.value - Math.round(win.innerWidth * scale), h.value - Math.round(win.innerHeight * scale)];
+const asked = [Math.round(width * scale) + frame[0], Math.round(height * scale) + frame[1]];
+base.setSize(asked[0], asked[1], true);
+return JSON.stringify({frame, asked, scale});
+"""
+
+
 class RetailSession:
     """Retail Firefox 159 with Marionette, headed, one profile; closed with its whole tree."""
 
@@ -235,6 +253,22 @@ class RetailSession:
             if out["outer"] == [outer[0], outer[1]]:
                 break
             time.sleep(0.1)
+        return out
+
+    def set_inner_size(self, inner: Tuple[float, float]) -> Dict[str, Any]:
+        """Sets the window so that its content area is ``inner`` (CSS pixels of the chrome, fractions allowed) and reads back what the chrome window answers. The window is put at the origin of the screen.
+
+        The frame is read in device pixels through the chrome (``CONTENT_JS``) and the window is set to ``inner`` plus that frame in device pixels. The answer has ``outer`` and ``inner`` (CSS pixels, as
+        the window reads them: ``outer`` is whole), ``frame_device`` and ``asked_outer`` (device pixels, and the same in CSS pixels, the last fractional)."""
+        self.call("content", "WebDriver:SetWindowRect", {"x": 0, "y": 0})
+        asked = json.loads(self.call("chrome", "WebDriver:ExecuteScript", {"script": CONTENT_JS, "args": [inner[0], inner[1]]})["value"])
+        out: Dict[str, Any] = {}
+        for _ in range(int(DEADLINE_S * 10)):
+            out = json.loads(self.call("chrome", "WebDriver:ExecuteScript", {"script": SIZE_JS, "args": []})["value"])
+            if out["inner"] == [inner[0], inner[1]]:
+                break
+            time.sleep(0.1)
+        out.update({"frame_device": asked["frame"], "asked_outer_device": asked["asked"], "asked_outer": [asked["asked"][i] / asked["scale"] for i in range(2)]})
         return out
 
     def __exit__(self, *exc) -> None:
@@ -312,28 +346,25 @@ class RetailDriver(Driver):
         time.sleep(ms / 1000.0)
 
 
-def size_by_content(session: Any, ours_outer: Any, ours_inner: Any) -> Tuple[list, Dict[str, Any]]:
+def size_by_content(session: Any, ours_inner: Any) -> Tuple[list, Dict[str, Any]]:
     """``(asked, got)``: the retail window sized so that its content area (``inner``) is the one of ours, whatever its frame is.
 
-    Ours declares a frame of its own (the one of a Windows window), and the retail window has the one of its system and display (none on Xvfb without a window manager, 8x4 CSS pixels at a scale of 2 on a
-    Windows runner), so the same OUTER size is not the same content area. The retail window is first asked the outer size of ours; its own frame is what that answer shows (outer less inner), and when
-    its inner size is not the one of ours it is asked ours' inner size plus that frame. ``asked`` is the last outer size asked, ``got`` what the window answers to it."""
-    asked = [ours_outer[0], ours_outer[1]]
-    got = session.set_window_size((asked[0], asked[1]))
-    outer, inner = got.get("outer"), got.get("inner")
-    if inner != list(ours_inner) and isinstance(outer, list) and isinstance(inner, list) and len(outer) == len(inner) == 2:
-        asked = [ours_inner[i] + (outer[i] - inner[i]) for i in range(2)]
-        got = session.set_window_size((asked[0], asked[1]))
-    return asked, got
+    Ours declares a frame of its own (the one of a Windows window), and the retail window has the one of its system and display (none on Xvfb without a window manager, 8x4 CSS pixels at a scale of 2 on
+    a Windows runner), so the same OUTER size is not the same content area. The frame is read in exact device pixels through the chrome (``RetailSession.set_inner_size``) and the window is asked
+    ours' inner size plus that frame. ``asked`` is the outer size asked (CSS pixels, fractional when the device pixels are odd at the scale), ``got`` what the window answers to it. The outer size the
+    window reads back is not compared with ``asked``: ``outerWidth`` and ``outerHeight`` are whole CSS pixels (nsGlobalWindowOuter::GetOuterSize rounds, nsGlobalWindowOuter.cpp:3573), ``innerWidth``
+    and ``innerHeight`` are fractional, so a content area of an odd number of device pixels at a scale of 2 has no outer size that reads back as asked."""
+    got = session.set_inner_size((ours_inner[0], ours_inner[1]))
+    return list(got["asked_outer"]), got
 
 
 def run_retail_twin(case: str, firefox_binary: str, measure: Callable[[Driver], Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """(retail's record, ours): the same ``measure(driver)`` on our engine and on the retail reference, one browser at a time. Needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 for ours.
 
     Ours goes first, for its window: the retail window is given the SAME content area as ours (the maximized window of the case's declared screen, as ``launch_case`` makes it, read from the chrome
-    window's ``innerWidth`` and ``innerHeight``) by ``size_by_content``: ours' outer size first, and when the frames differ, ours' inner size plus the frame the retail window shows. The inner sizes both
-    chrome windows answer are compared before anything is measured, and the retail window must also have the outer size it was asked: when either differs the verdict is BROKEN CONTROL, not a finding
-    about ours. Both sizes are in each record (``scales.chrome_outer``, ``scales.chrome_inner``), with the last outer size the retail window was asked (``scales.window_asked_outer``)."""
+    window's ``innerWidth`` and ``innerHeight``) by ``size_by_content``: ours' inner size plus the frame the retail window shows, read in device pixels. The inner sizes both chrome windows answer are
+    compared before anything is measured: when they differ the verdict is BROKEN CONTROL, not a finding about ours. The outer size the retail window reads back is not a condition (it is whole CSS
+    pixels). Both sizes are in each record (``scales.chrome_outer``, ``scales.chrome_inner``), with the outer size the retail window was asked (``scales.window_asked_outer``)."""
     executable = retail_executable()
     with launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
         page = browser.new_page()       # first: the window the session below waits for
@@ -343,8 +374,8 @@ def run_retail_twin(case: str, firefox_binary: str, measure: Callable[[Driver], 
         finally:
             chrome.close()
     with RetailSession(executable, CASES[case][0]) as session:
-        asked, got = size_by_content(session, ours["scales"]["chrome_outer"], ours["scales"]["chrome_inner"])
-        if got.get("outer") != asked or got.get("inner") != ours["scales"]["chrome_inner"]:
+        asked, got = size_by_content(session, ours["scales"]["chrome_inner"])
+        if got.get("inner") != ours["scales"]["chrome_inner"]:
             raise BrokenControl("BROKEN CONTROL, no finding about ours: the retail window was asked the outer size %r (the content area of ours %r plus its own frame; the outer size of ours is %r) and answers outer %r and inner %r; "
                                 "ours has inner %r (case %s)"
                                 % (asked, ours["scales"]["chrome_inner"], ours["scales"]["chrome_outer"], got.get("outer"), got.get("inner"), ours["scales"]["chrome_inner"], case))
