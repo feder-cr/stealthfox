@@ -3818,3 +3818,146 @@ def test_the_row_of_the_graphics_probe_is_stale_when_the_published_engine_no_lon
     assert report["verdict"] == "red" and report["stale"] == ["gfxtest-69"] and report["declared"] == [] and report["differences"] == []
     assert report["problems"] == ["the declared difference 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
     assert judge(a, b, expected=host.load_expected())["verdict"] == "green", "the file declares nothing: the same run is green"
+
+
+# -
+# The declared difference in the other direction (the published engine does not have it, the candidate does), and the `file` rows by leaf.
+
+GPU_ROW = {"id": "gpu-windowed", "os": "linux", "category": "proc", "name": "gpu", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"}
+WIN_FILE_ROWS = [
+    {"id": "file-dwmapi", "os": "windows", "category": "file", "name": "c:\\windows\\system32\\dwmapi.dll", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"},
+    {"id": "file-mun", "os": "windows", "category": "file", "name": "<engine>\\systemresources\\firefox.exe.mun", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"},
+]
+RUN_TEMP_MUN = "d:\\a\\_temp\\ab-host\\engine\\systemresources\\firefox.exe.mun"
+DWMAPI = "c:\\windows\\system32\\dwmapi.dll"
+WITHOUT_GPU = {k: n for k, n in KINDS.items() if k != "gpu"}
+
+
+def windows_with_window_files(*extra):
+    return windows_footprints(candidate_files=WIN_FILES + list(extra))
+
+
+def test_a_declared_proc_the_published_engine_lacks_and_the_candidate_has_passes_in_an_a_b():
+    report = judge(footprint("firefox-70", kinds=WITHOUT_GPU), footprint("candidate"), expected=[GPU_ROW])
+    assert report["verdict"] == "green", report["problems"]
+    assert [d["leaf"] for d in report["declared"]] == ["proc.gpu", "proc.gpu"] and report["stale"] == []
+    assert judge(footprint("firefox-70", kinds=WITHOUT_GPU), footprint("candidate"), expected=[])["verdict"] == "red", "undeclared it is a difference"
+
+
+def test_a_proc_row_of_that_direction_is_red_the_other_way_round_and_stale_when_it_does_not_show():
+    other_way = judge(footprint("firefox-70"), footprint("candidate", kinds=WITHOUT_GPU), expected=[GPU_ROW])
+    assert other_way["verdict"] == "red" and other_way["stale"] == ["gpu-windowed"] and any(d["leaf"] == "proc.gpu" for d in other_way["differences"])
+    same = judge(footprint("firefox-70"), footprint("candidate"), expected=[GPU_ROW])
+    assert same["verdict"] == "red" and same["stale"] == ["gpu-windowed"]
+
+
+def test_the_row_of_the_old_direction_still_means_published_present_candidate_absent():
+    row = dict(GFXTEST_ROW)
+    row.pop("published"), row.pop("candidate")
+    assert judge(footprint(), a_candidate_without_gfxtest(), expected=[row])["verdict"] == "green"
+    assert judge(a_candidate_without_gfxtest(), footprint(), expected=[row])["verdict"] == "red"
+
+
+def test_a_file_row_covers_the_leaf_of_a_path_by_its_normalised_spelling_and_nothing_else():
+    published, candidate = windows_with_window_files(DWMAPI, RUN_TEMP_MUN)
+    report = judge(published, candidate, expected=WIN_FILE_ROWS)
+    assert report["verdict"] == "green", report["problems"]
+    assert sorted({d["leaf"] for d in report["declared"]}) == ["file." + DWMAPI, "file." + RUN_TEMP_MUN] and report["stale"] == []
+    assert len(report["declared"]) == 2 * len(SEEDS)
+    assert judge(published, candidate, expected=[])["verdict"] == "red"
+    other_temp = judge(*windows_with_window_files(DWMAPI, "e:\\work\\tmp\\ab-host\\engine\\systemresources\\firefox.exe.mun"), expected=WIN_FILE_ROWS)
+    assert other_temp["verdict"] == "green", "the run's temp folder is not part of the leaf"
+
+
+def test_a_file_row_does_not_cover_another_path_and_a_path_next_to_it_is_still_a_difference():
+    next_to = "c:\\windows\\system32\\dwmapi.dll.mui"
+    report = judge(*windows_with_window_files(DWMAPI, next_to), expected=[WIN_FILE_ROWS[0]])
+    assert report["verdict"] == "red" and {d["leaf"] for d in report["differences"]} == {"file." + next_to}
+    assert [d["leaf"] for d in report["declared"]] == ["file." + DWMAPI] * len(SEEDS)
+
+
+def test_a_file_row_is_red_the_other_way_round_and_stale_when_the_path_does_not_show():
+    published, candidate = windows_footprints(candidate_files=WIN_FILES)
+    reversed_run = judge(footprint(platform="win32", kinds=WIN_KINDS, files=WIN_FILES + [DWMAPI]), candidate, expected=[WIN_FILE_ROWS[0]])
+    assert reversed_run["verdict"] == "red" and reversed_run["stale"] == ["file-dwmapi"] and {d["leaf"] for d in reversed_run["differences"]} == {"file." + DWMAPI}
+    absent = judge(published, candidate, expected=[WIN_FILE_ROWS[0]])
+    assert absent["verdict"] == "red" and absent["stale"] == ["file-dwmapi"]
+    assert any("stale" in p and "file-dwmapi" in p for p in absent["problems"])
+
+
+def test_a_file_row_can_declare_a_path_only_the_published_engine_has():
+    row = dict(WIN_FILE_ROWS[0], id="file-fonts", name="c:\\windows\\fonts", published="present", candidate="absent")
+    published = footprint(platform="win32", kinds=WIN_KINDS, files=WIN_FILES + ["c:\\windows\\fonts"])
+    candidate = footprint("candidate", platform="win32", kinds=WIN_KINDS, files=WIN_FILES)
+    assert judge(published, candidate, expected=[row])["verdict"] == "green"
+    assert judge(published, candidate, expected=[dict(row, published="absent", candidate="present")])["verdict"] == "red"
+
+
+def test_a_file_row_of_another_os_is_not_applied_and_the_a_a_ignores_it():
+    published, candidate = windows_with_window_files(DWMAPI)
+    assert judge(footprint(), footprint("candidate"), expected=WIN_FILE_ROWS)["verdict"] == "green", "a Windows row is neither applied nor stale on Linux"
+    a_a = judge(published, candidate, expected=WIN_FILE_ROWS, a_a=True)
+    assert a_a["verdict"] == "red" and a_a["declared"] == [] and a_a["stale"] == []
+
+
+def test_normalise_leaf_puts_the_engine_folder_and_the_user_in_a_placeholder():
+    assert host.normalise_leaf(RUN_TEMP_MUN) == "<engine>\\systemresources\\firefox.exe.mun"
+    assert (host.normalise_leaf("c:\\users\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations")
+            == "c:\\users\\<user>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations")
+    assert host.normalise_leaf("c:\\windows\\fonts") == "c:\\windows\\fonts"
+
+
+# -
+# The candidate is launched from a venv of its own, made like the published set's (ci_published_set.install_candidate), not from the python of the job.
+
+def test_the_candidate_is_launched_from_its_own_venv_with_the_pin_allowed_and_the_control_from_the_set_s(tmp_path, monkeypatch):
+    pub = fake_engine(tmp_path / "fetch", "pub")
+    cand = fake_engine(tmp_path / "checkout", "cand")
+    monkeypatch.setattr(host.oracle, "fetch_published", lambda tag, work: (pub, None, "SET-PYTHON"))
+    monkeypatch.setattr(host, "candidate_python", lambda work: "CANDIDATE-PYTHON")
+    monkeypatch.setattr(host, "FLOORS", SMALL)
+    calls = {}
+    docs = {"firefox-70": footprint("firefox-70"), "firefox-70 again": footprint("again"), "candidate": footprint("candidate")}
+
+    def fake_run(exe, seal, leg, out, label, seeds, **kw):
+        calls[label] = kw
+        name = {"firefox-70": "footprint-70.json", "firefox-70 again": "footprint-70-again.json", "candidate": "footprint-candidate.json"}[label]
+        host.write_json(tmp_path / "o" / name, docs[label])
+        return 0
+
+    monkeypatch.setattr(host, "run_subprocess", fake_run)
+    host.ab(cand, Path("seal"), "linux-x86_64", tmp_path / "o", "firefox-70", [11, 12])
+    assert calls["firefox-70"] == {"python": "SET-PYTHON"} and calls["firefox-70 again"] == {"python": "SET-PYTHON"}
+    assert calls["candidate"] == {"python": "CANDIDATE-PYTHON", "pin_allow": True}, "its own venv, and its core is core_ref's, which the wrapper of wrapper_ref may not pin"
+
+
+def test_the_process_of_the_candidate_s_venv_is_clean_of_the_job_and_allows_the_pin_where_the_set_s_does_not(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/job/site")
+    monkeypatch.setenv("VIRTUAL_ENV", "/job/venv")
+    candidate = host.oracle.process_env(Path("cand-seal"), "CANDIDATE-PYTHON", pin_allow=True)
+    published = host.oracle.process_env(None, "SET-PYTHON")
+    for env in (candidate, published):
+        assert "PYTHONPATH" not in env and "VIRTUAL_ENV" not in env and env["INVISIBLE_CORE_AUTOFIX"] == "off"
+    assert candidate["INVISIBLE_CORE_PIN"] == "allow" and candidate["INVISIBLE_SEAL_FILE"] == "cand-seal"
+    assert published.get("INVISIBLE_CORE_PIN") != "allow", "the set's pin check stays on"
+
+
+def test_the_candidate_s_venv_is_made_from_the_run_s_wheelhouse_in_the_work_folder(tmp_path):
+    house = tmp_path / "py-deps"
+    house.mkdir()
+    (house / "lock.txt").write_text("", encoding="utf-8")
+    made = []
+    python = host.candidate_python(tmp_path / "work", environ={"RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: made.append((h, v)) or v / "bin" / "python")
+    assert made == [(house, tmp_path / "work" / "candidate-venv")] and python == str(tmp_path / "work" / "candidate-venv" / "bin" / "python")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "lock.txt").write_text("", encoding="utf-8")
+    made.clear()
+    host.candidate_python(tmp_path / "work", environ={"RUNNER_TEMP": str(tmp_path), host.WHEELHOUSE_ENV: str(elsewhere)}, install=lambda h, v: made.append(h) or v)
+    assert made == [elsewhere], "INVPW_WHEELHOUSE wins over the gate's default folder"
+
+
+def test_without_a_wheelhouse_the_candidate_runs_as_before_but_never_next_to_a_published_set(tmp_path):
+    assert host.candidate_python(tmp_path, environ={}, install=lambda h, v: pytest.fail("no wheelhouse, nothing to install")) is None
+    with pytest.raises(RuntimeError, match="candidate's venv cannot be made"):
+        host.candidate_python(tmp_path, environ={host.oracle.PUBLISHED_PYTHON_ENV: "SET-PYTHON", "RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: pytest.fail("no lock.txt"))

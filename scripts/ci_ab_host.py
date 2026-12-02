@@ -97,6 +97,10 @@ there and removed after the run): the browser's processes read the link of every
 
 Declared differences (ci/ab-host-expected.json) are applied to the A/B only, never to the A/A, by kind, and one that does not show is red as stale. A declared `proc` difference covers the
 process kind and the file leaves whose only toucher on the published side is that kind (a leaf another process touched too is still a difference).
+A row declares its direction, `published` and `candidate` (`present` or `absent`; default published present, candidate absent), and a row of the other direction (the published engine
+does not have it, the candidate does: `proc.gpu` of the real window) covers the process kind alone. A `file` row covers the leaf `file.<path>` of its `name`, the path with the staged
+engine folder as `<engine>` and the user folder as `<user>` (`normalise_leaf`), in that direction and no other. A row of either kind that does not show is stale.
+The candidate is launched from a venv of its own made like the published set's (`candidate_python`, `ci_published_set.install_candidate`), not from the python of the job.
 
 Evidence of the tree (Windows): every launch (the warm-up, each seed, the idle launch and the stock control) saves the raw events of the audit that its tree was read from, the 4688 births
 and the 4689 ends, the excluded ones as well, in `<footprint>.audit/<launch>-<seed>.json` (`audit_listing`: record id, event, pid, creator's pid, image, `ParentProcessName`, time, command
@@ -129,6 +133,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tests"))
 import ci_ab_oracle as oracle  # noqa: E402  (fetch_published, ENGINE_TAG)
+import ci_published_set as published_set  # noqa: E402  (install_candidate: the candidate's venv)
 import ci_host_gate as gate  # noqa: E402  (SEEDS)
 import ci_crash_evidence as crash  # noqa: E402  (the exit code is red, and what a bad end left is saved)
 from ci_crash_evidence import CrashWatcher, crash_report_dirs  # noqa: E402  (the collectors every launch shares)
@@ -1688,20 +1693,50 @@ def load_expected(path: Path = EXPECTED_FILE) -> list:
     return document["differences"]
 
 
-def _declared_covers(entry: dict, diff: dict, probe_seeds=()) -> bool:
-    """A declared difference covers, by kind (a `proc` entry, the name of the process):
+#: A declared `file` row names a path by what the run does not choose: the folder the engine is staged in is `<engine>` (the parent of its package, `STAGE_ENGINE`: the loader of
+#: Windows asks for `<engine>\systemresources\<exe>.mun` there), and the folder of a user's profile is `<user>`.
+ENGINE_PLACEHOLDER = "<engine>"
+USER_PLACEHOLDER = "<user>"
+_STAGE_ROOT = re.compile(r"^.*?\\ab-host\\engine(?=\\|$)", re.I)
+_USER_ROOT = re.compile(r"^(c:\\users\\)[^\\]+", re.I)
 
-      * the leaf `proc.<name>` that is the published engine having it (count >= 1) and the candidate not having it;
-      * a file leaf of a seed in `probe_seeds` (the seeds where that leaf above differs) that only the published engine has and whose ONLY toucher on that side is that kind:
-        what a process the candidate no longer spawns alone touched goes with it. A leaf another process touched too stays a difference, and so does a leaf the
-        candidate touches or one the candidate alone has."""
+
+def normalise_leaf(path: str) -> str:
+    r"""`path` (a host path as a footprint spells it, without the `file.` of the leaf) with the staged engine folder replaced by `<engine>` and the user folder by `<user>`:
+    `d:\a\_temp\ab-host\engine\systemresources\firefox.exe.mun` is `<engine>\systemresources\firefox.exe.mun`. Any other path is itself, with `\` for `/`."""
+    text = _STAGE_ROOT.sub(ENGINE_PLACEHOLDER, path.replace("/", "\\"), count=1)
+    return _USER_ROOT.sub(lambda m: m.group(1) + USER_PLACEHOLDER, text, count=1)
+
+
+def _state(value) -> str:
+    return "absent" if value == MISSING or not value else "present"
+
+
+def _declared_covers(entry: dict, diff: dict, probe_seeds=()) -> bool:
+    """A declared difference covers, by kind. Its direction is `published` and `candidate` (each `present` or `absent`; the default is the first row's, published present and
+    candidate absent).
+
+    `proc` (the name of the process):
+      * published present, candidate absent: the leaf `proc.<name>` that is the published engine having it (count >= 1) and the candidate not having it, and the file leaves of a
+        seed in `probe_seeds` (the seeds where that leaf differs) that only the published engine has and whose ONLY toucher on that side is that kind: what a process the candidate
+        no longer spawns alone touched goes with it. A leaf another process touched too stays a difference, and so does a leaf the candidate touches or one the candidate alone has;
+      * published absent, candidate present: the leaf `proc.<name>` alone (the paths the process touched are rows of their own).
+
+    `file` (`name` is the path, normalised by `normalise_leaf`): the leaf `file.<path>` of any seed whose normalised path is `name` and whose two sides are the row's `published` and
+    `candidate`. Nothing else: not another path, not the same path with the sides the other way round."""
+    direction = (entry.get("published", "present"), entry.get("candidate", "absent"))
+    published, candidate = diff["a"], diff["b"]
+    if entry.get("category") == "file":
+        return (diff["category"] == "file" and diff["leaf"].startswith("file.") and normalise_leaf(diff["leaf"][len("file."):]) == entry.get("name")
+                and published != candidate and (_state(published), _state(candidate)) == direction)
     if entry.get("category") != "proc":
         return False
-    published, candidate = diff["a"], diff["b"]
     if diff["leaf"] == "proc." + entry["name"]:
-        return (published != MISSING and published >= 1) and candidate == MISSING
+        if direction == ("absent", "present"):
+            return published == MISSING and candidate != MISSING and candidate >= 1
+        return direction == ("present", "absent") and (published != MISSING and published >= 1) and candidate == MISSING
     by = diff.get("by") or {}
-    return (diff["category"] == "file" and diff["seed"] in probe_seeds and published != MISSING and candidate == MISSING
+    return (direction == ("present", "absent") and diff["category"] == "file" and diff["seed"] in probe_seeds and published != MISSING and candidate == MISSING
             and by.get("A") == [entry["name"]] and not by.get("B"))
 
 
@@ -1881,7 +1916,8 @@ def judge(a: dict, b: dict, expected: list | None = None, a_a: bool = False, pla
                 continue
             probe_seeds = {d["seed"] for d in differences if d["leaf"] == "proc." + entry.get("name", "") and _declared_covers(entry, d)}
             hit = [d for d in differences if _declared_covers(entry, d, probe_seeds)]
-            if not any(d["leaf"] == "proc." + entry.get("name", "") for d in hit):
+            shows = bool(hit) if entry.get("category") == "file" else any(d["leaf"] == "proc." + entry.get("name", "") for d in hit)
+            if not shows:
                 stale.append(entry)
                 problems.append("the declared difference %r (%s) does not show in this run: it is stale, remove it"
                                 % (entry.get("id", entry.get("name")), entry.get("reason", "")))
@@ -2719,13 +2755,15 @@ def staged_engine(binary: str, base=None):
         shutil.rmtree(dest, ignore_errors=True)
 
 
-def run_subprocess(binary: str, seal: Path | None, leg: str, out: Path, label: str, seeds: list, crash_with: str | None = None, python: str | None = None) -> int:
+def run_subprocess(binary: str, seal: Path | None, leg: str, out: Path, label: str, seeds: list, crash_with: str | None = None, python: str | None = None,
+                   pin_allow: bool = False) -> int:
     """`run` in a process of its own, with a cache folder and a temp root of its own: they are the run's, so what the engine does in them is `ours`
     (the cache of the bundle's fonts, the profile and the temp dirs of the launch) and the rest of the machine is the host's.
 
     `crash_with` (a signal name) makes the run the recorder's own test: one launch, whose parent is sent that signal (`crash-probe`). `python` is the published set's
-    (scripts/ci_published_set.py): the control side runs in the venv that holds the published core and wrapper, never in the candidate's."""
-    env = oracle.process_env(seal, python)
+    (scripts/ci_published_set.py): the control side runs in the venv that holds the published core and wrapper, never in the candidate's; the candidate runs in a venv of its own,
+    made the same way (`candidate_python`, `pin_allow`)."""
+    env = oracle.process_env(seal, python, pin_allow)
     cmd = [python or sys.executable, "-u", str(Path(__file__).resolve()), "run", binary, "--leg", leg, "--out", str(out), "--label", label,
            "--seeds", ",".join(str(s) for s in seeds)]
     if crash_with:
@@ -2847,6 +2885,29 @@ def run_stock_control(leg: str, out: Path) -> dict | None:
     return stock
 
 
+WHEELHOUSE_ENV = "INVPW_WHEELHOUSE"
+
+
+def candidate_python(work: Path, environ=None, install=None) -> str | None:
+    """The python of a venv of the candidate's own, made like the published set's (`ci_published_set.install_candidate`: the run's wheelhouse, offline, the candidate's two wheels over the
+    gate's lock): the two sides of the A/B are launched from the same kind of python, so a read of the host that comes from the python (its library, the folders it loads from) is on both
+    sides or on neither. The wheelhouse is INVPW_WHEELHOUSE, else `$RUNNER_TEMP/py-deps` (the gate's). None, said on the output, when there is none and no published set is in use
+    (INVPW_PUBLISHED_PYTHON unset: a local run): the candidate then runs from this process's python as before. With a published set (the gate's oracle jobs) a missing wheelhouse is an
+    error: the set was installed from it, so it is there."""
+    environ = os.environ if environ is None else environ
+    install = install or published_set.install_candidate
+    house = environ.get(WHEELHOUSE_ENV) or (str(Path(environ["RUNNER_TEMP"]) / "py-deps") if environ.get("RUNNER_TEMP") else "")
+    if not house or not (Path(house) / "lock.txt").is_file():
+        if environ.get(oracle.PUBLISHED_PYTHON_ENV):
+            raise RuntimeError("the candidate's venv cannot be made: %s names no wheelhouse with a lock.txt (%r); the gate's job has the run's py-deps one" % (WHEELHOUSE_ENV, house))
+        print("the candidate runs from this process's python (%s names no wheelhouse): not a venv of its own like the published set's" % WHEELHOUSE_ENV)
+        return None
+    python = str(install(Path(house), Path(work) / "candidate-venv"))
+    print("the candidate's python: %s (a venv of its own from %s, as the published set's)" % (python, house))
+    sys.stdout.flush()
+    return python
+
+
 def ab(candidate: str | None, candidate_seal: Path | None, leg: str, out: Path, engine_tag: str, seeds: list,
        published: tuple | None = None, expected_file: Path = EXPECTED_FILE) -> int:
     """A/A first (the published engine twice), then, with a candidate, the published engine against it. 0 green, 1 the A/B is red,
@@ -2858,14 +2919,15 @@ def ab(candidate: str | None, candidate_seal: Path | None, leg: str, out: Path, 
         runs = [(engine_tag, "footprint-%s.json" % engine_tag.rsplit("-", 1)[-1], binary, seal, python),
                 (engine_tag + " again", "footprint-%s-again.json" % engine_tag.rsplit("-", 1)[-1], binary, seal, python)]
         if candidate:
-            runs.append((oracle.CANDIDATE, "footprint-candidate.json", candidate, candidate_seal, None))
+            runs.append((oracle.CANDIDATE, "footprint-candidate.json", candidate, candidate_seal, candidate_python(work)))
         failed = []
         for label, name, exe, seal_file, side_python in runs:
             print("=== footprint with %s: %s (run from %s)" % (label, exe, stage_dir()))
             sys.stdout.flush()
             try:
                 with staged_engine(exe) as staged:
-                    rc = run_subprocess(staged, Path(seal_file) if seal_file else None, leg, out / name, label, seeds, **({"python": side_python} if side_python else {}))
+                    rc = run_subprocess(staged, Path(seal_file) if seal_file else None, leg, out / name, label, seeds,
+                                        **({"python": side_python, **({"pin_allow": True} if label == oracle.CANDIDATE else {})} if side_python else {}))
             except OSError as e:
                 print("the engine of %s could not be staged: %s" % (label, e))
                 rc = 125

@@ -465,12 +465,13 @@ def fetch_published(tag: str | None, work: Path) -> tuple:
     return fetched["binary"], None, python
 
 
-def process_env(seal, python: str | None = None) -> dict:
+def process_env(seal, python: str | None = None, pin_allow: bool = False) -> dict:
     """The environment of a process that runs ONE engine: no autofix, no browser logging, and the seal of that engine. With `python` (the published set's venv) the process is the
     set's: nothing of the candidate's job that could make it import another core or run another seal reaches it, and the core's pin check stays ON (a set whose wrapper and
-    core do not agree is refused, as it is on a user's machine). Without it (the candidate, or a pull request's published engine) it is as it always was."""
+    core do not agree is refused, as it is on a user's machine). Without it (a pull request's published engine, or a candidate with no wheelhouse) it is as it always was.
+    The candidate's own venv (`published_set.install_candidate`) is a `python` too, with `pin_allow`: its core is core_ref's, which the wrapper of wrapper_ref may not pin."""
     if python:
-        env = published_set.clean_env({"INVISIBLE_CORE_AUTOFIX": "off"})
+        env = published_set.clean_env(dict({"INVISIBLE_CORE_AUTOFIX": "off"}, **({"INVISIBLE_CORE_PIN": "allow"} if pin_allow else {})))
     else:
         env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
     if seal:  # None: the engine runs under the seal of the core it is launched with (the published set's, a pull request's published engine)
