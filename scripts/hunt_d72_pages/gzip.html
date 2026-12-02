@@ -1,0 +1,59 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>d72 gzip probe</title>
+<script>
+// Compresses three inputs with CompressionStream in each format and exposes
+// window.__gzip, a promise of the whole reading. Nothing here depends on input.
+(function () {
+  function hex(bytes) {
+    var out = [];
+    for (var i = 0; i < bytes.length; i++) out.push((bytes[i] < 16 ? "0" : "") + bytes[i].toString(16));
+    return out.join("");
+  }
+  async function compress(fmt, text) {
+    var stream = new Blob([text]).stream().pipeThrough(new CompressionStream(fmt));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  var inputs = {
+    empty: "",
+    hello: "hello",
+    abcdefghijklmnop_x256: "abcdefghijklmnop".repeat(256)
+  };
+  var formats = ["gzip", "deflate", "deflate-raw"];
+  window.__gzip = (async function () {
+    var result = {
+      navigator: {
+        userAgent: navigator.userAgent,
+        platform: navigator.platform,
+        oscpu: navigator.oscpu === undefined ? null : navigator.oscpu
+      },
+      inputLengths: {},
+      outputs: {}
+    };
+    for (var name in inputs) {
+      result.inputLengths[name] = inputs[name].length;
+      result.outputs[name] = {};
+      for (var f = 0; f < formats.length; f++) {
+        var fmt = formats[f];
+        try {
+          var bytes = await compress(fmt, inputs[name]);
+          var entry = { length: bytes.length, hex: hex(bytes) };
+          if (fmt === "gzip") {
+            entry.header10 = hex(bytes.subarray(0, 10));
+            entry.osByte = bytes.length > 9 ? bytes[9] : null;
+          }
+          result.outputs[name][fmt] = entry;
+        } catch (e) {
+          result.outputs[name][fmt] = { error: String(e) };
+        }
+      }
+    }
+    return result;
+  })();
+})();
+</script>
+</head>
+<body>d72 gzip probe</body>
+</html>

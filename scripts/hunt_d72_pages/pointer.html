@@ -1,0 +1,96 @@
+<!doctype html>
+<html>
+<head>
+<script>
+/*RECORDER-START*/
+// First thing in the document: records every event of the listed types from document birth.
+// The same text (between the RECORDER markers) is installed as a context init script by the
+// "blank-first" variant; the guard keeps it from recording twice when both are present.
+function d72Install(source) {
+  if (window.__d72) return;
+  var TYPES = ["mouseover", "mouseout", "mouseenter", "mouseleave", "mousemove",
+               "pointerover", "pointerout", "pointerenter", "pointerleave", "pointermove",
+               "pointerdown", "pointerup", "mousedown", "mouseup", "click", "wheel",
+               "contextmenu", "focus", "blur", "visibilitychange"];
+  var log = [];
+  var seq = 0;
+  function nz(v) { return v === undefined ? null : v; }
+  function snap() {
+    var de = document.documentElement;
+    var hover = null;
+    try { hover = de ? de.matches(":hover") : null; } catch (e) { hover = "error: " + e; }
+    var hasFocus = null;
+    try { hasFocus = document.hasFocus(); } catch (e) { hasFocus = "error: " + e; }
+    return {
+      url: String(location.href),
+      readyState: document.readyState,
+      screenX: nz(window.screenX), screenY: nz(window.screenY),
+      mozInnerScreenX: nz(window.mozInnerScreenX), mozInnerScreenY: nz(window.mozInnerScreenY),
+      outerWidth: window.outerWidth, outerHeight: window.outerHeight,
+      innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+      screenWidth: screen.width, screenHeight: screen.height,
+      availWidth: screen.availWidth, availHeight: screen.availHeight,
+      devicePixelRatio: window.devicePixelRatio,
+      hasFocus: hasFocus,
+      visibilityState: document.visibilityState,
+      rootMatchesHover: hover,
+      performanceNow: performance.now()
+    };
+  }
+  function nodeName(t) {
+    if (t === window) return "#window";
+    if (t && t.nodeName) return t.nodeName;
+    return String(t);
+  }
+  function make(listener) {
+    return function (e) {
+      log.push({
+        seq: seq++, listener: listener, type: e.type, target: nodeName(e.target),
+        clientX: nz(e.clientX), clientY: nz(e.clientY),
+        screenX: nz(e.screenX), screenY: nz(e.screenY),
+        pageX: nz(e.pageX), pageY: nz(e.pageY),
+        movementX: nz(e.movementX), movementY: nz(e.movementY),
+        buttons: nz(e.buttons), button: nz(e.button),
+        isTrusted: e.isTrusted, pointerType: nz(e.pointerType), pointerId: nz(e.pointerId),
+        timeStamp: e.timeStamp, performanceNow: performance.now()
+      });
+    };
+  }
+  var onWindow = make("window-capture"), onDocument = make("document"), onRoot = make("root");
+  var birth = snap();
+  for (var i = 0; i < TYPES.length; i++) {
+    window.addEventListener(TYPES[i], onWindow, true);
+    document.addEventListener(TYPES[i], onDocument, false);
+  }
+  var rootHooked = false;
+  function hookRoot() {
+    var r = document.documentElement;
+    if (!r || rootHooked) return;
+    rootHooked = true;
+    for (var j = 0; j < TYPES.length; j++) r.addEventListener(TYPES[j], onRoot, false);
+  }
+  hookRoot();
+  if (!rootHooked) {
+    var mo = new MutationObserver(function () { hookRoot(); if (rootHooked) mo.disconnect(); });
+    mo.observe(document, { childList: true });
+    document.addEventListener("readystatechange", hookRoot);
+  }
+  window.__d72 = {
+    source: source,
+    read: function () {
+      return { source: source, birth: birth, now: snap(), events: log.slice() };
+    }
+  };
+}
+/*RECORDER-END*/
+d72Install("inline");
+</script>
+<meta charset="utf-8">
+<title>d72 pointer probe</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { width: 100vw; height: 100vh; overflow: hidden; background: #fff; }
+</style>
+</head>
+<body>d72 pointer probe: no input is given to this page.</body>
+</html>

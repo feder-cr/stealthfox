@@ -1,0 +1,116 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# d72-probes.yml - two measurements of the PUBLISHED wrapper (0.61.0, invisible-core 71.85.0, the published engine firefox-71) on
+# Linux and Windows runners. Measurement branch, never merged: it starts on a push to hunt/d72-probes and nowhere else, it decides
+# nothing (the script exits 0 unless nothing ran at all), and it is not a gate.
+#
+# The two questions.
+#
+#   A. gzip - what does a page read from CompressionStream ("gzip", "deflate", "deflate-raw") over three fixed inputs, and in
+#   particular which value does byte 9 of the gzip header (the OS byte) have, on Linux and on Windows, for two seeds? The raw bytes of
+#   every output are kept (evidence/gzip.json).
+#
+#   B. first pointer events with no input - when the script gives NO input at all (no mouse, keyboard, click, hover, focus,
+#   bring_to_front or viewport call), which events does a page receive from its birth, and with which clientX/Y and screenX/Y; are the
+#   first event's screen coordinates the same across seeds; does a page opened after about:blank see the same? On Linux the wrapper's
+#   own private Xvfb is what is measured, so the step does NOT use xvfb-run and DISPLAY is unset; where the host allows it, the Xvfb
+#   command line and the X root pointer position are recorded too (evidence/pointer.json, evidence/summary.json).
+# ─────────────────────────────────────────────────────────────────────────────
+name: d72 probes
+
+on:
+  push:
+    branches:
+      - hunt/d72-probes
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Engine and GeoIP downloads go through the release API with this token (anonymous requests share a per-address limit).
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  # The Ubuntu packages of the Linux leg, from Ubuntu's archive once per runner image and list (linux-deps.yml), never by the probe.
+  linux-deps-hunt:
+    name: linux-deps-hunt
+    uses: ./.github/workflows/linux-deps.yml
+    with:
+      name: hunt
+      packages: xvfb
+      playwright_wrapper_ref: ${{ github.sha }}
+
+  probe:
+    name: probe (${{ matrix.os }})
+    needs: linux-deps-hunt
+    if: ${{ !cancelled() && needs.linux-deps-hunt.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 30
+    # TEMP and TMP on D:\a\_temp (the runner's temp folder): the Firefox profiles land in TEMP and on C: they saturate the disk.
+    env:
+      TEMP: ${{ startsWith(matrix.os, 'windows') && 'D:\a\_temp' || '/tmp' }}
+      TMP: ${{ startsWith(matrix.os, 'windows') && 'D:\a\_temp' || '/tmp' }}
+    # On Windows GitHub runs `run:` blocks with PowerShell by default; every block here is bash.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { fetch-depth: 1 }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: '3.11' }
+      - name: Install the wrapper of this tag (0.61.0) and the pinned Playwright
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip install "playwright==$(cat scripts/playwright_pin.txt)"
+      - name: The Linux packages (the run's linux-deps-hunt job, no mirror)
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.linux-deps-hunt.outputs.artifact }}
+          path: /tmp/linux-deps
+      - name: System deps (xvfb + Firefox runtime libs; the repository of the linux-deps-hunt job)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          # The run's linux-deps repository and nothing else: apt reads only its sources list and lists folder, the files are already in apt's archives,
+          # and the roots are installed by name with --no-download: a package the repository does not hold is named here and red, never fetched.
+          read -r OS VER < /tmp/linux-deps/image.txt
+          echo "the repository was read on $OS $VER; this runner is $ImageOS $ImageVersion"
+          sudo mkdir -p /tmp/linux-deps-apt/lists/partial /tmp/linux-deps-apt/parts
+          echo "deb [trusted=yes] file:/tmp/linux-deps ./" | sudo tee /tmp/linux-deps-apt/sources.list >/dev/null
+          APT="-o Dir::Etc::SourceList=/tmp/linux-deps-apt/sources.list -o Dir::Etc::SourceParts=/tmp/linux-deps-apt/parts -o Dir::State::Lists=/tmp/linux-deps-apt/lists -o Acquire::Languages=none"
+          sudo apt-get $APT update
+          sudo cp /tmp/linux-deps/*.deb /var/cache/apt/archives/
+          sudo apt-get $APT install -y --no-download --no-install-recommends $(cat /tmp/linux-deps/roots.txt)
+      - name: python-xlib (Linux, best effort, to read the root pointer of the wrapper's Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install python-xlib || echo "::warning::python-xlib not installed, the root pointer is not sampled"
+      - name: Fetch the published firefox binary
+        run: echo "FF=$(python -m invisible_playwright fetch | tail -1)" >> "$GITHUB_ENV"
+      - name: The probes (no xvfb-run and DISPLAY unset, so the wrapper starts its own private Xvfb)
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -u
+          unset DISPLAY
+          echo "DISPLAY is ${DISPLAY-unset}; engine binary $FF"
+          mkdir -p evidence
+          python -u scripts/hunt_d72_probes.py --out evidence
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: d72-probes-${{ matrix.os }}
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 14
