@@ -9,7 +9,7 @@ the paths and the same footprint document) run on a browser nobody drives: a ret
 no Juggler), closed the way a user closes it (WM_CLOSE to its window). A discarded warm-up launch first, then `--launches` measured ones. Retail has no seed: the launches are
 numbered from 0.
 
-`derive` reads the A/B verdict of a candidate run (`diff.json`) and that capture, and writes one declared row for each difference that retail windowed ALSO shows, the sides the other
+`derive` (`--hidden-desktop` for the capture made on the core's hidden desktop, whose rows carry the reason "hidden desktop") reads the A/B verdict of a candidate run (`diff.json`) and that capture, and writes one declared row for each difference that retail windowed ALSO shows, the sides the other
 way round included: a difference is explained when the candidate has the path (or the kind of process) exactly when retail windowed has it. A difference that retail windowed
 does not show stays undeclared and is listed. Each row carries its source: the path of the capture, the run that made it and the sha256 of the xul.dll of the retail build.
 """
@@ -33,12 +33,16 @@ sys.path.insert(0, str(HERE.parent / "tests"))
 import ci_ab_host as host  # noqa: E402
 
 REASON = "real window, decided 01/12"
-#: Differences that are the cost of the HIDDEN DESKTOP the headless-less candidate runs on, not of having a real window: never declared under REASON, whatever retail windowed shows. The
-#: sandbox broker opens c:\windows\fonts only at content level >= 8 (sandboxBroker.cpp:1219-1224) and the core sets level 4 there (prefs.py:1981-1983); the jump list
-#: (recent\customdestinations) is built for a window the user can see. They are listed apart from the rows.
+#: The reason of a row whose source is the retail capture made on the HIDDEN DESKTOP the core creates (`--hidden-desktop`): the difference is the desktop's, not the window's.
+REASON_HIDDEN = "hidden desktop"
+#: The capture of retail on the core's hidden desktop says so in its `mode` (the recorder of RetailCaptures); a capture made without it is the real window's.
+HIDDEN_MODE = "hidden desktop"
+#: Differences that are never declared, whichever capture shows them: c:\windows\fonts is the SANDBOX LEVEL, not the desktop. The sandbox broker opens it only at content level >= 8
+#: (sandboxBroker.cpp:1219-1224) and the core sets level 4 there (prefs.py:1981-1983); retail on the same hidden desktop reads it 3/3 (run 46903007316), so no desktop explains our
+#: miss. It comes back with the sandbox fix. It is listed apart from the rows. (The jump list is not here: retail on the hidden desktop reads it 0/3, as the candidate does, run
+#: 46903007316 against 3/3 on the normal desktop, run 46900013043; it is a row of the hidden-desktop capture.)
 HIDDEN_DESKTOP = {
-    ("file", "c:\\windows\\fonts"): "c:\\windows\\fonts is opened by the sandbox broker only at content level >= 8 (sandboxBroker.cpp:1219-1224); the hidden desktop runs level 4",
-    ("file", host.PROFILE_PLACEHOLDER + "\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"): "the jump list of the hidden desktop (WindowsJumpLists.sys.mjs), not of a window",
+    ("file", "c:\\windows\\fonts"): "c:\\windows\\fonts is opened by the sandbox broker only at content level >= 8 (sandboxBroker.cpp:1219-1224); the hidden desktop runs level 4, and retail reads it on that desktop",
 }
 RETAIL_LABEL = "retail"
 #: What a fresh profile of a retail Firefox does that a user's does not repeat and that is no trace of a window: the welcome page and the default-browser question. They are written in the
@@ -280,9 +284,13 @@ def source_of(document: dict, capture_path: str) -> dict:
             "installer_sha256": build.get("sha256") or build.get("installer_sha256"), "build_id": build.get("build_id") or build.get("buildid")}
 
 
-def derive(diff: dict, document: dict, capture_path: str, os_name: str = "windows", user_root: str | None = None) -> tuple:
+def derive(diff: dict, document: dict, capture_path: str, os_name: str = "windows", user_root: str | None = None, hidden_desktop: bool = False) -> tuple:
     """`(rows, undeclared)`: one row for each leaf of `diff["differences"]` (the A/B verdict of a candidate) whose two sides are the same in every seed it differs in and that retail
-    windowed explains (the candidate has the path or the kind exactly when retail has it in every measured launch); the others, with what retail does, are `undeclared`."""
+    windowed explains (the candidate has the path or the kind exactly when retail has it in every measured launch); the others, with what retail does, are `undeclared`.
+    `hidden_desktop` says the capture is retail on the core's hidden desktop: its rows carry REASON_HIDDEN, and a capture is refused when its `mode` and this flag disagree."""
+    if hidden_desktop != str(document.get("mode") or "").startswith(HIDDEN_MODE):
+        raise ValueError("the capture %s a hidden-desktop capture: the reason of its rows cannot be %r" % ("is not" if hidden_desktop else "is", REASON_HIDDEN if hidden_desktop else REASON))
+    reason = REASON_HIDDEN if hidden_desktop else REASON
     retail = retail_state(document)
     full = retail["launches"]
     if not full:
@@ -311,14 +319,14 @@ def derive(diff: dict, document: dict, capture_path: str, os_name: str = "window
                                    if seen in (0, full) else "retail windowed has it in %d of %d launches" % (seen, full)))
             continue
         rows.append({"id": "%s-%s" % (category, _slug(name)), "os": os_name, "category": category, "name": name, "published": published, "candidate": candidate,
-                     "reason": REASON, "source": source_of(document, capture_path)})
+                     "reason": reason, "source": source_of(document, capture_path)})
     return rows, undeclared
 
 
 def derive_command(args) -> int:
     diff = json.loads(args.diff.read_text(encoding="utf-8"))
     document = json.loads(args.retail.read_text(encoding="utf-8"))
-    rows, undeclared = derive(diff, document, args.capture, user_root=args.user_root)
+    rows, undeclared = derive(diff, document, args.capture, user_root=args.user_root, hidden_desktop=args.hidden_desktop)
     print("%d rows derived, %d differences retail windowed does not show (left undeclared)" % (len(rows), len(undeclared)))
     for row in rows:
         print("ROW %s: published %s, candidate %s" % (row["id"], row["published"], row["candidate"]))
@@ -349,6 +357,7 @@ def main(argv=None) -> int:
     d.add_argument("--capture", required=True, help="the path of the capture in RetailCaptures")
     d.add_argument("--expected", type=Path, default=host.EXPECTED_FILE)
     d.add_argument("--user-root", default=None, help="the folder that holds the profile folders on the machine of the A/B run, when its diff.json does not say (user_root)")
+    d.add_argument("--hidden-desktop", action="store_true", help="the capture is retail on the core's hidden desktop (its mode says so): the rows carry the reason %r" % REASON_HIDDEN)
     d.add_argument("--write", action="store_true")
     args = ap.parse_args(argv)
     return capture(args) if args.cmd == "retail" else derive_command(args)

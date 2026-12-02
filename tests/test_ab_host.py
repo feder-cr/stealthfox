@@ -242,12 +242,21 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 # -
 # The declared differences.
 
-def test_the_file_declares_only_the_differences_retail_windowed_also_shows_each_with_its_source_and_the_row_of_the_test_is_by_kind():
+def test_the_file_declares_the_seven_of_the_real_window_and_the_three_of_the_hidden_desktop_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
     rows = host.load_expected()
-    assert len(rows) == 7 and {r["os"] for r in rows} == {"windows"} and {r["reason"] for r in rows} == {"real window, decided 01/12"}, "the published engine is the 70, which does not spawn gfxtest: no Linux row"
-    assert {(r["published"], r["candidate"]) for r in rows} == {("absent", "present")} and sorted(r["category"] for r in rows) == ["file"] * 6 + ["proc"]
-    assert all(r["source"]["run_id"] == "46900013043" and len(r["source"]["xul_sha256"]) == 64 and r["source"]["capture"].endswith("footprint-retail.json") for r in rows)
-    assert not {r["name"] for r in rows} & {"c:\\windows\\fonts", "<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"}, "the costs of the hidden desktop are never declared"
+    assert len(rows) == 10 and {r["os"] for r in rows} == {"windows"} and {r["reason"] for r in rows} == {"real window, decided 01/12", "hidden desktop"}, "the published engine is the 70, which does not spawn gfxtest: no Linux row"
+    window = [r for r in rows if r["reason"] == "real window, decided 01/12"]
+    hidden = [r for r in rows if r["reason"] == "hidden desktop"]
+    assert len(window) == 7 and len(hidden) == 3
+    assert {(r["published"], r["candidate"]) for r in window} == {("absent", "present")} and sorted(r["category"] for r in window) == ["file"] * 6 + ["proc"]
+    assert all(r["source"]["run_id"] == "46900013043" and len(r["source"]["xul_sha256"]) == 64 and r["source"]["capture"].endswith("footprint-windowed/2026-12-02/footprint-retail.json") for r in window)
+    assert sorted((r["name"], r["published"], r["candidate"]) for r in hidden) == sorted([
+        ("c:\\windows\\system32\\msctfmonitor.dll", "absent", "present"), ("c:\\windows\\system32\\msutb.dll", "absent", "present"),
+        ("<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations", "present", "absent")])
+    assert all(r["category"] == "file" and r["source"]["run_id"] == "46903007316" and len(r["source"]["xul_sha256"]) == 64
+               and r["source"]["capture"].endswith("footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json") for r in hidden)
+    assert {r["source"]["xul_sha256"] for r in rows} == {"fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29"}, "the same retail xul.dll in both captures"
+    assert not {r["name"] for r in rows} & {"c:\\windows\\fonts"}, "the fonts folder is the sandbox level: never declared"
     assert [(e["id"], e["os"], e["category"], e["name"]) for e in expected()] == [("gfxtest-69", "linux", "proc", "gfxtest")]
 
 
@@ -4004,14 +4013,16 @@ CAPTURE = "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12
 TEST_ROOT = "x:\\home-root"  # not a form of any real profile folder: the root a recording run says is passed in, never typed as a path of this machine
 
 
-def a_retail_capture(files=(), kinds=None, launches=3, partial=()):
-    """The document `retail` writes: `launches` measured launches, each with `files` and `kinds` (a path of `partial` only in the first launch)."""
+def a_retail_capture(files=(), kinds=None, launches=3, partial=(), mode=None):
+    """The document `retail` writes: `launches` measured launches, each with `files` and `kinds` (a path of `partial` only in the first launch); `mode` is what the capture on the core's
+    hidden desktop says (`hidden desktop: ...`), none for the real window's."""
     seeds = []
     for index in range(launches):
         have = list(WIN_FILES) + [f for f in files if f not in partial or index == 0]
         seeds.append(seed_footprint(index, kinds=kinds or WIN_KINDS, files=have))
     return {"format": host.FORMAT, "engine": "retail windowed", "platform": "win32", "seeds": seeds, "problems": [], "xul_sha256": "a" * 64,
-            "run": {"id": "123456", "sha": "b" * 40}, "build": {"sha256": "c" * 64, "build_id": "20261022150525"}, "user_root": TEST_ROOT}
+            "run": {"id": "123456", "sha": "b" * 40}, "build": {"sha256": "c" * 64, "build_id": "20261022150525"}, "user_root": TEST_ROOT,
+            **({"mode": mode} if mode else {})}
 
 
 def a_candidate_diff(candidate_files, candidate_kinds=None, published_files=None):
@@ -4096,13 +4107,47 @@ def test_a_path_only_the_published_engine_reads_is_a_row_only_when_retail_window
     assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + only_published] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"]
 
 
-def test_the_costs_of_the_hidden_desktop_are_never_declared_as_the_real_window_even_when_retail_windowed_shows_them():
-    jump = TEST_ROOT + "\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
-    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS, jump])
-    for shown in ([], [FONTS, jump]):
-        rows, undeclared = retail.derive(report, a_retail_capture(files=shown), CAPTURE)
-        assert rows == [] and sorted(u["leaf"] for u in undeclared) == sorted(["file." + FONTS, "file." + jump])
-        assert all(u["cost"] == "hidden-desktop" and "hidden desktop" in u["why"] for u in undeclared)
+JUMP_LIST = TEST_ROOT + "\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
+HIDDEN_MODE = "hidden desktop: invisible_core._headless.make_virtual_display() of the published core"
+MSCTFMONITOR = "c:\\windows\\system32\\msctfmonitor.dll"
+MSUTB = "c:\\windows\\system32\\msutb.dll"
+
+
+def test_the_fonts_folder_is_never_declared_whichever_capture_shows_it_it_is_the_sandbox_level_and_not_the_desktop():
+    assert list(retail.HIDDEN_DESKTOP) == [("file", FONTS)], "the jump list left the refusal list: retail on the hidden desktop reads it 0/3 (run 46903007316) against 3/3 on the normal desktop (run 46900013043)"
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS])
+    for shown in ([], [FONTS]):
+        for mode, hidden in ((None, False), (HIDDEN_MODE, True)):
+            rows, undeclared = retail.derive(report, a_retail_capture(files=shown, mode=mode), CAPTURE, hidden_desktop=hidden)
+            assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + FONTS]
+            assert undeclared[0]["cost"] == "hidden-desktop" and "sandbox" in undeclared[0]["why"]
+
+
+def test_what_retail_shows_on_the_hidden_desktop_is_a_row_with_the_reason_hidden_desktop_in_both_directions_for_a_file():
+    report, published, candidate = a_candidate_diff(WIN_FILES + [MSCTFMONITOR, MSUTB], published_files=WIN_FILES + [JUMP_LIST])
+    document = a_retail_capture(files=[MSCTFMONITOR, MSUTB], mode=HIDDEN_MODE)
+    rows, undeclared = retail.derive(report, document, CAPTURE, hidden_desktop=True)
+    assert undeclared == [] and {r["reason"] for r in rows} == {"hidden desktop"}
+    assert {(r["name"], r["published"], r["candidate"]) for r in rows} == {
+        (MSCTFMONITOR, "absent", "present"), (MSUTB, "absent", "present"),
+        ("<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations", "present", "absent")}
+    again = judge(published, candidate, expected=rows)
+    assert again["stale"] == [] and again["differences"] == [] and len({d["leaf"] for d in again["declared"]}) == 3
+
+
+def test_the_jump_list_the_candidate_lacks_stays_undeclared_where_retail_has_it_whichever_the_desktop():
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [JUMP_LIST])
+    for mode, hidden in ((None, False), (HIDDEN_MODE, True)):
+        rows, undeclared = retail.derive(report, a_retail_capture(files=[JUMP_LIST], mode=mode), CAPTURE, hidden_desktop=hidden)
+        assert rows == [] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"] and undeclared[0]["retail_launches_with_it"] == "3/3"
+
+
+def test_the_reason_of_a_row_is_the_captures_own_a_hidden_desktop_capture_is_never_a_real_window_and_the_other_way_round():
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    with pytest.raises(ValueError, match="hidden-desktop capture"):
+        retail.derive(report, a_retail_capture(files=[DWMAPI], mode=HIDDEN_MODE), CAPTURE)
+    with pytest.raises(ValueError, match="hidden-desktop capture"):
+        retail.derive(report, a_retail_capture(files=[DWMAPI]), CAPTURE, hidden_desktop=True)
 
 
 def test_a_path_retail_windowed_has_in_some_launches_only_is_left_undeclared_whichever_way_it_goes():
@@ -4131,6 +4176,19 @@ def test_derive_writes_the_rows_into_the_expected_file_and_replaces_a_row_of_the
     assert retail.main(argv) == 0
     written = host.load_expected(paths["expected"])
     assert [r["id"] for r in written] == ["file-c-windows-system32-dwmapi-dll"] and "old" not in written[0] and written[0]["source"]["capture"] == CAPTURE
+
+
+def test_derive_with_hidden_desktop_writes_rows_with_that_reason_and_refuses_a_capture_that_is_not_one(tmp_path):
+    report, _p, _c = a_candidate_diff(WIN_FILES + [MSUTB])
+    paths = {"diff": tmp_path / "diff.json", "retail": tmp_path / "retail.json", "expected": tmp_path / "expected.json"}
+    paths["diff"].write_text(json.dumps(report), encoding="utf-8")
+    paths["retail"].write_text(json.dumps(a_retail_capture(files=[MSUTB], mode=HIDDEN_MODE)), encoding="utf-8")
+    paths["expected"].write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    argv = ["derive", "--diff", str(paths["diff"]), "--retail", str(paths["retail"]), "--capture", CAPTURE, "--expected", str(paths["expected"]), "--write"]
+    with pytest.raises(ValueError, match="hidden-desktop capture"):
+        retail.main(argv)
+    assert retail.main(argv + ["--hidden-desktop"]) == 0
+    assert [(r["name"], r["reason"]) for r in host.load_expected(paths["expected"])] == [(MSUTB, "hidden desktop")]
 
 
 def test_the_capture_runs_a_warm_up_and_the_measured_launches_and_names_what_it_ran(tmp_path, monkeypatch):

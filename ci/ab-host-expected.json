@@ -112,6 +112,54 @@
         "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
         "build_id": "20261022150525"
       }
+    },
+    {
+      "id": "file-profile-appdata-roaming-microsoft-windows-recent-customdestinations",
+      "os": "windows",
+      "category": "file",
+      "name": "<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "hidden desktop",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+        "run_id": "46903007316",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-msctfmonitor-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\msctfmonitor.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "hidden desktop",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+        "run_id": "46903007316",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-msutb-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\msutb.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "hidden desktop",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+        "run_id": "46903007316",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
     }
   ]
 }
