@@ -160,6 +160,37 @@
         "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
         "build_id": "20261022150525"
       }
+    },
+    {
+      "id": "file-engine-systemresources-firefox-exe-mun",
+      "os": "windows",
+      "category": "file",
+      "name": "<engine>\\systemresources\\firefox.exe.mun",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only: our firefox.exe differs from retail's in its resources (Nightly branding); no page reads them",
+      "source": {
+        "declared": "by hand: not derived by scripts/ci_ab_retail.py, which refuses a path retail windowed does not read",
+        "ours": {
+          "run_id": "46941424205",
+          "what": "the ab_host footprint of the r6c candidate: the loader opens <engine>\\systemresources\\firefox.exe.mun"
+        },
+        "retail": [
+          {
+            "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+            "run_id": "46900013043",
+            "launches_with_it": "0/3"
+          },
+          {
+            "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+            "run_id": "46903007316",
+            "launches_with_it": "0/3"
+          }
+        ],
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
     }
   ]
 }

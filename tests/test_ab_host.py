@@ -242,12 +242,14 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 # -
 # The declared differences.
 
-def test_the_file_declares_the_seven_of_the_real_window_and_the_three_of_the_hidden_desktop_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
+def test_the_file_declares_the_seven_of_the_real_window_the_three_of_the_hidden_desktop_and_the_one_of_the_host_by_hand_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
     rows = host.load_expected()
-    assert len(rows) == 10 and {r["os"] for r in rows} == {"windows"} and {r["reason"] for r in rows} == {"real window, decided 01/12", "hidden desktop"}, "the published engine is the 70, which does not spawn gfxtest: no Linux row"
+    host_only_reason = "host only: our firefox.exe differs from retail's in its resources (Nightly branding); no page reads them"
+    assert len(rows) == 11 and {r["os"] for r in rows} == {"windows"} and {r["reason"] for r in rows} == {"real window, decided 01/12", "hidden desktop", host_only_reason}, "the published engine is the 70, which does not spawn gfxtest: no Linux row"
     window = [r for r in rows if r["reason"] == "real window, decided 01/12"]
     hidden = [r for r in rows if r["reason"] == "hidden desktop"]
-    assert len(window) == 7 and len(hidden) == 3
+    by_hand = [r for r in rows if r["reason"] == host_only_reason]
+    assert (len(window), len(hidden), len(by_hand)) == (7, 3, 1), "7 + 3 + 1: the count of each reason is pinned, so a row cannot be added under a reason in silence"
     assert {(r["published"], r["candidate"]) for r in window} == {("absent", "present")} and sorted(r["category"] for r in window) == ["file"] * 6 + ["proc"]
     assert all(r["source"]["run_id"] == "46900013043" and len(r["source"]["xul_sha256"]) == 64 and r["source"]["capture"].endswith("footprint-windowed/2026-12-02/footprint-retail.json") for r in window)
     assert sorted((r["name"], r["published"], r["candidate"]) for r in hidden) == sorted([
@@ -255,8 +257,14 @@ def test_the_file_declares_the_seven_of_the_real_window_and_the_three_of_the_hid
         ("<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations", "present", "absent")])
     assert all(r["category"] == "file" and r["source"]["run_id"] == "46903007316" and len(r["source"]["xul_sha256"]) == 64
                and r["source"]["capture"].endswith("footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json") for r in hidden)
+    # the one row declared BY HAND (not derived: scripts/ci_ab_retail.py derive refuses a path that retail windowed does not read): the resources of our own firefox.exe, in the folder the engine is staged in
+    (mun,) = by_hand
+    assert (mun["category"], mun["name"], mun["published"], mun["candidate"]) == ("file", "<engine>\\systemresources\\firefox.exe.mun", "absent", "present"), "the leaf is the normalised one (host.normalise_leaf), absent in the published engine"
+    assert host.normalise_leaf("d:\\a\\_temp\\ab-host\\engine\\systemresources\\firefox.exe.mun") == mun["name"]
+    assert "by hand" in mun["source"]["declared"] and mun["source"]["ours"]["run_id"] == "46941424205"
+    assert {(c["run_id"], c["launches_with_it"]) for c in mun["source"]["retail"]} == {("46900013043", "0/3"), ("46903007316", "0/3")}, "retail reads it 0 times in 3 launches in both captures"
     assert {r["source"]["xul_sha256"] for r in rows} == {"fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29"}, "the same retail xul.dll in both captures"
-    assert not {r["name"] for r in rows} & {"c:\\windows\\fonts"}, "the fonts folder is the sandbox level: never declared"
+    assert not {r["name"] for r in rows} & {"c:\\windows\\fonts"}, "the fonts folder is opened as retail opens it: nothing to declare"
     assert [(e["id"], e["os"], e["category"], e["name"]) for e in expected()] == [("gfxtest-69", "linux", "proc", "gfxtest")]
 
 
@@ -3877,6 +3885,18 @@ def test_the_row_of_the_old_direction_still_means_published_present_candidate_ab
     row.pop("published"), row.pop("candidate")
     assert judge(footprint(), a_candidate_without_gfxtest(), expected=[row])["verdict"] == "green"
     assert judge(a_candidate_without_gfxtest(), footprint(), expected=[row])["verdict"] == "red"
+
+
+def test_the_row_of_the_file_for_the_resources_of_our_firefox_exe_covers_that_leaf_and_is_stale_when_it_does_not_show():
+    rows = [r for r in host.load_expected() if r["id"] == "file-engine-systemresources-firefox-exe-mun"]
+    assert len(rows) == 1
+    published, candidate = windows_with_window_files(RUN_TEMP_MUN)
+    report = judge(published, candidate, expected=rows)
+    assert report["verdict"] == "green", report["problems"]
+    assert [d["leaf"] for d in report["declared"]] == ["file." + RUN_TEMP_MUN] * len(SEEDS) and report["stale"] == []
+    absent = judge(*windows_with_window_files(), expected=rows)
+    assert absent["verdict"] == "red" and absent["stale"] == [rows[0]["id"]], "a row that does not show in the run is stale"
+    assert judge(published, candidate, expected=[])["verdict"] == "red", "undeclared it is a difference"
 
 
 def test_a_file_row_covers_the_leaf_of_a_path_by_its_normalised_spelling_and_nothing_else():
