@@ -18,6 +18,8 @@ assertions check, for the RegExp and the Date as for the others.
 """
 from __future__ import annotations
 
+import html
+import json
 import threading
 from collections import namedtuple
 from http.server import BaseHTTPRequestHandler
@@ -60,11 +62,13 @@ Object.defineProperty(Error.prototype, 'stack', {get() { window.__errHits.stack+
 
 BLANK_PAGE = b"<!doctype html><title>blank</title>"
 
-#: The page of the handle reads: an iframe of the same origin (its own document), a visible block, a block far below the fold (a scroll is needed to see it) and a button there.
-TARGETS_PAGE = b"""<!doctype html><title>targets</title>
-<style>body {margin: 0} #low {position: absolute; top: 3000px; left: 10px; width: 100px; height: 30px}
-#btn {position: absolute; top: 3400px; left: 10px; width: 100px; height: 30px}</style>
-<iframe id="f" srcdoc="<!doctype html><p id=inner>in</p>" style="width: 200px; height: 100px"></iframe>
+#: The page of the handle reads, without its plant script (`TARGETS_PAGE`, built after `PLANT`, fills `{plant}` and `{frame}`): an iframe of the same origin (its own
+#: document, whose `srcdoc` is `{frame}`), a visible block, a block far below the fold (a scroll is needed to see it) and a button there.
+_TARGETS_BODY = """<!doctype html><title>targets</title>
+<style>body {{margin: 0}} #low {{position: absolute; top: 3000px; left: 10px; width: 100px; height: 30px}}
+#btn {{position: absolute; top: 3400px; left: 10px; width: 100px; height: 30px}}</style>
+{plant}
+<iframe id="f" srcdoc="{frame}" style="width: 200px; height: 100px"></iframe>
 <div id="outer">outer</div><div id="low">low</div><button id="btn">go</button>"""
 
 #: The four logs of the page, in this order: the classification of Juggler goes through an object, a RegExp, a Date and an array.
@@ -202,6 +206,9 @@ def test_the_getters_of_an_object_passed_to_an_exposed_function_are_read_as_the_
 #: (the control: 1 when the getter works, the proof that a count of 0 later is not a plant that never took). The getter hands back what the property gave (the
 #: native accessor or value found on the prototype chain, nothing for a name the page cannot see) so the page keeps working; the reads are reset to 0 after the control.
 #: A property shadowed on the INSTANCE is what a chrome script holding the element WITHOUT an Xray would read; an Xray reads the native one and the page counts nothing.
+#: It must run in the PAGE's own realm (`window.__plant`, see `PLANT_SCRIPT`): `page.evaluate` runs in the caller's world, a sandbox (juggler/content/FrameTree.js),
+#: where the hybrid Xray resolves a name that a standard level knows to the native accessor (StealthHybridXray.cpp:138-185), so a getter planted there is never the
+#: one the page reads (a control of 0 for `innerWidth`, `ownerDocument`...; 1 only for the names no standard level knows, such as `getBoxQuads`, `browsingContext`, `nodePrincipal`).
 PLANT = """(targets) => {
   window.__reads = {};
   const control = {};
@@ -225,6 +232,19 @@ PLANT = """(targets) => {
   }
   return control;
 }"""
+
+#: The plant as the page's own script: `window.__plant(text)` takes the targets as JSON text (a string crosses the worlds as it is; the page parses it) and returns
+#: the control as JSON text. The client calls it with `page.evaluate("t => window.__plant(t)", text)` and reads the control back with `json.loads`.
+PLANT_SCRIPT = "<script>window.__plant = (text) => JSON.stringify((%s)(JSON.parse(text)));</script>" % PLANT
+
+#: The page of the handle reads, with the plant in its own script and in the script of its iframe (each document has its own `window.__plant` and `window.__reads`).
+TARGETS_PAGE = _TARGETS_BODY.format(plant=PLANT_SCRIPT, frame=html.escape("<!doctype html>%s<p id=inner>in</p>" % PLANT_SCRIPT, quote=True)).encode("utf-8")
+
+
+def plant_in_page(frame, targets):
+    """Runs the plant IN THE PAGE of `frame` (its own `window.__plant`), so the page's own read of a planted property is the one counted; returns the control."""
+    return json.loads(frame.evaluate("t => window.__plant(t)", json.dumps(targets)))
+
 
 Case = namedtuple("Case", "id block call plants")
 
@@ -266,7 +286,8 @@ def invisible(firefox_binary):
 def test_a_client_call_on_a_handle_reads_none_of_the_getters_the_page_planted(invisible, site, case):
     """Retail Firefox reads nothing of a page's element for an automation call. The page plants counting getters on the properties the block of PageAgent reads
     (instance properties, which a chrome script without an Xray would read and which the page can count), the client makes the call on a handle it held BEFORE the
-    plant, and every counter must still be 0. A control first: the page reads each planted property once, and each must have counted 1."""
+    plant, and every counter must still be 0. A control first: the page reads each planted property once, and each must have counted 1. The page plants (its own
+    `window.__plant`, in the page and in the iframe), so the read that is counted is the page's own, not one made through the client's world."""
     page = invisible.new_context().new_page()
     page.goto(site.url + "targets", wait_until="load")
     handles = {sel: page.query_selector(sel) for sel in ("#f", "#outer", "#low", "#btn")}
@@ -276,7 +297,7 @@ def test_a_client_call_on_a_handle_reads_none_of_the_getters_the_page_planted(in
 
     controls = {}
     for frame_key, targets in case.plants:
-        for key, count in where[frame_key].evaluate(PLANT, targets).items():
+        for key, count in plant_in_page(where[frame_key], targets).items():
             controls["%s:%s" % (frame_key, key)] = count
     assert all(count == 1 for count in controls.values()), "the planted getters did not count one read by the page itself: %r (case %s)" % (controls, case.id)
 
