@@ -2295,6 +2295,13 @@ def with_system(fp, per_launch):
     return fp
 
 
+def _no_declared_differences(tmp_path):
+    """A unit case hands in its own declared differences (none), never the rows of the real ci/ab-host-expected.json."""
+    path = tmp_path / "no-declared-differences.json"
+    path.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    return path
+
+
 def win(engine="firefox-68", **kw):
     return footprint(engine, platform="win32", **kw)
 
@@ -2316,7 +2323,7 @@ def test_the_ab_passes_the_other_run_of_the_68_to_the_judge(tmp_path, monkeypatc
     monkeypatch.setattr(host, "run_stock_control", lambda leg, out: {"stock": True})
     real = host.judge
     monkeypatch.setattr(host, "judge", lambda a, b, **kw: seen.update(kw) or real(a, b, **kw))
-    host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", [11, 12])
+    host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", [11, 12], expected_file=_no_declared_differences(tmp_path))
     assert seen["also_68"][0]["engine"] == "again"
 
 
@@ -3958,7 +3965,7 @@ def test_the_candidate_is_launched_from_its_own_venv_with_the_pin_allowed_and_th
         return 0
 
     monkeypatch.setattr(host, "run_subprocess", fake_run)
-    host.ab(cand, Path("seal"), "linux-x86_64", tmp_path / "o", "firefox-70", [11, 12])
+    host.ab(cand, Path("seal"), "linux-x86_64", tmp_path / "o", "firefox-70", [11, 12], expected_file=_no_declared_differences(tmp_path))
     assert calls["firefox-70"] == {"python": "SET-PYTHON"} and calls["firefox-70 again"] == {"python": "SET-PYTHON"}
     assert calls["candidate"] == {"python": "CANDIDATE-PYTHON", "pin_allow": True}, "its own venv, and its core is core_ref's, which the wrapper of wrapper_ref may not pin"
 

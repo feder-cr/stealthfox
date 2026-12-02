@@ -259,7 +259,10 @@ def run_ab(tmp_path, monkeypatch, docs):
     monkeypatch.setattr(host, "run_subprocess", fake_run)
     monkeypatch.setattr(host, "FLOORS", SMALL)
     monkeypatch.setattr(host, "run_stock_control", lambda leg, out: {"stock": True})
-    return host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", list(SEEDS))
+    # A unit case hands in its own declared differences (none), never the rows of the real ci/ab-host-expected.json, which are stale against synthetic footprints.
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    return host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", list(SEEDS), expected_file=expected)
 
 
 def test_the_not_judged_list_is_a_file_of_its_own_next_to_the_verdict_of_the_a_a_and_of_the_a_b(tmp_path, monkeypatch):
