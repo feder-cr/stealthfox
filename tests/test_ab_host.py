@@ -4042,6 +4042,7 @@ def test_the_browser_parent_is_the_oldest_firefox_without_contentproc_that_names
                  P("firefox.exe", ["firefox.exe", "-profile", str(profile)], 5, 12), P("firefox.exe", ["firefox.exe", "-profile", str(profile)], 4, 13),
                  P("python.exe", ["python.exe", str(profile)], 0, 14)]
     assert retail.browser_parent_of(profile, processes) == 13
+    assert retail.browser_parents_of(profile, processes) == [13, 12], "the launcher and the browser it starts: the window is the younger one's, so the close is asked of both"
     assert retail.browser_parent_of(profile, processes[:2]) is None
 
 
