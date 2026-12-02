@@ -1,0 +1,111 @@
+{
+  "about": "The retail border, chrome and popup frame of the maximized window at scale 1.0 and 1.25, read from the 1920x1080 captures by scripts/extract_retail_window_formula.py; tests/_retail_window_formula.py applies them to any work area. Never edited by hand.",
+  "capture": {
+    "round": "2026-12-01-window-geometry-r12",
+    "run": "https://github.com/oss-invisible/core/actions/runs/46545487209",
+    "retail_captures_commit": "ef2250dee8704d3023c36661e39ea9525fe41a04",
+    "browser": {
+      "firefox_version": "159.0",
+      "build_id": "20261022150525",
+      "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790"
+    }
+  },
+  "files": [
+    {
+      "path": "dpr1/1920x1080/a/raw.json",
+      "sha256": "1e4413e6e06ff1a8fc49eba8d87cd2c1e3642550bd67242fcd8ebd03777baf6a"
+    },
+    {
+      "path": "dpr1/1920x1080/b/raw.json",
+      "sha256": "ee2d4d2b60dea8e56450fca62446a5c3135e358b6f47ead030b55eea174a35a8"
+    },
+    {
+      "path": "dpr1.25/1920x1080/a/raw.json",
+      "sha256": "440d03adc9782905764e34e983c202f816d79059e81f298316e7a0d9d19f29ab"
+    },
+    {
+      "path": "dpr1.25/1920x1080/b/raw.json",
+      "sha256": "4110bbc9b49f5f5c47b340b4a3e6f91328fe14f10247f888fbb301f9f3ff6f80"
+    }
+  ],
+  "scales": {
+    "1.0": {
+      "border": 8,
+      "ui": 85,
+      "popup_frame": [
+        16,
+        80
+      ],
+      "capture_case": {
+        "panel": "1920x1080",
+        "avail_css": [
+          1920,
+          1032
+        ],
+        "observed": {
+          "ow": 1936,
+          "oh": 1048,
+          "iw": 1920,
+          "ih": 947,
+          "sx": -8,
+          "sy": -8,
+          "mx": 0,
+          "my": 85
+        },
+        "popup_observed": {
+          "inner": [
+            1920,
+            968
+          ],
+          "outer": [
+            1936,
+            1048
+          ],
+          "screen": [
+            -8,
+            -8
+          ]
+        }
+      }
+    },
+    "1.25": {
+      "border": 9,
+      "ui": 106,
+      "popup_frame": [
+        14,
+        78
+      ],
+      "capture_case": {
+        "panel": "1920x1080",
+        "avail_css": [
+          1536,
+          816
+        ],
+        "observed": {
+          "ow": 1550,
+          "oh": 830,
+          "iw": 1536,
+          "ih": 731,
+          "sx": -7,
+          "sy": -7,
+          "mx": 0,
+          "my": 84.80000305175781
+        },
+        "popup_observed": {
+          "inner": [
+            1536,
+            752
+          ],
+          "outer": [
+            1550,
+            830
+          ],
+          "screen": [
+            -7,
+            -7
+          ]
+        }
+      }
+    }
+  }
+}

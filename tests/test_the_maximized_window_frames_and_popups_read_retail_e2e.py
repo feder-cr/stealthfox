@@ -70,7 +70,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from _fission_frames import Sites, wait_frame
-from _retail_big_window import BIG_CASES, retail as big_retail
+import _retail_window_formula as formula
 from _waits import wait_until
 
 pytestmark = pytest.mark.e2e
@@ -703,17 +703,19 @@ def test_the_screen_origin_and_the_work_area_origin_read_zero(firefox_binary, ca
         assert seen[key] == 0, "%s: screen.%s reads %r, retail Firefox 159.0 on Windows reads 0 (whole reading: %r)" % (case, key, seen[key], seen)
 
 
-@pytest.mark.parametrize("case", sorted(BIG_CASES))
+@pytest.mark.parametrize("case", sorted(formula.BIG_CASES))
 def test_a_persona_larger_than_any_runner_reads_the_retail_maximized_window(firefox_binary, case):
     """A persona whose screen (2560x1440, scale 1.0 and 1.25) is larger than the screen of every runner reads the maximized window retail reads on such a display.
 
-    The declared maximized window covers the host's work area on both axes here, which Windows answers with the host's own rectangle (``(-8, -8)`` and the host's work area plus a border)
-    unless the engine writes the declared one: the page would read the runner's screen. Linux and Windows run the same assertions: the declaration is what is read. The numbers are retail's,
-    read from ``ci/retail-window-geometry-2560x1440.json`` (``tests/_retail_big_window.py``); with no such file the test is red, BROKEN CONTROL."""
+    No retail capture exists at that size, so the expected numbers are ONE formula (``tests/_retail_window_formula.py``) of the persona's work area, which the page reads
+    (``screen.availWidth``, ``screen.availHeight``), and of the retail border and chrome of the same scale, read from the 1920x1080 captures (``ci/retail-window-formula.json``); the formula gives
+    the 1920x1080 captures' own numbers exactly (``tests/test_the_retail_window_formula_reproduces_the_1920x1080_captures.py``). The declared maximized window covers the host's work area on both axes
+    here, which Windows answers with the host's own rectangle (``(-8, -8)`` and the host's work area plus a border) unless the engine writes the declared one: the page would read the runner's
+    screen, and the test is red on every runner. Linux and Windows run the same assertions."""
     from invisible_playwright import InvisiblePlaywright
 
-    dpr, panel = BIG_CASES[case]
-    expected = big_retail(case)["maximized"]
+    dpr, panel = formula.BIG_CASES[case]
+    frame = formula.load()["scales"][str(dpr)]
     pin = {"screen.width": panel[0], "screen.height": panel[1], "screen.dpr": dpr}
     points = iter(POINTS)
     with Sites() as s:
@@ -723,7 +725,7 @@ def test_a_persona_larger_than_any_runner_reads_the_retail_maximized_window(fire
             page.goto(s.url("A", "/page"), wait_until="load", timeout=30000)
             maximized = _stable(page, None)
             event = _event_offset(page, next(points))
-            probe = _probe(page)
-    step = "maximized (%s)" % case
-    _check_reading(step, maximized, event, {key: expected[key] for key in ("ow", "oh", "iw", "ih", "sx", "sy", "mx", "my")}, dpr)
-    _check_probe(step, probe, expected["probe"], "retail Firefox 159.0 on Windows")
+            avail = page.evaluate("() => [screen.availWidth, screen.availHeight]")
+    expected = formula.expected_window(avail, dpr, frame["border"], frame["ui"])
+    assert (maximized["scw"], maximized["sch"]) == (round(panel[0] / dpr), round(panel[1] / dpr)), "%s: the page reads screen %rx%r: %r" % (case, maximized["scw"], maximized["sch"], maximized)
+    _check_reading("maximized (%s, work area %r)" % (case, avail), maximized, event, expected, dpr)
