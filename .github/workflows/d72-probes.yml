@@ -25,10 +25,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 # Engine and GeoIP downloads go through the release API with this token (anonymous requests share a per-address limit).
 env:
   GITHUB_TOKEN: ${{ github.token }}
