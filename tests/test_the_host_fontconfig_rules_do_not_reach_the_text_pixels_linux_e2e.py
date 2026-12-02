@@ -1,4 +1,4 @@
-"""The fontconfig rules of the user do not change a pixel of the text a page reads (e2e, Linux, a gate test that asserts the principle: same seed, same bytes).
+"""The fontconfig rules of the host do not change a pixel of the text a page reads (e2e, Linux, a gate test that asserts the principle: same seed, same bytes).
 
 Why Linux only: fontconfig exists only there. On Windows DirectWrite draws the text, with no rule of a user in between, so this test has no
 Windows form (the row of ``ci/required-suites.json`` says so: ``linux_only``).
@@ -8,10 +8,11 @@ The question. The engine draws a face with the parameters of its fontconfig patt
 reads their effect (``getImageData`` of a canvas with text). A value a page reads must not depend on the machine. The engine runs fontconfig on its
 own empty configuration: it reads no ``fonts.conf``, no rule, no cache folder and no GTK or Xft option, so every rule below must change nothing.
 
-How a rule enters. As a real user's does: through the user's own configuration, ``$XDG_CONFIG_HOME/fontconfig/fonts.conf`` (the system
-``fonts.conf`` includes it through ``conf.d/50-user.conf``), set in the environment of the test. Not through ``FONTCONFIG_FILE``: the core removes
-``FONTCONFIG_*`` and ``FC_*`` from the environment of the engine, so a rule given that way would never arrive, and a test built on it would be green
-for the wrong reason. ``XDG_CONFIG_HOME`` is not removed, and the test reads ``/proc/<pid>/environ`` of the engine's processes to show it did arrive.
+How a rule enters. As the rule of a host does, system-wide: ``/etc/fonts/local.conf``, the file the system ``fonts.conf`` includes for the rules of the
+administrator, written with ``sudo`` (the runner has it without a password) just before the launch and put back as it was (or removed, if there was
+none) when the launch ends, whatever its outcome. Not through the environment: the core owns ``XDG_CONFIG_HOME`` and ``XDG_CONFIG_DIRS`` and points
+both at empty folders of its own, and removes ``FONTCONFIG_*`` and ``FC_*``, so no variable the test sets can carry a rule to the engine, and a test
+built on one would be green for the wrong reason. The files of the system are where a host can still put a rule, and where the engine must not read it.
 
 What is drawn. One local page (http://127.0.0.1, a secure context, so ``crypto.subtle`` answers) draws ``fillText`` with the same seed in every launch:
 
@@ -26,9 +27,9 @@ What is drawn. One local page (http://127.0.0.1, a secure context, so ``crypto.s
 Each row returns the sha256 of the ``getImageData`` bytes, the number of pixels with R != G or G != B (subpixel anti-aliasing: grayscale text has
 none), the number of pixels that are not white (the text is there) and the width ``measureText`` gives.
 
-Seven launches, one engine, one seed, each with its own user ``fonts.conf``:
+Seven launches, one engine, one seed, each with its own ``/etc/fonts/local.conf``:
 
-  1. nothing: a ``fonts.conf`` with no rule (the rules of the machine, whatever they are);
+  1. nothing: a ``local.conf`` with no rule (the rules of the machine, whatever they are);
   2. ``rgba=none`` and ``lcdfilter=lcdnone`` (the runner's own rules say rgba=rgb: this is the other side of it);
   3. ``rgba=bgr``;
   4. ``embeddedbitmap=false``;
@@ -38,15 +39,14 @@ Seven launches, one engine, one seed, each with its own user ``fonts.conf``:
      mode="prepend_first" binding="strong">`` of a face every runner has (the engine builds exactly such a pattern for a generic family:
      FC_FAMILY = "system-ui", FC_SCALABLE, FC_LANG, then ``FcConfigSubstitute`` and ``FcFontSort``).
 
-Each is a separate configuration. Before each engine starts, ``fc-match`` runs in the same environment (the same ``XDG_CONFIG_HOME``) and says whether
-the rule is in force; a launch whose rule is not in force measures nothing and the test says so, and fails: a launch that measures nothing is not a pass
-(the raw lines are in ``result.json``). Why the system-ui rule did not take in the measurement of the old engine (run 45078210028): ``fc-match
+Each is a separate configuration. The positive control: before each engine starts, ``fc-match`` runs on the HOST, in the environment of the test process
+(less ``FONTCONFIG_*`` and ``FC_*``), and says whether the rule is in force; a launch whose rule is not in force measures nothing and the test says so,
+and fails: a launch that measures nothing is not a pass (the raw lines are in ``result.json``). Why the system-ui rule did not take in the measurement of the old engine (run 45078210028): ``fc-match
 system-ui`` PARSES its argument as a fontconfig name, in which ``-`` starts the size (``family-size``), so fontconfig matched the family ``system``
 and the rule on ``system-ui`` never fired. The test asks ``fc-match`` for ``system\\-ui`` (the hyphen escaped), which is the family the engine builds.
 
 The assertions:
-  * every launch has its rule in force in fontconfig itself and its ``XDG_CONFIG_HOME`` in the environment of an engine process, and every
-    row drew text (a blank canvas would equal any other);
+  * every launch has its rule in force in fontconfig itself (the host control above), and every row drew text (a blank canvas would equal any other);
   * every launch gives the same pixel hashes as launch 1, row by row, for the opaque canvas and for the default one;
   * with the rule on ``system-ui``, a page reads the same computed ``font-family`` and the same widths (canvas and layout, Latin and CJK) as in launch 1.
 
@@ -54,13 +54,15 @@ Red on the old engine (run 45078210028: ``rgba=none`` with ``lcdfilter=none`` ch
 rows on both canvases): the rules reach the face through the host's configuration. Green on the engine that runs fontconfig on its own empty one.
 
 Evidence, whatever the verdict: when ``RUNNER_TEMP`` is set the test writes ``result.json`` under ``$RUNNER_TEMP/invpw-evidence/fontconfig-rules/``: per
-launch, the configuration, the hashes and subpixel counts by row, the reads of ``system-ui``, what ``fc-match`` says and the environment seen in the engine's
-processes. A table is printed (launch by canvas: same or different from launch 1, subpixel pixels in total). A failure to write it never changes the outcome.
+launch, the configuration, the hashes and subpixel counts by row, the reads of ``system-ui``, what ``fc-match`` says and the ``FONTCONFIG_*`` / ``FC_*``
+variables seen in the engine's processes. A table is printed (launch by canvas: same or different from launch 1, subpixel pixels in total). A failure to
+write it never changes the outcome.
 
 Run: pytest tests/test_the_host_fontconfig_rules_do_not_reach_the_text_pixels_linux_e2e.py -m e2e -v -s
 """
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import os
@@ -98,7 +100,10 @@ HOST_FACE_CANDIDATES = [
     ("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf", "Liberation Serif"),
 ]
 
-#: name of the launch -> the rules, ``(property, kind, value)``. The user's ``fonts.conf`` of a launch holds them and nothing else.
+#: The system-wide file of the rules of a host; the system ``fonts.conf`` includes it.
+LOCAL_CONF = Path("/etc/fonts/local.conf")
+
+#: name of the launch -> the rules, ``(property, kind, value)``. The ``local.conf`` of a launch holds them and nothing else.
 LAUNCHES = [
     ("1_nothing", []),
     ("2_rgba_none_lcdnone", [("rgba", "const", "none"), ("lcdfilter", "const", "lcdnone")]),
@@ -203,7 +208,7 @@ def _evidence_dir():
 
 
 def _config_text(name: str, rules, host_family: str) -> str:
-    """The user's ``fonts.conf`` of a launch: its rules and nothing else (the system ``fonts.conf`` includes it)."""
+    """The ``/etc/fonts/local.conf`` of a launch: its rules and nothing else (the system ``fonts.conf`` includes it)."""
     parts = ['<?xml version="1.0"?>', '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">', "<fontconfig>"]
     if name == SYSTEM_UI_LAUNCH:
         # STRONG, and first: the face comes before ``system-ui`` and before every family the rules of the system add behind it.
@@ -221,11 +226,31 @@ def _config_text(name: str, rules, host_family: str) -> str:
     return "\n".join(parts) + "\n"
 
 
-def _fc_env(xdg_config_home: Path) -> dict:
-    """The environment ``fc-match`` runs in: the test's own, with the user's configuration folder of THIS launch, and without the variables the core strips."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("FONTCONFIG_", "FC_"))}
-    env["XDG_CONFIG_HOME"] = str(xdg_config_home)
-    return env
+def _fc_env() -> dict:
+    """The environment ``fc-match`` runs in: the test's own, without the variables the core strips."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(("FONTCONFIG_", "FC_"))}
+
+
+def _sudo(*argv: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+    """``sudo`` without a password prompt (``-n``): a runner without it fails here, loudly, and the test says so."""
+    return subprocess.run(["sudo", "-n", *argv], input=data, capture_output=True, timeout=60)
+
+
+@contextlib.contextmanager
+def _system_rule(text: str):
+    """``/etc/fonts/local.conf`` holds ``text`` inside the block; on the way out, whatever happened, the file is what it was before (or is removed, if there
+    was none). A host that cannot be written to is a failure of the test, never a launch without its rule."""
+    original = LOCAL_CONF.read_bytes() if LOCAL_CONF.is_file() else None
+    try:
+        done = _sudo("tee", str(LOCAL_CONF), data=text.encode("utf-8"))
+        assert done.returncode == 0, "cannot write %s with sudo: %s" % (LOCAL_CONF, done.stderr.decode("utf-8", "replace").strip())
+        yield
+    finally:
+        if original is None:
+            done = _sudo("rm", "-f", str(LOCAL_CONF))
+        else:
+            done = _sudo("tee", str(LOCAL_CONF), data=original)
+        assert done.returncode == 0, "cannot put %s back with sudo: %s" % (LOCAL_CONF, done.stderr.decode("utf-8", "replace").strip())
 
 
 def _fc_match(env: dict, pattern: str, fmt: str) -> str:
@@ -233,11 +258,11 @@ def _fc_match(env: dict, pattern: str, fmt: str) -> str:
     return done.stdout.strip()
 
 
-def _what_fontconfig_says(xdg_config_home: Path) -> dict:
-    """What fontconfig itself says in the environment of this launch (the host tool, not the browser): the value of each property, the raw ``fc-match -v``
-    lines of them, and the family it answers to ``system-ui`` (the pattern the engine builds)."""
+def _what_fontconfig_says() -> dict:
+    """What fontconfig itself says on the host with the rule of this launch in place (the host tool, not the browser): the value of each property, the raw
+    ``fc-match -v`` lines of them, and the family it answers to ``system-ui`` (the pattern the engine builds)."""
     out = {}
-    env = _fc_env(xdg_config_home)
+    env = _fc_env()
     try:
         for key in PROPERTIES:
             out[key] = _fc_match(env, "sans", "%%{%s}" % key)
@@ -252,7 +277,7 @@ def _what_fontconfig_says(xdg_config_home: Path) -> dict:
 
 
 def _rule_in_force(name: str, said: dict, base_said: dict, host_family: str) -> dict:
-    """The precondition of a launch, decided BEFORE its engine starts: does fontconfig, in the environment of this launch, apply the rule? A launch whose
+    """The precondition of a launch, decided BEFORE its engine starts: does fontconfig on the host apply the rule? A launch whose
     rule is not in force measures nothing (it would equal launch 1 whatever the engine does)."""
     problems, notes = [], []
     if "error" in said:
@@ -276,10 +301,9 @@ def _rule_in_force(name: str, said: dict, base_said: dict, host_family: str) -> 
     return {"ok": not problems, "problems": problems, "notes": notes}
 
 
-def _engine_environ(binary: str, xdg_config_home: Path) -> dict:
-    """``XDG_CONFIG_HOME`` and any ``FONTCONFIG_*`` in the environment of every process of the engine (``/proc/<pid>/environ``): the rule reaches the
-    engine only if the first is there with this launch's folder, and the core removes the second."""
-    seen = {"processes": 0, "with_the_config_home": 0, "fontconfig_variables": []}
+def _engine_environ(binary: str) -> dict:
+    """Evidence only: the processes of the engine seen in ``/proc`` and any ``FONTCONFIG_*`` / ``FC_*`` in their environment (the core removes them)."""
+    seen = {"processes": 0, "fontconfig_variables": []}
     try:
         real = os.path.realpath(binary)
         for entry in os.scandir("/proc"):
@@ -293,22 +317,19 @@ def _engine_environ(binary: str, xdg_config_home: Path) -> dict:
             except OSError:
                 continue
             seen["processes"] += 1
-            if env.get(b"XDG_CONFIG_HOME", b"").decode("utf-8", "replace") == str(xdg_config_home):
-                seen["with_the_config_home"] += 1
             seen["fontconfig_variables"] += sorted(k.decode("utf-8", "replace") for k in env if k.startswith((b"FONTCONFIG_", b"FC_")))
     except Exception as exc:
         seen["error"] = repr(exc)
     return seen
 
 
-def _launch(binary: str, xdg_config_home: Path, url: str) -> dict:
+def _launch(binary: str, url: str) -> dict:
     from invisible_playwright import InvisiblePlaywright
 
-    result = {"xdg_config_home": str(xdg_config_home)}
-    # The variable of THIS launch, in the environment of the process: the wrapper composes the engine's environment from it. A FONTCONFIG_FILE or
-    # FONTCONFIG_PATH of the runner is taken off: with one of them, the system ``fonts.conf`` would not be read and the user's file would not either.
+    result = {}
+    # A FONTCONFIG_FILE or FONTCONFIG_PATH of the runner is taken off: with one of them, the system ``fonts.conf`` would not be read, nor would the
+    # ``local.conf`` it includes.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("XDG_CONFIG_HOME", str(xdg_config_home))
         for variable in ("FONTCONFIG_FILE", "FONTCONFIG_PATH"):
             patch.delenv(variable, raising=False)
         with InvisiblePlaywright(seed=SEED, binary_path=binary, headless=True) as browser:
@@ -316,7 +337,7 @@ def _launch(binary: str, xdg_config_home: Path, url: str) -> dict:
             page.goto(url, timeout=30_000)
             result["rows"] = page.evaluate(ROWS_JS, [[[f, t] for f, t, _w in FONTS], SIZES])
             result["system_ui"] = page.evaluate(SYSTEM_UI_JS)
-            result["engine_environ"] = _engine_environ(binary, xdg_config_home)
+            result["engine_environ"] = _engine_environ(binary)
     return result
 
 
@@ -358,12 +379,13 @@ def _table(results: dict, base: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def launches(firefox_binary, tmp_path_factory):
+def launches(firefox_binary):
     """Every launch, once per module. -> {name: result}; the record is written before the assertions run."""
-    for tool in ("fc-match",):
+    for tool in ("fc-match", "sudo"):
         if shutil.which(tool) is None:
-            pytest.fail("needs %s (apt install fontconfig): without it no rule can be shown to be in force" % tool, pytrace=False)
-    work = tmp_path_factory.mktemp("fcrules")
+            pytest.fail("needs %s (fontconfig, sudo): without it no rule can be put on the host and shown to be in force" % tool, pytrace=False)
+    if _sudo("true").returncode != 0:
+        pytest.fail("needs sudo without a password: a rule of the host is written to %s" % LOCAL_CONF, pytrace=False)
     face, host_family = next(((p, f) for p, f in HOST_FACE_CANDIDATES if os.path.exists(p)), (None, None))
     assert face, "no host face to put first for the system-ui launch: none of %r exists on this runner" % [p for p, _f in HOST_FACE_CANDIDATES]
 
@@ -373,15 +395,13 @@ def launches(firefox_binary, tmp_path_factory):
     results, fc = {}, {}
     try:
         for name, rules in LAUNCHES:
-            xdg = work / name / "xdg-config"
-            (xdg / "fontconfig").mkdir(parents=True)
-            conf = xdg / "fontconfig" / "fonts.conf"
-            conf.write_text(_config_text(name, rules, host_family), encoding="utf-8")
-            # Before the engine starts: fontconfig in THIS environment. Its answer says whether the launch measures anything.
-            fc[name] = _what_fontconfig_says(xdg)
-            precondition = _rule_in_force(name, fc[name], fc.get(BASE_LAUNCH, fc[name]), host_family)
-            results[name] = _launch(firefox_binary, xdg, url)
-            results[name]["config"] = conf.read_text(encoding="utf-8")
+            config = _config_text(name, rules, host_family)
+            with _system_rule(config):
+                # Before the engine starts: fontconfig on the host with this rule in place. Its answer says whether the launch measures anything.
+                fc[name] = _what_fontconfig_says()
+                precondition = _rule_in_force(name, fc[name], fc.get(BASE_LAUNCH, fc[name]), host_family)
+                results[name] = _launch(firefox_binary, url)
+            results[name]["config"] = config
             results[name]["fc_match"] = fc[name]
             results[name]["precondition"] = precondition
     finally:
@@ -398,30 +418,26 @@ def launches(firefox_binary, tmp_path_factory):
                 (where / "result.json").write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
             if BASE_LAUNCH in results:
                 print(_table(results, BASE_LAUNCH))
-            print("XDG_CONFIG_HOME seen in the engine's processes:",
-                  {n: (r.get("engine_environ") or {}).get("with_the_config_home") for n, r in results.items()})
+            print("FONTCONFIG_* / FC_* variables seen in the engine's processes:",
+                  {n: (r.get("engine_environ") or {}).get("fontconfig_variables") for n, r in results.items()})
         except Exception as exc:  # a record never changes the outcome
             print("the record could not be written:", repr(exc))
     return results
 
 
 def _every_launch_measures_something(launches):
-    """The first assertion of every test: a launch whose rule fontconfig does not apply, or whose rule did not reach the engine, measures nothing,
-    and the comparison would say "equal"."""
+    """The first assertion of every test: a launch whose rule fontconfig itself does not apply measures nothing, and the comparison would say "equal"."""
     assert set(launches) == {n for n, _r in LAUNCHES}, "not every launch ran: %s" % sorted(launches)
     for name, _rules in LAUNCHES:
         pre = launches[name]["precondition"]
         assert pre["ok"], "launch %s measures nothing: fontconfig does not apply its rule: %s (it said: %r)" % (
             name, "; ".join(pre["problems"]), launches[name]["fc_match"])
-        seen = launches[name]["engine_environ"]
-        assert seen.get("processes"), "launch %s: no process of the engine was seen in /proc (%r): the environment it ran in is not known" % (name, seen)
-        assert seen["with_the_config_home"] > 0, (
-            "launch %s measures nothing: XDG_CONFIG_HOME of the launch did not reach the engine (%r), so its rule could not be read" % (name, seen))
 
 
 @pytest.mark.timeout(900, method="thread")
 def test_every_launch_has_its_rule_in_force_in_fontconfig_itself_and_in_the_engine_s_environment(launches):
-    """Without this the equalities below would say nothing: a configuration fontconfig ignores is equal to any other."""
+    """Without this the equalities below would say nothing: a configuration fontconfig ignores is equal to any other. The rule is in force when ``fc-match``
+    on the host obeys it (the engine's environment is not the route: the core gives the engine empty folders of its own)."""
     _every_launch_measures_something(launches)
 
 
