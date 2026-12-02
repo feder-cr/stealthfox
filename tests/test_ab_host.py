@@ -4061,11 +4061,21 @@ def test_the_derived_rows_cover_exactly_their_differences_in_the_judge():
 
 
 def test_a_path_only_the_published_engine_reads_is_a_row_only_when_retail_windowed_does_not_read_it_either():
-    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS])
+    only_published = "c:\\windows\\system32\\winhttp.dll"
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [only_published])
     rows, undeclared = retail.derive(report, a_retail_capture(files=[]), CAPTURE)
-    assert [(r["name"], r["published"], r["candidate"]) for r in rows] == [(FONTS, "present", "absent")] and undeclared == []
-    rows, undeclared = retail.derive(report, a_retail_capture(files=[FONTS]), CAPTURE)
-    assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + FONTS] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"]
+    assert [(r["name"], r["published"], r["candidate"]) for r in rows] == [(only_published, "present", "absent")] and undeclared == []
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[only_published]), CAPTURE)
+    assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + only_published] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"]
+
+
+def test_the_costs_of_the_hidden_desktop_are_never_declared_as_the_real_window_even_when_retail_windowed_shows_them():
+    jump = "c:\\users\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS, jump])
+    for shown in ([], [FONTS, jump]):
+        rows, undeclared = retail.derive(report, a_retail_capture(files=shown), CAPTURE)
+        assert rows == [] and sorted(u["leaf"] for u in undeclared) == sorted(["file." + FONTS, "file." + jump])
+        assert all(u["cost"] == "hidden-desktop" and "hidden desktop" in u["why"] for u in undeclared)
 
 
 def test_a_path_retail_windowed_has_in_some_launches_only_is_left_undeclared_whichever_way_it_goes():

@@ -33,6 +33,13 @@ sys.path.insert(0, str(HERE.parent / "tests"))
 import ci_ab_host as host  # noqa: E402
 
 REASON = "real window, decided 01/12"
+#: Differences that are the cost of the HIDDEN DESKTOP the headless-less candidate runs on, not of having a real window: never declared under REASON, whatever retail windowed shows. The
+#: sandbox broker opens c:\windows\fonts only at content level >= 8 (sandboxBroker.cpp:1219-1224) and the core sets level 4 there (prefs.py:1981-1983); the jump list
+#: (recent\customdestinations) is built for a window the user can see. They are listed apart from the rows.
+HIDDEN_DESKTOP = {
+    ("file", "c:\\windows\\fonts"): "c:\\windows\\fonts is opened by the sandbox broker only at content level >= 8 (sandboxBroker.cpp:1219-1224); the hidden desktop runs level 4",
+    ("file", "c:\\users\\<user>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"): "the jump list of the hidden desktop (WindowsJumpLists.sys.mjs), not of a window",
+}
 RETAIL_LABEL = "retail"
 #: What a fresh profile of a retail Firefox does that a user's does not repeat and that is no trace of a window: the welcome page and the default-browser question. They are written in the
 #: profile's user.js, and the footprint carries them (`prefs`).
@@ -283,6 +290,9 @@ def derive(diff: dict, document: dict, capture_path: str, os_name: str = "window
         retail_has = seen == full
         entry = {"leaf": leaf, "name": name, "category": category, "seeds": sorted(d["seed"] for d in items), "sides": sorted(sides),
                  "retail_launches_with_it": "%d/%d" % (seen, full)}
+        if (category, name) in HIDDEN_DESKTOP:
+            undeclared.append(dict(entry, why="cost of the hidden desktop, not of a real window: " + HIDDEN_DESKTOP[(category, name)], cost="hidden-desktop"))
+            continue
         if category not in ("file", "proc") or len(sides) != 1:
             undeclared.append(dict(entry, why="the difference is not the same in every seed it shows in" if len(sides) != 1 else "not a path nor a process kind"))
             continue
