@@ -30,6 +30,7 @@ PINNED_BY_BYTES = {
     "tests/gates/wire_method_debt.json": "tests/test_every_wire_method_is_served_or_refused.py",
     "ci/py-lock/gate.in": "tests/test_the_gate_lock_follows_the_sources.py",
     "ci/py-lock/gate.txt": "tests/test_the_gate_lock_follows_the_sources.py",
+    "tests/data/password_mask_page.html": "tests/test_the_retail_password_mask_width_is_extracted_from_the_capture_not_typed.py",
 }
 
 # Every test file that hashes a file it reads, and where its fixtures come from.
@@ -38,6 +39,7 @@ HASHING_TESTS = {
     "test_known_mozilla_defects_in_crash_evidence.py": "sources.json beside the evidence",
     "test_the_vendored_bundles_are_listed_with_their_hash.py": "the rows of tests/vendor/README.md",
     "test_ci_published_set.py": "a wheel the test builds in tmp_path: no fixture of the repository",
+    "test_the_retail_password_mask_width_is_extracted_from_the_capture_not_typed.py": "tests/data/password_mask_page.html, the page of the retail capture (PINNED_BY_BYTES, `-text` in .gitattributes); the capture itself is built in tmp_path",
 }
 
 
