@@ -34,6 +34,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import pytest
 from _fission_frames import Sites
+import _retail_window_formula as formula
 from _window_origin import CASES, DEADLINE_S, launch_case, settled, wait_for
 
 pytestmark = pytest.mark.e2e
@@ -89,14 +90,14 @@ SMALL = _table("width=300,height=200")
 MEDIUM = _table("width=800,height=600")
 
 
-def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optional[Dict[str, int]] = None, launch=launch_case) -> Dict[str, Any]:
     """One popup of ``features`` from a real click on a fresh page, read in its first script and at load (the load reading after two equal looks).
 
     ``viewport`` is the one the user gives ``new_page``; without it the page takes the viewport the core declares for the main window."""
     with Sites() as sites:
         sites.route("A", "/page", TOP)
         sites.route("A", "/popup", POPUP)
-        with launch_case(firefox_binary, case) as browser:
+        with launch(firefox_binary, case) as browser:
             page = browser.new_page(viewport=viewport) if viewport else browser.new_page()
             page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
             page.evaluate("([url, features]) => { window.__popupUrl = url; window.__popupFeatures = features; }", [sites.url("A", "/popup"), features])
@@ -106,7 +107,9 @@ def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optiona
             try:
                 popup.wait_for_load_state("load", timeout=30000)
                 wait_for(popup, lambda: popup.evaluate(READ)["load"] is not None, DEADLINE_S)
-                return settled(popup, lambda: popup.evaluate(READ))
+                reading = settled(popup, lambda: popup.evaluate(READ))
+                reading["avail"] = page.evaluate("() => [screen.availWidth, screen.availHeight]")
+                return reading
             finally:
                 popup.close()
 
@@ -208,3 +211,29 @@ def test_a_popup_with_no_size_reads_the_viewport_the_user_set(firefox_binary):
     assert (r["iw"], r["ih"]) == (USER_VIEWPORT["width"], USER_VIEWPORT["height"]), (
         "%s, new_page(viewport=%r), window.open(url, '', 'popup'): the popup is %rx%r inside, as stock Playwright it reads the viewport %s" % (
             case, USER_VIEWPORT, r["iw"], r["ih"], seen))
+
+
+@pytest.mark.parametrize("features", [formula.SIZED, "popup"])
+@pytest.mark.parametrize("case", sorted(formula.BIG_CASES))
+def test_a_popup_of_a_persona_larger_than_any_runner_reads_the_retail_sizes(firefox_binary, case, features):
+    """A persona whose screen (2560x1440, scale 1.0 and 1.25) is larger than the screen of every runner: the popup reads what retail reads on such a display.
+
+    No retail capture exists at that size: the expected numbers are the formula of ``tests/_retail_window_formula.py`` (the persona's work area, which the page reads, and the retail border, chrome
+    and popup frame of the same scale from ``ci/retail-window-formula.json``). ``popup`` takes its size from the main window, so a main window that is the host's rectangle and not the declared
+    one gives a popup of another size."""
+    scale = formula.BIG_CASES[case][0]
+    frame = formula.load()["scales"][str(scale)]
+    reading = _read_popup(firefox_binary, case, features, launch=formula.launch_big)
+    avail = reading["avail"]
+    window = formula.expected_window(avail, scale, frame["border"], frame["ui"])
+    expected = formula.expected_popup(features, window, tuple(frame["popup_frame"]))
+    for when in ("first", "load"):
+        r = reading[when]
+        label = "%s, window.open(url, '', %r), read in the %s" % (case, features, "first inline script" if when == "first" else "load event")
+        assert r is not None, "%s: nothing was read" % label
+        seen = "(inner %rx%r, outer %rx%r, devicePixelRatio %r, screen %r,%r; work area %r)" % (r["iw"], r["ih"], r["ow"], r["oh"], r["dpr"], r["sx"], r["sy"], avail)
+        assert (r["iw"], r["ih"]) == expected["inner"], "%s: the popup is %rx%r inside, retail reads %rx%r %s" % (label, r["iw"], r["ih"], expected["inner"][0], expected["inner"][1], seen)
+        assert r["dpr"] == scale, "%s: devicePixelRatio is %r, the case declares %r %s" % (label, r["dpr"], scale, seen)
+        assert (r["ow"], r["oh"]) == expected["outer"], "%s: outerWidth x outerHeight is %rx%r, retail reads %rx%r %s" % (label, r["ow"], r["oh"], expected["outer"][0], expected["outer"][1], seen)
+        if "screen" in expected:
+            assert (r["sx"], r["sy"]) == expected["screen"], "%s: screenX, screenY is %r,%r, retail reads %r,%r %s" % (label, r["sx"], r["sy"], expected["screen"][0], expected["screen"][1], seen)
