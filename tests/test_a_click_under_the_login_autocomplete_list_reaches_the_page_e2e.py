@@ -48,11 +48,19 @@ window.__read = () => ({events: window.__events.slice(), active: document.active
 window.__reset = () => { window.__events.length = 0; };
 </script>"""
 
+#: The prefs of the launch. ``-marionette`` applies Marionette's recommended preferences, which set ``signon.rememberSignons`` to false on the default branch, and a real user's Firefox has it true (the default):
+#: the user branch, which wins over the default one, gets it back, so the login manager marks the field and the list opens.
+EXTRA_PREFS = {"marionette.port": 0, "signon.rememberSignons": True}
+
 #: The state of the autocomplete list, read in the chrome (``absent`` where the element is not there).
 STATE_JS = """
 const win = Services.wm.getMostRecentWindow("navigator:browser");
 const popup = win.document.getElementById("PopupAutoComplete");
 return JSON.stringify({autocomplete: popup && typeof popup.state === "string" ? popup.state : "absent"});
+"""
+#: The pref that lets the login manager mark a field as autocompletable (``LoginHelper.enabled``).
+PREF_JS = """
+return JSON.stringify({rememberSignons: Services.prefs.getBoolPref("signon.rememberSignons", null)});
 """
 #: Closes the list, so the page closes clean.
 HIDE_JS = """
@@ -67,7 +75,7 @@ return JSON.stringify({});
 def _session(firefox_binary: str, monkeypatch, case: str) -> Iterator[Tuple[Any, Any, Chrome, Sites]]:
     """Our browser on ``case`` with the login page served: ``(page, context, chrome, sites)``. The first page is kept open (the window the chrome session waits for)."""
     monkeypatch.setenv("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")      # the chrome-scope reads
-    with Sites() as sites, launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
+    with Sites() as sites, launch_case(firefox_binary, case, extra_args=MARIONETTE_ARGS, extra_prefs=EXTRA_PREFS) as browser:
         sites.route("A", "/login", PAGE)
         holder = browser.new_page()
         chrome = Chrome(holder)
@@ -89,7 +97,7 @@ def test_a_click_on_the_password_field_under_the_login_list_reaches_the_page(fir
     with _session(firefox_binary, monkeypatch, case) as (page, context, chrome, _sites):
         page.mouse.click(*USER_CENTRE)
         opened = wait_for(page, lambda: _list_state(chrome) == "open", DEADLINE_S)
-        assert opened, "a click on #user did not open the login autocomplete list (state %r): the case would pass for nothing" % _list_state(chrome)
+        assert opened, "a click on #user did not open the login autocomplete list (state %r, signon.rememberSignons %r): the case would pass for nothing" % (_list_state(chrome), chrome.script(PREF_JS)["rememberSignons"])
         # The release of the first click is heard by the page after the click returned: wait for it, then start from an empty record.
         assert wait_for(page, lambda: ["click", "user"] in page.evaluate("() => window.__read()")["events"], DEADLINE_S), "the page never heard the click on #user"
         page.evaluate("() => window.__reset()")
