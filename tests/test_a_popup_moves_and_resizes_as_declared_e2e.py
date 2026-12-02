@@ -5,14 +5,14 @@ absolute result to the parent, which applies it to the real window. A popup whos
 puts the popup where it likes, and its frame is the host's) must still answer these calls as the retail window does. Three things, per display case (the four of
 the window tests), each in a popup of its own opened by a real click, ``window.open(url, '_blank', 'width=500,height=400')``:
 
-  1. ``resizeBy(0, 0)``: ``innerWidth``, ``innerHeight``, ``outerWidth`` and ``outerHeight`` are what RETAIL read after the same call (``MOMENTS``, below). At three of the four
-     display cases that is what they were before; at a real 150% retail reads an inner width of 501 after the call, 500 before, the outer size unchanged, and keeps 501
-     through the moves that follow (the device rounding of the real window, which the call sends back to it). If the parent converted the declared outer size into the real one with
-     the wrong frame, the real inner size would move by the difference of the two frames. The page is watched for 1.5 s after the call, so a change that arrives late is seen.
+  1. ``resizeBy(0, 0)``: ``innerWidth``, ``innerHeight``, ``outerWidth`` and ``outerHeight`` are what RETAIL read, before and after the same call, in the first popup of a browser (``MOMENTS``, below: this phase
+     runs first, in the first popup the browser opens). At a real 150% the first popup of a browser is a device pixel narrower than a later one (inner 499, outer 514, against 500 and 515), and the call leaves it at
+     499; a later popup is taken from 500 to 501 by the call (the device rounding of the real window, which the call sends back to it), a position this test never has. If the parent converted the declared outer
+     size into the real one with the wrong frame, the real inner size would move by the difference of the two frames. The page is watched for 1.5 s after the call, so a change that arrives late is seen.
   2. ``moveBy(10, 10)``: ``screenX`` and ``screenY`` grow by exactly 10 CSS pixels, from the position the popup read before. If the parent took the real position of
      the window as the base, the declared and the real positions would differ by what the host's window manager decided, and the popup would jump.
-  3. ``moveBy(10, 10)`` and then ``moveTo(99999, 0)``, the sequence the retail capture ran: ``screenX`` and ``screenY`` after each call are the numbers RETAIL read
-     (``MOMENTS``, below, with the capture and the derivation). The clamp is the page's (``nsGlobalWindowOuter::CheckSecurityLeftAndTop``: it keeps the window inside
+  3. ``moveBy(10, 10)`` and then ``moveTo(99999, 0)``, the sequence the retail capture ran: ``screenX`` and ``screenY`` after each call are the numbers RETAIL read in a later popup
+     (``MOVE_TO``, below, with the capture and the derivation: this phase runs third). The clamp is the page's (``nsGlobalWindowOuter::CheckSecurityLeftAndTop``: it keeps the window inside
      the available rectangle of the screen the page reads, with the outer width in CSS pixels that Mozilla rounds by its edges), so the page can learn the real
      frame of the window from where the popup stops if the clamp reads any of it from the host.
 
@@ -34,14 +34,15 @@ from _window_origin import CASES, DEADLINE_S, launch_case, observe, settled, wai
 
 pytestmark = pytest.mark.e2e
 
-#: What RETAIL read: the file ``scripts/extract_retail_popup_move_resize.py`` writes from the retail captures (the step ``popup_move_resize`` of rounds 8, 9, 11 and 12 of the window-geometry
-#: capture, launches a and b, all equal; Firefox 159.0; the file carries the rounds, the RetailCaptures commit, the browser's build id and installer sha256 and the sha256 of each raw.json): a popup
-#: opened with ``width=500,height=400``, then ``resizeBy(0, 0)``, ``moveBy(10, 10)``, ``moveTo(99999, 0)``. The numbers are the capture's, never typed or computed here.
+#: What RETAIL read: the file ``scripts/extract_retail_popup_move_resize.py`` writes from the ``popup-move-to`` capture (retail Firefox 159.0 on Windows, four launches per display case: the test's order; phase 3 alone; a
+#: throwaway popup first and then the three phases; phase 2 alone; the file carries the run id, the RetailCaptures commit, the browser's build id and installer sha256, the sha256 of ``firefox.exe`` and ``xul.dll`` and of
+#: each raw.json, verified against the capture's meta.json). Each phase is read in the POSITION it has in this test: popups opened with ``width=500,height=400``, one per phase, closed before the next, in one browser, in the
+#: order phase 1, 2, 3 and nothing opened before phase 1, so phase 1 is the FIRST popup of the browser (``first``) and phase 3 the third, a later one (``later``). The numbers are the capture's, never typed or computed here.
 _RETAIL = json.loads((Path(__file__).resolve().parent.parent / "ci" / "retail-popup-move-resize.json").read_text(encoding="utf-8"))
-MOMENTS = _RETAIL["cases"]
-#: What RETAIL read in phase 3, from its own capture in the test's order (the third popup of one launch; ``popup-move-to``, launch a; the section carries the run id, the RetailCaptures commit, the build id,
-#: the sha256 of ``firefox.exe`` and ``xul.dll`` and of each raw.json, verified against the capture's meta.json): the same file, section ``move_to_far_right``, never typed or computed here.
-MOVE_TO = _RETAIL["move_to_far_right"]["cases"]
+#: Phase 1 (``initial``, ``resized``): the first popup of a browser.
+MOMENTS = {case: phases["resize_by_zero"]["first"] for case, phases in _RETAIL["cases"].items()}
+#: Phase 3 (``moved``, ``moved_to``): a later popup (the third).
+MOVE_TO = {case: phases["move_to_far_right"]["later"] for case, phases in _RETAIL["cases"].items()}
 #:
 #: Why ``moveTo(99999, 0)`` stops at 1022 at scale 1.25: Mozilla's ``CheckSecurityLeftAndTop`` (dom/base/nsGlobalWindowOuter.cpp) clamps
 #: ``x_css = availLeft + availWidth - W``, where ``W`` is the outer width ROUNDED BY ITS EDGES, ``CSSIntRect::Round(deviceRect / scale).width``
