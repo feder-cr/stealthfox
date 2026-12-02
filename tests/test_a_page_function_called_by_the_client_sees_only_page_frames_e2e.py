@@ -15,14 +15,22 @@ Ten cases, each says what it saw in its message:
    `getClientRects`, `getBoundingClientRect`, `checkVisibility`, `getComputedStyle`, the `innerText` and `textContent` getters, and each wrapper was either never called (the
    expectation, through Xrays) or, if called, saw only page frames and a null caller;
 7. a `securitypolicyviolation` the client's evaluate causes (an image under `img-src 'none'`) reports a `sourceFile` that is not a location of the client's world;
-8. an uncaught error thrown by a listener the client's evaluate registered, triggered by the page itself (its own listener, run when the test clicks a trigger button), reaches `window.onerror` with a file, line, column and stack
-   that name no location of the client's world.
-9. the same as 8 with `throw 5` (not an Error): file, line and column told to `window.onerror` name no location of the client's world;
+8. an uncaught error thrown by a listener the client's evaluate registered, triggered by the page itself (its own listener, run when the test clicks a trigger button): the listener ran exactly once (a marker it
+   sets on the page's DOM) and `window.onerror` was never called for it, as Mozilla does not report an exception of a sandbox-world listener to the page's window (see below);
+9. the same as 8 with `throw 5` (not an Error);
 10. `import()` called by the client's evaluate asks the server for the module like the page's own `import()` of an inline script does: the same path base and the same Referer, none of them a
    location of the client's world (the server records the path and the Referer of every request of the module).
 Cases 7 to 10 each have a control that the page makes itself (a violation, a throwing listener), which must name the page's own script: it proves the page's record works.
-What stock gives for 7 to 10 is not known from a measurement (no browser runs here): the expectation asserted is the one that holds on any engine that hides its world, "not a
+What stock gives for 7 and 10 is not known from a measurement (no browser runs here): the expectation asserted is the one that holds on any engine that hides its world, "not a
 location of the world", and the message says what was seen, so a first run shows the stock value.
+
+WHAT MOZILLA DOES FOR 8 AND 9, from its code (unchanged from the Firefox 159 tag): the error of a listener whose function lives in a sandbox (the world of the client's evaluate) is never dispatched to
+the page's `window.onerror`. `CallSetup::~CallSetup` (dom/bindings/CallbackObject.cpp:439-443) reports the pending exception on the context; `AutoJSAPI::ReportException`
+(dom/script/ScriptSettings.cpp:521-541) takes `inner = xpc::WindowOrNull(errorGlobal)`, which is null for a sandbox global, and its own comment says a window found only through `SandboxWindowOrNull` serves
+the `innerWindowID` alone ("we don't want to dispatch exceptions caused by the content script to the webpage"); `DispatchScriptErrorEvent` runs only `if (inner ...)`. The global of the call is the sandbox's,
+not the window (`CallSetup::GetActiveGlobalObjectForCall`, dom/bindings/CallbackObject.cpp:195-214). So the cases assert what Mozilla does: the listener ran once and onerror was not called, with the page's
+own throwing listener as the control that onerror is alive (and, once more after the marker, as the barrier: the report of the evaluate's listener is made in the same task as its marker, so it would be in
+the list before the barrier's). Our dump of candidate 46941424205 (evidence sandbox-listener-onerror): the marked listener ran count=1, heard=False after 30 s; the page's control heard.
 
 WHAT STOCK GIVES, and how it is derived (nothing was measured here: no browser runs on this machine). In Firefox the stack of an `Error` is the chain of JS frames of the
 current JS stack that the reader may see, and `Function.prototype.caller` is the JS function below on that same stack, null when the one below is native or privileged.
@@ -113,13 +121,14 @@ document.addEventListener('securitypolicyviolation', function (e) {
 var img = document.createElement('img'); img.src = '/by-the-page.png'; document.body.appendChild(img);
 """
 
-#: Case 8: a page whose `window.onerror` records what it is told; a listener of the page on #c that throws (the control), a button #b for the client's listener, and
+#: Cases 8 and 9: a page whose `window.onerror` records every call it gets (`__oes`); a listener of the page on #c (and #d) that counts itself in `__ctl` and throws (the control, then the barrier), a button #b for the client's listener, and
 #: `fire`, which the page itself runs when the test clicks a trigger button (#go-b, #go-c, #go-d): the page's own listener of the trigger clicks the target.
 OE_PAGE = b"""<!doctype html><title>oe</title><button id="b">b</button><button id="c">c</button><button id="d">d</button><button id="go-b">go-b</button><button id="go-c">go-c</button><button id="go-d">go-d</button><script src="/oe.js"></script>"""
-OE_SCRIPT = b"""window.__oe = null;
-window.onerror = function (msg, file, line, col, err) { window.__oe = {msg: String(msg), file: file, line: line, col: col, stack: err && err.stack}; };
-document.getElementById('c').addEventListener('click', function () { throw new Error('page-made'); });
-document.getElementById('d').addEventListener('click', function () { throw 5; });
+OE_SCRIPT = b"""window.__oes = [];
+window.__ctl = 0;
+window.onerror = function (msg, file, line, col, err) { window.__oes.push({msg: String(msg), file: file, line: line, col: col, stack: err && err.stack}); };
+document.getElementById('c').addEventListener('click', function () { window.__ctl++; throw new Error('page-made'); });
+document.getElementById('d').addEventListener('click', function () { window.__ctl++; throw 5; });
 function fire(id) { document.getElementById(id).click(); }
 ['b', 'c', 'd'].forEach(function (id) { document.getElementById('go-' + id).addEventListener('click', function () { fire(id); }); });
 """
@@ -329,61 +338,52 @@ def test_a_violation_the_clients_evaluate_causes_does_not_name_a_location_of_the
         seen["file"], seen["line"], seen["column"], marks)
 
 
-def test_an_error_thrown_by_a_listener_the_clients_evaluate_registered_names_no_location_of_the_clients_world(invisible, site):
+def _a_listener_of_the_clients_evaluate_runs_once_and_is_never_reported_to_onerror(invisible, site, control, listener):
+    """Cases 8 and 9. `control` is the id of the page's own throwing button (c or d), `listener` the source of the client's listener (it throws).
+
+    The order of events, none of them a duration: the control (the page's own listener throws, onerror hears it: the record is alive); the client's listener is registered and the page clicks it; the test
+    waits for the MARKER the listener sets on the DOM (it ran); the report of its exception, if any, is made in the same task as the marker, so onerror's list is complete when the marker is read; the barrier
+    (the page's own throwing listener once more, awaited by its counter) proves the record still works and that nothing came before it.
+    """
     context = invisible.new_context()
     try:
         page = context.new_page()
         page.goto(site.url + "oe", wait_until="load")
 
-        def heard():
-            return page.evaluate("() => window.__oe")
+        def state():
+            return page.evaluate("() => ({ran: Number(document.getElementById('b').getAttribute('data-ran') || 0), ctl: window.__ctl, heard: window.__oes})")
 
-        # the control: a listener the page made throws, the page's onerror names the page's script
-        page.click("#go-c")
-        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own throwing listener never reached window.onerror (after %.0f s)" % DEADLINE
-        control = heard()
-        assert str(control["file"]).endswith("/oe.js"), "the control (a listener made by the page) reported the file %r, not the page's script: %r" % (control["file"], control)
-        page.evaluate("() => { window.__oe = null; }")
+        page.click("#go-" + control)
+        assert wait_until(lambda: state()["ctl"] >= 1, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own throwing listener never ran (after %.0f s)" % DEADLINE
+        heard = state()["heard"]
+        assert len(heard) == 1 and str(heard[0]["file"]).endswith("/oe.js"), "the control (a listener made by the page) was not heard once with the page's script as file: %r" % (heard,)
+        page.evaluate("() => { window.__oes = []; }")
 
-        # the listener is made IN the evaluate; the test clicks the trigger, and the PAGE (its own function `fire`, run by its own listener of the trigger) clicks the button
-        page.evaluate("() => { document.getElementById('b').addEventListener('click', () => { throw new Error('w'); }); }")
+        # the listener is made IN the evaluate and marks the page's DOM before it throws; the test clicks the trigger, and the PAGE (its own function `fire`, run by its own listener of the trigger) clicks the button
+        page.evaluate("() => { const b = document.getElementById('b'); b.addEventListener('click', () => { b.setAttribute('data-ran', String(Number(b.getAttribute('data-ran') || 0) + 1)); %s }); }" % listener)
         page.click("#go-b")
-        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), (
-            "the error thrown by the listener of the client's evaluate never reached window.onerror (after %.0f s)" % DEADLINE)
-        seen = heard()
+        assert wait_until(lambda: state()["ran"] >= 1, DEADLINE, lambda: page.wait_for_timeout(50)), (
+            "the listener the client's evaluate registered never ran: its marker is not on the page (after %.0f s)" % DEADLINE)
+        at_marker = state()
+
+        page.click("#go-" + control)
+        assert wait_until(lambda: state()["ctl"] >= 2, DEADLINE, lambda: page.wait_for_timeout(50)), "the barrier (the page's own throwing listener, again) never ran (after %.0f s)" % DEADLINE
+        final = state()
     finally:
         context.close()
-    marks = {name: _world_marks(str(seen[name])) for name in ("file", "stack")}
-    assert not any(marks.values()), "window.onerror was told file %r, line %r, column %r, stack %r for the error of the evaluate's listener: it names the client's world (%r)" % (
-        seen["file"], seen["line"], seen["col"], seen["stack"], marks)
+    assert at_marker["heard"] == [], (
+        "window.onerror was called for the listener of the client's evaluate, which Mozilla never reports to the page (dom/script/ScriptSettings.cpp:521-541: the exception of a sandbox-world listener is not dispatched to the window): %r" % (at_marker["heard"],))
+    assert final["ran"] == 1, "the listener of the client's evaluate ran %r times, not once" % (final["ran"],)
+    assert len(final["heard"]) == 1 and str(final["heard"][0]["file"]).endswith("/oe.js"), (
+        "after the barrier window.onerror had %d calls; only the barrier's (the page's own throw, with its script as file) was expected: %r" % (len(final["heard"]), final["heard"]))
 
 
-def test_a_non_error_thrown_by_a_listener_the_clients_evaluate_registered_names_no_location_of_the_clients_world(invisible, site):
-    context = invisible.new_context()
-    try:
-        page = context.new_page()
-        page.goto(site.url + "oe", wait_until="load")
+def test_an_error_thrown_by_a_listener_the_clients_evaluate_registered_runs_once_and_never_reaches_window_onerror(invisible, site):
+    _a_listener_of_the_clients_evaluate_runs_once_and_is_never_reported_to_onerror(invisible, site, "c", "throw new Error('w');")
 
-        def heard():
-            return page.evaluate("() => window.__oe")
 
-        # the control: a listener the page made does `throw 5`, the page's onerror names the page's script
-        page.click("#go-d")
-        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), "the page's own `throw 5` never reached window.onerror (after %.0f s)" % DEADLINE
-        control = heard()
-        assert str(control["file"]).endswith("/oe.js"), "the control (`throw 5` in a listener made by the page) reported the file %r, not the page's script: %r" % (control["file"], control)
-        page.evaluate("() => { window.__oe = null; }")
-
-        page.evaluate("() => { document.getElementById('b').addEventListener('click', () => { throw 5; }); }")
-        page.click("#go-b")
-        assert wait_until(heard, DEADLINE, lambda: page.wait_for_timeout(50)), (
-            "the `throw 5` of the listener of the client's evaluate never reached window.onerror (after %.0f s)" % DEADLINE)
-        seen = heard()
-    finally:
-        context.close()
-    marks = _world_marks(str(seen["file"]))
-    assert not marks, "window.onerror was told file %r, line %r, column %r (message %r) for the `throw 5` of the evaluate's listener: it names the client's world (%r)" % (
-        seen["file"], seen["line"], seen["col"], seen["msg"], marks)
+def test_a_non_error_thrown_by_a_listener_the_clients_evaluate_registered_runs_once_and_never_reaches_window_onerror(invisible, site):
+    _a_listener_of_the_clients_evaluate_runs_once_and_is_never_reported_to_onerror(invisible, site, "d", "throw 5;")
 
 
 def test_an_import_called_by_the_clients_evaluate_asks_for_the_module_as_the_pages_own_import_does(invisible, site):
