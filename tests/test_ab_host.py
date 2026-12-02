@@ -16,6 +16,7 @@ import inspect
 import json
 import shutil
 import sysconfig
+import types
 import os
 import re
 import sys
@@ -3961,3 +3962,152 @@ def test_without_a_wheelhouse_the_candidate_runs_as_before_but_never_next_to_a_p
     assert host.candidate_python(tmp_path, environ={}, install=lambda h, v: pytest.fail("no wheelhouse, nothing to install")) is None
     with pytest.raises(RuntimeError, match="candidate's venv cannot be made"):
         host.candidate_python(tmp_path, environ={host.oracle.PUBLISHED_PYTHON_ENV: "SET-PYTHON", "RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: pytest.fail("no lock.txt"))
+
+
+# -
+# The retail capture and the rows it explains (scripts/ci_ab_retail.py).
+
+retail = __import__("ci_ab_retail")
+
+RETAIL_MUN = "d:\\a\\_temp\\ab-host\\engine\\systemresources\\firefox.exe.mun"
+PYTHON_LIB = "c:\\hostedtoolcache\\windows\\python\\3.11.9\\x64\\lib"
+FONTS = "c:\\windows\\fonts"
+CAPTURE = "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json"
+
+
+def a_retail_capture(files=(), kinds=None, launches=3, partial=()):
+    """The document `retail` writes: `launches` measured launches, each with `files` and `kinds` (a path of `partial` only in the first launch)."""
+    seeds = []
+    for index in range(launches):
+        have = list(WIN_FILES) + [f for f in files if f not in partial or index == 0]
+        seeds.append(seed_footprint(index, kinds=kinds or WIN_KINDS, files=have))
+    return {"format": host.FORMAT, "engine": "retail windowed", "platform": "win32", "seeds": seeds, "problems": [], "xul_sha256": "a" * 64,
+            "run": {"id": "123456", "sha": "b" * 40}, "build": {"sha256": "c" * 64, "build_id": "20261022150525"}}
+
+
+def a_candidate_diff(candidate_files, candidate_kinds=None, published_files=None):
+    published = footprint(platform="win32", kinds=WIN_KINDS, files=published_files or WIN_FILES)
+    candidate = footprint("candidate", platform="win32", kinds=candidate_kinds or WIN_KINDS, files=candidate_files)
+    return judge(published, candidate, expected=[]), published, candidate
+
+
+def test_the_retail_profile_has_the_prefs_that_keep_the_welcome_page_and_the_default_browser_question_out():
+    text = retail.user_js()
+    assert 'user_pref("browser.aboutwelcome.enabled", false);\n' in text and 'user_pref("browser.shell.checkDefaultBrowser", false);\n' in text
+    assert text.count("user_pref") == len(retail.RETAIL_PREFS)
+
+
+def test_the_browser_parent_is_the_oldest_firefox_without_contentproc_that_names_the_profile():
+    class P:
+        def __init__(self, name, cmd, born, pid):
+            self._name, self._cmd, self._born, self.pid = name, cmd, born, pid
+
+        def name(self):
+            return self._name
+
+        def cmdline(self):
+            return self._cmd
+
+        def create_time(self):
+            return self._born
+
+    profile = Path("work/profile")
+    processes = [P("firefox.exe", ["firefox.exe", "-contentproc", "-profile", str(profile)], 1, 10), P("firefox.exe", ["firefox.exe", "-profile", "other"], 2, 11),
+                 P("firefox.exe", ["firefox.exe", "-profile", str(profile)], 5, 12), P("firefox.exe", ["firefox.exe", "-profile", str(profile)], 4, 13),
+                 P("python.exe", ["python.exe", str(profile)], 0, 14)]
+    assert retail.browser_parent_of(profile, processes) == 13
+    assert retail.browser_parent_of(profile, processes[:2]) is None
+
+
+def test_wait_for_gives_the_value_as_soon_as_it_is_there_and_none_when_the_limit_runs_out():
+    clock = [0.0]
+    calls = []
+    assert retail.wait_for(lambda: calls.append(1) or (len(calls) >= 3 and "up"), 10, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0]) == "up"
+    clock[0] = 0.0
+    assert retail.wait_for(lambda: None, 2, period=1, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0]) is None and clock[0] == 2.0
+
+
+def test_the_last_stage_of_the_lab_page_is_the_request_of_its_stylesheet_ld3():
+    state = types.SimpleNamespace(records=[{"ev": "request", "path": "/"}, {"ev": "request", "path": "/r?kind=css&id=ld2"}])
+    assert not retail.last_stage_served(state)
+    state.records.append({"ev": "request", "path": "/r?kind=css&id=ld3"})
+    assert retail.last_stage_served(state)
+
+
+def test_a_difference_retail_windowed_also_shows_becomes_a_row_with_its_source_and_the_rest_is_listed():
+    report, _published, _candidate = a_candidate_diff(WIN_FILES + [DWMAPI, RETAIL_MUN, PYTHON_LIB], dict(WIN_KINDS, gpu=1))
+    document = a_retail_capture(files=[DWMAPI, "d:\\other\\work\\ab-host\\engine\\systemresources\\firefox.exe.mun"], kinds=dict(WIN_KINDS, gpu=1))
+    rows, undeclared = retail.derive(report, document, CAPTURE)
+    assert sorted(r["id"] for r in rows) == sorted(["file-c-windows-system32-dwmapi-dll", "file-engine-systemresources-firefox-exe-mun", "proc-gpu"])
+    by_name = {r["name"]: r for r in rows}
+    assert by_name[DWMAPI]["published"] == "absent" and by_name[DWMAPI]["candidate"] == "present" and by_name[DWMAPI]["os"] == "windows"
+    assert "<engine>\\systemresources\\firefox.exe.mun" in by_name and by_name["gpu"]["category"] == "proc"
+    for row in rows:
+        assert row["reason"] == "real window, decided 01/12"
+        assert row["source"] == {"capture": CAPTURE, "run_id": "123456", "xul_sha256": "a" * 64, "installer_sha256": "c" * 64, "build_id": "20261022150525"}
+    assert [u["leaf"] for u in undeclared] == ["file." + PYTHON_LIB] and "does not have it" in undeclared[0]["why"] and undeclared[0]["retail_launches_with_it"] == "0/3"
+
+
+def test_the_derived_rows_cover_exactly_their_differences_in_the_judge():
+    report, published, candidate = a_candidate_diff(WIN_FILES + [DWMAPI, RETAIL_MUN, PYTHON_LIB], dict(WIN_KINDS, gpu=1))
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[DWMAPI, RETAIL_MUN], kinds=dict(WIN_KINDS, gpu=1)), CAPTURE)
+    again = judge(published, candidate, expected=rows)
+    assert again["stale"] == [] and {d["leaf"] for d in again["differences"]} == {u["leaf"] for u in undeclared} == {"file." + PYTHON_LIB}
+    assert {d["leaf"] for d in again["declared"]} == {"file." + DWMAPI, "file." + RETAIL_MUN, "proc.gpu"}
+
+
+def test_a_path_only_the_published_engine_reads_is_a_row_only_when_retail_windowed_does_not_read_it_either():
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS])
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[]), CAPTURE)
+    assert [(r["name"], r["published"], r["candidate"]) for r in rows] == [(FONTS, "present", "absent")] and undeclared == []
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[FONTS]), CAPTURE)
+    assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + FONTS] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"]
+
+
+def test_a_path_retail_windowed_has_in_some_launches_only_is_left_undeclared_whichever_way_it_goes():
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[DWMAPI], partial=[DWMAPI]), CAPTURE)
+    assert rows == [] and undeclared[0]["retail_launches_with_it"] == "1/3" and "1 of 3 launches" in undeclared[0]["why"]
+
+
+def test_a_leaf_that_differs_the_other_way_in_one_seed_is_undeclared_and_a_capture_without_launches_is_refused():
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    mixed = {"differences": [dict(report["differences"][0]), dict(report["differences"][1], a=1, b=host.MISSING)]}
+    mixed["differences"][1]["leaf"] = mixed["differences"][0]["leaf"]
+    rows, undeclared = retail.derive(mixed, a_retail_capture(files=[DWMAPI]), CAPTURE)
+    assert rows == [] and "not the same in every seed" in undeclared[0]["why"]
+    with pytest.raises(ValueError, match="no measured launch"):
+        retail.derive(report, a_retail_capture(launches=0), CAPTURE)
+
+
+def test_derive_writes_the_rows_into_the_expected_file_and_replaces_a_row_of_the_same_id(tmp_path):
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    paths = {"diff": tmp_path / "diff.json", "retail": tmp_path / "retail.json", "expected": tmp_path / "expected.json"}
+    paths["diff"].write_text(json.dumps(report), encoding="utf-8")
+    paths["retail"].write_text(json.dumps(a_retail_capture(files=[DWMAPI])), encoding="utf-8")
+    paths["expected"].write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": [{"id": "file-c-windows-system32-dwmapi-dll", "old": True}]}), encoding="utf-8")
+    argv = ["derive", "--diff", str(paths["diff"]), "--retail", str(paths["retail"]), "--capture", CAPTURE, "--expected", str(paths["expected"]), "--write"]
+    assert retail.main(argv) == 0
+    written = host.load_expected(paths["expected"])
+    assert [r["id"] for r in written] == ["file-c-windows-system32-dwmapi-dll"] and "old" not in written[0] and written[0]["source"]["capture"] == CAPTURE
+
+
+def test_the_capture_runs_a_warm_up_and_the_measured_launches_and_names_what_it_ran(tmp_path, monkeypatch):
+    made = []
+
+    def fake_seed(binary, index, work, name, audit_dir=None):
+        made.append((index, name))
+        return {"seed": index, "kinds": dict(WIN_KINDS), "files": list(WIN_FILES), "problems": ["it did not close"] if name == "warmup" else []}
+
+    monkeypatch.setattr(retail, "run_retail_seed", fake_seed)
+    document = retail.run_retail("C:\\stage\\firefox.exe", "windows-x86_64", 2, "retail windowed")
+    assert made == [(0, "warmup"), (0, "measured0"), (1, "measured1")] and [s["seed"] for s in document["seeds"]] == [0, 1]
+    assert document["problems"] == ["warm-up: it did not close"] and document["platform"] == sys.platform and document["prefs"] == retail.RETAIL_PREFS
+
+
+def test_the_capture_is_refused_off_windows_and_without_a_binary(tmp_path, monkeypatch):
+    args = types.SimpleNamespace(binary=str(tmp_path / "none" / "firefox.exe"), leg="windows-x86_64", out=tmp_path / "o.json", build=None, launches=1, label="retail")
+    if sys.platform == "win32":
+        assert retail.capture(args) == 2
+    monkeypatch.setattr(retail.sys, "platform", "linux")
+    assert retail.capture(args) == 3
