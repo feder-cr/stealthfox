@@ -37,13 +37,6 @@ REASON = "real window, decided 01/12"
 REASON_HIDDEN = "hidden desktop"
 #: The capture of retail on the core's hidden desktop says so in its `mode` (the recorder of RetailCaptures); a capture made without it is the real window's.
 HIDDEN_MODE = "hidden desktop"
-#: Differences that are never declared, whichever capture shows them: c:\windows\fonts is the SANDBOX LEVEL, not the desktop. The sandbox broker opens it only at content level >= 8
-#: (sandboxBroker.cpp:1219-1224) and the core sets level 4 there (prefs.py:1981-1983); retail on the same hidden desktop reads it 3/3 (run 46903007316), so no desktop explains our
-#: miss. It comes back with the sandbox fix. It is listed apart from the rows. (The jump list is not here: retail on the hidden desktop reads it 0/3, as the candidate does, run
-#: 46903007316 against 3/3 on the normal desktop, run 46900013043; it is a row of the hidden-desktop capture.)
-HIDDEN_DESKTOP = {
-    ("file", "c:\\windows\\fonts"): "c:\\windows\\fonts is opened by the sandbox broker only at content level >= 8 (sandboxBroker.cpp:1219-1224); the hidden desktop runs level 4, and retail reads it on that desktop",
-}
 RETAIL_LABEL = "retail"
 #: What a fresh profile of a retail Firefox does that a user's does not repeat and that is no trace of a window: the welcome page and the default-browser question. They are written in the
 #: profile's user.js, and the footprint carries them (`prefs`).
@@ -307,9 +300,6 @@ def derive(diff: dict, document: dict, capture_path: str, os_name: str = "window
         retail_has = seen == full
         entry = {"leaf": leaf, "name": name, "category": category, "seeds": sorted(d["seed"] for d in items), "sides": sorted(sides),
                  "retail_launches_with_it": "%d/%d" % (seen, full)}
-        if (category, name) in HIDDEN_DESKTOP:
-            undeclared.append(dict(entry, why="cost of the hidden desktop, not of a real window: " + HIDDEN_DESKTOP[(category, name)], cost="hidden-desktop"))
-            continue
         if category not in ("file", "proc") or len(sides) != 1:
             undeclared.append(dict(entry, why="the difference is not the same in every seed it shows in" if len(sides) != 1 else "not a path nor a process kind"))
             continue

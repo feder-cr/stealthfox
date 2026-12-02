@@ -4120,14 +4120,15 @@ MSCTFMONITOR = "c:\\windows\\system32\\msctfmonitor.dll"
 MSUTB = "c:\\windows\\system32\\msutb.dll"
 
 
-def test_the_fonts_folder_is_never_declared_whichever_capture_shows_it_it_is_the_sandbox_level_and_not_the_desktop():
-    assert list(retail.HIDDEN_DESKTOP) == [("file", FONTS)], "the jump list left the refusal list: retail on the hidden desktop reads it 0/3 (run 46903007316) against 3/3 on the normal desktop (run 46900013043)"
+def test_the_fonts_folder_the_candidate_lacks_is_undeclared_by_the_rule_of_every_path_where_retail_has_it_on_either_desktop():
+    """c:\\windows\\fonts was refused by name as "the sandbox level" (content level 4 did not open it). The core now gives content level 9 and GPU level 2 (core e72/hidden-desktop-label, 69a185796d), and run
+    46929884829 shows the parent opening the folder again, as retail does 3/3 on the hidden desktop (run 46903007316): no desktop and no sandbox level explains a miss any more, so the path has no rule of its own."""
+    assert not hasattr(retail, "HIDDEN_DESKTOP")
     report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS])
-    for shown in ([], [FONTS]):
-        for mode, hidden in ((None, False), (HIDDEN_MODE, True)):
-            rows, undeclared = retail.derive(report, a_retail_capture(files=shown, mode=mode), CAPTURE, hidden_desktop=hidden)
-            assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + FONTS]
-            assert undeclared[0]["cost"] == "hidden-desktop" and "sandbox" in undeclared[0]["why"]
+    for mode, hidden in ((None, False), (HIDDEN_MODE, True)):
+        rows, undeclared = retail.derive(report, a_retail_capture(files=[FONTS], mode=mode), CAPTURE, hidden_desktop=hidden)
+        assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + FONTS]
+        assert "retail windowed has it, the candidate does not have it" in undeclared[0]["why"] and "cost" not in undeclared[0] and "sandbox" not in undeclared[0]["why"]
 
 
 def test_what_retail_shows_on_the_hidden_desktop_is_a_row_with_the_reason_hidden_desktop_in_both_directions_for_a_file():
