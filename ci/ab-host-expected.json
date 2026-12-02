@@ -1,4 +1,117 @@
 {
   "format": "ab-host-expected/1",
-  "differences": []
+  "differences": [
+    {
+      "id": "file-c-windows-system32-coremessaging-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\coremessaging.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-directmanipulation-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\directmanipulation.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-dwmapi-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\dwmapi.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-textinputframework-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\textinputframework.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-winsta-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\winsta.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-systemresources-user32-dll-mun",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\systemresources\\user32.dll.mun",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "proc-gpu",
+      "os": "windows",
+      "category": "proc",
+      "name": "gpu",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    }
+  ]
 }

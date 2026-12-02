@@ -242,8 +242,12 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 # -
 # The declared differences.
 
-def test_the_file_declares_nothing_now_that_the_published_engine_no_longer_spawns_gfxtest_and_the_row_of_the_test_is_by_kind():
-    assert host.load_expected() == [], "the published engine is the 70, which does not spawn gfxtest: its row would be stale in every run (the list may only shrink)"
+def test_the_file_declares_only_the_differences_retail_windowed_also_shows_each_with_its_source_and_the_row_of_the_test_is_by_kind():
+    rows = host.load_expected()
+    assert len(rows) == 7 and {r["os"] for r in rows} == {"windows"} and {r["reason"] for r in rows} == {"real window, decided 01/12"}, "the published engine is the 70, which does not spawn gfxtest: no Linux row"
+    assert {(r["published"], r["candidate"]) for r in rows} == {("absent", "present")} and sorted(r["category"] for r in rows) == ["file"] * 6 + ["proc"]
+    assert all(r["source"]["run_id"] == "46900013043" and len(r["source"]["xul_sha256"]) == 64 and r["source"]["capture"].endswith("footprint-retail.json") for r in rows)
+    assert not {r["name"] for r in rows} & {"c:\\windows\\fonts", "<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"}, "the costs of the hidden desktop are never declared"
     assert [(e["id"], e["os"], e["category"], e["name"]) for e in expected()] == [("gfxtest-69", "linux", "proc", "gfxtest")]
 
 
