@@ -13,11 +13,19 @@ of its own answers the sizes it is asked, and the chrome of ours is a fake with 
 
 Known-bad input: the old code (the retail window asked ours' outer size) with each of the two frames; green: the same window asked the content area plus its own frame. The control is as strict as it
 was: a window that cannot get the content area of ours (a minimum size, the screen) is still BROKEN CONTROL, and so is one that does not take the size it was asked.
+
+The frame is read in exact device pixels (candidate run 46792115974): ``outerWidth`` and ``outerHeight`` are whole CSS pixels (nsGlobalWindowOuter::GetOuterSize rounds,
+nsGlobalWindowOuter.cpp:3573) and ``innerWidth`` and ``innerHeight`` are fractional, so the frame as outer less inner is wrong by up to half a CSS pixel, and a content area of an odd number of
+device pixels at a scale of 2 (558.5 CSS = 1117 device) has no outer size that reads back as asked (Linux dpr2.0: asked outer [800, 558.5], answers outer [800, 559] and inner [800, 558.5] = ours).
+``size_by_content`` now sets the retail window to ours' inner size plus its frame in device pixels (``RetailSession.set_inner_size``); the hard control is the equality of the inner sizes, and the outer
+size the window reads back is not a condition. An inner size that differs is still BROKEN CONTROL (Linux dpr1.25 and dpr1.5: the frame from the whole outer less the fractional inner made the
+retail inner 0.4 and 0.33 CSS pixels smaller than ours).
 """
 from __future__ import annotations
 
 import contextlib
 import json
+import math
 
 import pytest
 
@@ -26,24 +34,33 @@ from _stock_twin import BrokenControl
 
 pytestmark = pytest.mark.unit
 
-#: The two cases of the red run, as ours answers them: outer and inner size of the maximized window, CSS pixels of the chrome, and the frame of the retail window of that system.
+#: Cases: scale, outer and inner size of ours (CSS pixels of the chrome), the frame of the retail window in DEVICE pixels.
 CASES = {
-    "linux 1920x1080-dpr1.0": ("1920x1080-dpr1.0", [1936, 1040], [1920, 1032], [0, 0]),
-    "windows 1600x1200-dpr2.0": ("1600x1200-dpr2.0", [813, 565], [800, 558.5], [8, 4]),
-    "equal frames": ("1920x1080-dpr1.0", [1936, 1040], [1920, 1032], [16, 8]),
+    "linux 1920x1080-dpr1.0": ("1920x1080-dpr1.0", 1.0, [1936, 1040], [1920, 1032], [0, 0]),
+    "windows 1600x1200-dpr2.0": ("1600x1200-dpr2.0", 2.0, [813, 565], [800, 558.5], [16, 8]),
+    "equal frames": ("1920x1080-dpr1.0", 1.0, [1936, 1040], [1920, 1032], [16, 8]),
+    "linux dpr2.0 odd device height": ("1600x1200-dpr2.0", 2.0, [800, 559], [800, 558.5], [0, 0]),
+    "windows dpr1.25 fractional inner": ("1920x1080-dpr1.25", 1.25, [1549, 830], [1548.8, 828.8], [16, 8]),
 }
 
 
+def _round(value):
+    return int(math.floor(value + 0.5))
+
+
 class FakeRetailWindow:
-    """What the retail window answers: it takes the outer size it is asked (down to ``minimum`` for its outer size) and its inner size is that less its own frame."""
+    """What the retail window answers: its frame is in device pixels, it takes the outer size it is asked in device pixels (down to ``minimum`` device pixels), reads the outer size back in WHOLE CSS
+    pixels (as ``outerWidth`` does) and the inner size in CSS pixels as the device pixels over the scale (as ``innerWidth`` does)."""
 
-    def __init__(self, frame, minimum=(0, 0)):
-        self.frame, self.minimum, self.asked = frame, minimum, []
+    def __init__(self, scale, frame, minimum=(0, 0)):
+        self.scale, self.frame, self.minimum, self.asked = scale, frame, minimum, []
 
-    def set_window_size(self, outer):
-        self.asked.append([outer[0], outer[1]])
-        got = [max(outer[0], self.minimum[0]), max(outer[1], self.minimum[1])]
-        return {"outer": got, "inner": [got[0] - self.frame[0], got[1] - self.frame[1]]}
+    def set_inner_size(self, inner):
+        asked = [_round(inner[i] * self.scale) + self.frame[i] for i in range(2)]
+        self.asked.append(asked)
+        device = [max(asked[i], self.minimum[i]) for i in range(2)]
+        return {"outer": [_round(device[i] / self.scale) for i in range(2)], "inner": [(device[i] - self.frame[i]) / self.scale for i in range(2)],
+                "frame_device": self.frame, "asked_outer_device": asked, "asked_outer": [asked[i] / self.scale for i in range(2)]}
 
 
 @pytest.fixture
@@ -92,42 +109,58 @@ def twin(monkeypatch):
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_retail_window_gets_the_content_area_of_ours_whatever_its_frame(twin, name):
-    case, outer, inner, frame = CASES[name]
-    window = FakeRetailWindow(frame)
+    case, scale, outer, inner, frame = CASES[name]
+    window = FakeRetailWindow(scale, frame)
     retail, ours = twin(case, outer, inner, window)
     assert ours["scales"]["chrome_inner"] == inner
     last = window.asked[-1]
-    assert [last[0] - frame[0], last[1] - frame[1]] == inner, (
-        "%s: the retail window was last asked the outer size %r, which with its frame %r is not the content area of ours %r (asks: %r)" % (name, last, frame, inner, window.asked))
-    assert retail["scales"]["window_asked_outer"] == last
+    assert [last[i] - frame[i] for i in range(2)] == [_round(inner[i] * scale) for i in range(2)], (
+        "%s: the retail window was last asked %r device pixels, which with its frame %r is not the content area of ours %r (asks: %r)" % (name, last, frame, inner, window.asked))
+    assert retail["scales"]["window_asked_outer"] == [last[0] / scale, last[1] / scale]
 
 
-def test_equal_frames_ask_the_outer_size_of_ours_once(twin):
-    case, outer, inner, frame = CASES["equal frames"]
-    window = FakeRetailWindow(frame)
+def test_equal_frames_ask_the_content_area_of_ours_once(twin):
+    case, scale, outer, inner, frame = CASES["equal frames"]
+    window = FakeRetailWindow(scale, frame)
+    twin(case, outer, inner, window)
+    assert len(window.asked) == 1
+
+
+def test_an_odd_number_of_device_pixels_is_not_a_broken_control_for_the_outer_size_it_reads_back(twin):
+    """Linux dpr2.0, candidate run 46792115974: ours has inner height 558.5 CSS = 1117 device pixels; the retail window answers outer 559 (whole CSS pixels) and inner 558.5 = ours. The outer
+    size it reads back differs from the one asked (558.5) and that is not a finding or a broken control: the inner sizes are equal."""
+    case, scale, outer, inner, frame = CASES["linux dpr2.0 odd device height"]
+    window = FakeRetailWindow(scale, frame)
+    answer = window.set_inner_size(inner)
+    window.asked.clear()
+    assert answer["outer"] == [800, 559] and answer["asked_outer"] == [800, 558.5] and answer["inner"] == inner
     retail, _ = twin(case, outer, inner, window)
-    assert window.asked == [outer] and retail["scales"]["window_asked_outer"] == outer
+    assert retail["scales"]["window_asked_outer"] == [800, 558.5]
 
 
 @pytest.mark.parametrize("name", ["linux 1920x1080-dpr1.0", "windows 1600x1200-dpr2.0"])
 def test_a_window_that_cannot_get_the_content_area_of_ours_is_still_a_broken_control(twin, name):
-    """The window has a minimum outer size above what the content area needs: its inner size stays above the one of ours after the second ask, as strict as before."""
-    case, outer, inner, frame = CASES[name]
-    window = FakeRetailWindow(frame, minimum=(outer[0] + 40, outer[1] + 40))
+    """The window has a minimum size above what the content area needs: its inner size stays above the one of ours, as strict as before."""
+    case, scale, outer, inner, frame = CASES[name]
+    window = FakeRetailWindow(scale, frame, minimum=(_round(outer[0] * scale) + 40, _round(outer[1] * scale) + 40))
     with pytest.raises(BrokenControl) as raised:
         twin(case, outer, inner, window)
     assert "BROKEN CONTROL" in str(raised.value) and "ours has inner %r" % (inner,) in str(raised.value)
 
 
-def test_a_window_that_answers_another_outer_size_than_asked_is_still_a_broken_control(twin):
+@pytest.mark.parametrize("name,delta", [("windows dpr1.25 fractional inner", [0.4, 0]), ("linux dpr2.0 odd device height", [0, 0.33]), ("linux 1920x1080-dpr1.0", [1, 0])])
+def test_a_window_whose_inner_size_differs_from_ours_is_a_broken_control(twin, name, delta):
+    """Linux dpr1.25 and dpr1.5 of the candidate run: the retail inner was 0.4 and 0.33 CSS pixels smaller than ours. The inner size is the hard control, whatever the outer size reads back."""
     class Drifting(FakeRetailWindow):
-        def set_window_size(self, outer):
-            got = super().set_window_size(outer)
-            return {"outer": [got["outer"][0] + 1, got["outer"][1]], "inner": [got["inner"][0] + 1, got["inner"][1]]}
+        def set_inner_size(self, inner):
+            got = super().set_inner_size(inner)
+            got["inner"] = [got["inner"][i] - delta[i] for i in range(2)]
+            return got
 
-    case, outer, inner, frame = CASES["windows 1600x1200-dpr2.0"]
-    with pytest.raises(BrokenControl):
-        twin(case, outer, inner, Drifting(frame))
+    case, scale, outer, inner, frame = CASES[name]
+    with pytest.raises(BrokenControl) as raised:
+        twin(case, outer, inner, Drifting(scale, frame))
+    assert "ours has inner %r" % (inner,) in str(raised.value)
 
 
 # ------------------------------------------------------------------------------------------------------------------ how the real session sets a size
@@ -160,3 +193,36 @@ def test_a_whole_size_goes_through_marionette_and_a_fraction_through_the_chrome_
     context, command, params = [c for c in recorder.calls if c[1] == "WebDriver:ExecuteScript" and "setSize" in c[2]["script"]][0]
     assert context == "chrome" and params["args"] == [808, 562.5]
     assert "Math.round(height * scale)" in params["script"] and "nsIBaseWindow" in params["script"]
+
+
+class ContentRecorder:
+    """The Marionette calls of a ``RetailSession`` that is not started, for ``set_inner_size``: the chrome script that sizes the window (``getSize``) and the one that reads it back."""
+
+    def __init__(self, session, scale, frame):
+        self.calls, self.scale, self.frame = [], scale, frame
+        self.device = [0, 0]
+        session.call = self.call
+
+    def call(self, context, command, params):
+        self.calls.append((context, command, params))
+        if command == "WebDriver:ExecuteScript" and "getSize" in params["script"]:
+            want = [_round(params["args"][i] * self.scale) for i in range(2)]
+            self.device = [want[i] + self.frame[i] for i in range(2)]
+            return {"value": json.dumps({"frame": self.frame, "asked": self.device, "scale": self.scale})}
+        if command == "WebDriver:ExecuteScript":
+            return {"value": json.dumps({"outer": [_round(self.device[i] / self.scale) for i in range(2)], "inner": [(self.device[i] - self.frame[i]) / self.scale for i in range(2)]})}
+        return {"value": None}
+
+
+def test_the_frame_is_read_and_the_size_set_in_device_pixels_in_one_chrome_script():
+    session = _retail_reference.RetailSession("retail", 2.0)
+    recorder = ContentRecorder(session, 2.0, [16, 8])
+    got = session.set_inner_size((800, 558.5))
+    scripts = [c for c in recorder.calls if c[1] == "WebDriver:ExecuteScript" and "getSize" in c[2]["script"]]
+    assert len(scripts) == 1
+    context, _, params = scripts[0]
+    script = params["script"]
+    assert context == "chrome" and params["args"] == [800, 558.5]
+    assert "nsIBaseWindow" in script and "getSize(" in script and "setSize(" in script and "innerHeight * scale" in script and "frame[1]" in script
+    assert got["inner"] == [800, 558.5] and got["outer"] == [808, 563]
+    assert got["frame_device"] == [16, 8] and got["asked_outer_device"] == [1616, 1125] and got["asked_outer"] == [808, 562.5]
