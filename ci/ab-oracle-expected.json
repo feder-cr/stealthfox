@@ -744,6 +744,246 @@
       "published": 84.66666412353516,
       "candidate": 72.66666412353516,
       "reason": "Seed 63 is at 1.5, and the work area of its screen is under 720 CSS px high (about 693 on a 1920x1080 panel), so retail Firefox 159 chooses the compact density by itself (browser.js gUIDensity: compact while 36 CSS px over the reference height is more than browser.compactmode.auto.threshold 0.05, that is below 720 CSS px; RetailCaptures analysis/window-geometry/chrome-density; retail Firefox 159 on Windows, measured by the core's retail window-geometry capture workflow (rounds 2 and 3, runs 45672953042 and 45679625406)). The bar is the compact 109 device px = 73 CSS px, not the normal 127 device px = 85 CSS px that the published engine's core declares: the core's constants.ui_density and declared_maximized_ui pick the density, window_frame.chrome_height_device(1.5, 'compact') gives the bar. This leaf: window.mozInnerScreenY, the screen Y of the content's top in CSS px (the bar above the content)."
+    },
+    {
+      "id": "linux-seed0-relaunch.surface.systemColors.Highlight",
+      "os": "linux",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "relaunch.surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed0-relaunch.surface.systemColors.SelectedItem",
+      "os": "linux",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "relaunch.surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed0-surface.systemColors.Highlight",
+      "os": "linux",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed0-surface.systemColors.SelectedItem",
+      "os": "linux",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed2-surface.systemColors.Highlight",
+      "os": "linux",
+      "seed": 2,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed2-surface.systemColors.SelectedItem",
+      "os": "linux",
+      "seed": 2,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed4-surface.systemColors.Highlight",
+      "os": "linux",
+      "seed": 4,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed4-surface.systemColors.SelectedItem",
+      "os": "linux",
+      "seed": 4,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed6-surface.systemColors.Highlight",
+      "os": "linux",
+      "seed": 6,
+      "dpr": 1.25,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed6-surface.systemColors.SelectedItem",
+      "os": "linux",
+      "seed": 6,
+      "dpr": 1.25,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed63-surface.systemColors.Highlight",
+      "os": "linux",
+      "seed": 63,
+      "dpr": 1.5,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "linux-seed63-surface.systemColors.SelectedItem",
+      "os": "linux",
+      "seed": 63,
+      "dpr": 1.5,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed0-relaunch.surface.systemColors.Highlight",
+      "os": "windows",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "relaunch.surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed0-relaunch.surface.systemColors.SelectedItem",
+      "os": "windows",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "relaunch.surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed0-surface.systemColors.Highlight",
+      "os": "windows",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed0-surface.systemColors.SelectedItem",
+      "os": "windows",
+      "seed": 0,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed2-surface.systemColors.Highlight",
+      "os": "windows",
+      "seed": 2,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed2-surface.systemColors.SelectedItem",
+      "os": "windows",
+      "seed": 2,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed4-surface.systemColors.Highlight",
+      "os": "windows",
+      "seed": 4,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed4-surface.systemColors.SelectedItem",
+      "os": "windows",
+      "seed": 4,
+      "dpr": 1.0,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed6-surface.systemColors.Highlight",
+      "os": "windows",
+      "seed": 6,
+      "dpr": 1.25,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed6-surface.systemColors.SelectedItem",
+      "os": "windows",
+      "seed": 6,
+      "dpr": 1.25,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed63-surface.systemColors.Highlight",
+      "os": "windows",
+      "seed": 63,
+      "dpr": 1.5,
+      "leaf": "surface.systemColors.Highlight",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
+    },
+    {
+      "id": "windows-seed63-surface.systemColors.SelectedItem",
+      "os": "windows",
+      "seed": 63,
+      "dpr": 1.5,
+      "leaf": "surface.systemColors.SelectedItem",
+      "published": "rgb(0, 120, 215)",
+      "candidate": "rgb(0, 120, 212)",
+      "reason": "Windows 11 24H2/25H2 GetSysColor(COLOR_HIGHLIGHT) is #0078D4 (nsLookAndFeel.cpp:188); retail Firefox 159 reads rgb(0, 120, 212) on build 26100 (RetailCaptures captures/firefox-159.0/windows-server-2025/syscolors/2026-12-01, xul.dll fec21f3e…) and on client build 26200 (captures/firefox-159.0/windows-11-arm/syscolors/2026-12-02, run 46828919060, xul.dll 204f37aa…); core #376 declared it; only build 20348 reads 215"
     }
   ]
 }
