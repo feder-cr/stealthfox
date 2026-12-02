@@ -3915,7 +3915,7 @@ def test_the_candidate_is_launched_from_its_own_venv_with_the_pin_allowed_and_th
     pub = fake_engine(tmp_path / "fetch", "pub")
     cand = fake_engine(tmp_path / "checkout", "cand")
     monkeypatch.setattr(host.oracle, "fetch_published", lambda tag, work: (pub, None, "SET-PYTHON"))
-    monkeypatch.setattr(host, "candidate_python", lambda work: "CANDIDATE-PYTHON")
+    monkeypatch.setattr(host, "candidate_python", lambda: "CANDIDATE-PYTHON")
     monkeypatch.setattr(host, "FLOORS", SMALL)
     calls = {}
     docs = {"firefox-70": footprint("firefox-70"), "firefox-70 again": footprint("again"), "candidate": footprint("candidate")}
@@ -3943,25 +3943,29 @@ def test_the_process_of_the_candidate_s_venv_is_clean_of_the_job_and_allows_the_
     assert published.get("INVISIBLE_CORE_PIN") != "allow", "the set's pin check stays on"
 
 
-def test_the_candidate_s_venv_is_made_from_the_run_s_wheelhouse_in_the_work_folder(tmp_path):
+def test_the_candidate_s_venv_is_made_from_the_run_s_wheelhouse_beside_the_published_set_s(tmp_path):
     house = tmp_path / "py-deps"
     house.mkdir()
     (house / "lock.txt").write_text("", encoding="utf-8")
     made = []
-    python = host.candidate_python(tmp_path / "work", environ={"RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: made.append((h, v)) or v / "bin" / "python")
-    assert made == [(house, tmp_path / "work" / "candidate-venv")] and python == str(tmp_path / "work" / "candidate-venv" / "bin" / "python")
+    stale = tmp_path / host.CANDIDATE_VENV
+    stale.mkdir()
+    (stale / "left-over").write_text("an earlier run", encoding="utf-8")
+    python = host.candidate_python(environ={"RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: made.append((h, v, v.exists())) or v / "bin" / "python")
+    assert made == [(house, tmp_path / "candidate-set", False)], "directly under the temp root, with a name that never changes, and nothing of an earlier run in it"
+    assert python == str(tmp_path / "candidate-set" / "bin" / "python")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "lock.txt").write_text("", encoding="utf-8")
     made.clear()
-    host.candidate_python(tmp_path / "work", environ={"RUNNER_TEMP": str(tmp_path), host.WHEELHOUSE_ENV: str(elsewhere)}, install=lambda h, v: made.append(h) or v)
+    host.candidate_python(environ={"RUNNER_TEMP": str(tmp_path), host.WHEELHOUSE_ENV: str(elsewhere)}, install=lambda h, v: made.append(h) or v)
     assert made == [elsewhere], "INVPW_WHEELHOUSE wins over the gate's default folder"
 
 
 def test_without_a_wheelhouse_the_candidate_runs_as_before_but_never_next_to_a_published_set(tmp_path):
-    assert host.candidate_python(tmp_path, environ={}, install=lambda h, v: pytest.fail("no wheelhouse, nothing to install")) is None
+    assert host.candidate_python(environ={}, install=lambda h, v: pytest.fail("no wheelhouse, nothing to install")) is None
     with pytest.raises(RuntimeError, match="candidate's venv cannot be made"):
-        host.candidate_python(tmp_path, environ={host.oracle.PUBLISHED_PYTHON_ENV: "SET-PYTHON", "RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: pytest.fail("no lock.txt"))
+        host.candidate_python(environ={host.oracle.PUBLISHED_PYTHON_ENV: "SET-PYTHON", "RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: pytest.fail("no lock.txt"))
 
 
 # -

@@ -159,15 +159,18 @@ def run_retail_seed(binary: str, index: int, work: Path, name: str, audit_dir=No
         if not ended:
             problems.append("the browser did not end %d s after WM_CLOSE: it was ended by the oracle" % CLOSE_LIMIT_S)
         close = {"windows_asked": asked, "close_s": round(time.monotonic() - started, 2), "ended_by_itself": bool(ended)}
-        kill_tree(process.pid)
+        for pid in (parent, process.pid):
+            if pid is not None:
+                kill_tree(pid)
         result = host._seed_result(binary, index, seed_work, [], seed_work / "none.log", trace, process.pid, True, close,
                                    lambda audit: host.save_audit(audit_dir, name, index, audit))
     except host.TraceError as e:
         result = {"seed": index, "steps": [], "kinds": {}, "files": [], "ours": {}, "trace": {"exited": False}, "problems": ["the trace of the run could not be taken: %s" % e]}
     finally:
         stop_site()
-        if process is not None:
-            kill_tree(process.pid)
+        for pid in (parent, process.pid if process is not None else None):
+            if pid is not None:
+                kill_tree(pid)
         trace.cleanup()
     result["problems"] = result.get("problems", []) + problems
     return result

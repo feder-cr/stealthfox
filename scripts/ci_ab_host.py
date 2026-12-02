@@ -2886,9 +2886,12 @@ def run_stock_control(leg: str, out: Path) -> dict | None:
 
 
 WHEELHOUSE_ENV = "INVPW_WHEELHOUSE"
+#: The folder of the candidate's venv, beside the published set's (`$RUNNER_TEMP/published-set`): directly under the temp root of the job, with a name of its own that does not change from
+#: run to run. The engine's processes read the ancestors of the install folder of the core they run with, so a venv under a folder with a random name would be a path of one side only.
+CANDIDATE_VENV = "candidate-set"
 
 
-def candidate_python(work: Path, environ=None, install=None) -> str | None:
+def candidate_python(environ=None, install=None) -> str | None:
     """The python of a venv of the candidate's own, made like the published set's (`ci_published_set.install_candidate`: the run's wheelhouse, offline, the candidate's two wheels over the
     gate's lock): the two sides of the A/B are launched from the same kind of python, so a read of the host that comes from the python (its library, the folders it loads from) is on both
     sides or on neither. The wheelhouse is INVPW_WHEELHOUSE, else `$RUNNER_TEMP/py-deps` (the gate's). None, said on the output, when there is none and no published set is in use
@@ -2902,7 +2905,9 @@ def candidate_python(work: Path, environ=None, install=None) -> str | None:
             raise RuntimeError("the candidate's venv cannot be made: %s names no wheelhouse with a lock.txt (%r); the gate's job has the run's py-deps one" % (WHEELHOUSE_ENV, house))
         print("the candidate runs from this process's python (%s names no wheelhouse): not a venv of its own like the published set's" % WHEELHOUSE_ENV)
         return None
-    python = str(install(Path(house), Path(work) / "candidate-venv"))
+    venv = Path(environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / CANDIDATE_VENV
+    shutil.rmtree(venv, ignore_errors=True)
+    python = str(install(Path(house), venv))
     print("the candidate's python: %s (a venv of its own from %s, as the published set's)" % (python, house))
     sys.stdout.flush()
     return python
@@ -2919,7 +2924,7 @@ def ab(candidate: str | None, candidate_seal: Path | None, leg: str, out: Path, 
         runs = [(engine_tag, "footprint-%s.json" % engine_tag.rsplit("-", 1)[-1], binary, seal, python),
                 (engine_tag + " again", "footprint-%s-again.json" % engine_tag.rsplit("-", 1)[-1], binary, seal, python)]
         if candidate:
-            runs.append((oracle.CANDIDATE, "footprint-candidate.json", candidate, candidate_seal, candidate_python(work)))
+            runs.append((oracle.CANDIDATE, "footprint-candidate.json", candidate, candidate_seal, candidate_python()))
         failed = []
         for label, name, exe, seal_file, side_python in runs:
             print("=== footprint with %s: %s (run from %s)" % (label, exe, stage_dir()))
