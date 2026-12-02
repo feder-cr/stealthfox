@@ -34,6 +34,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import pytest
 from _fission_frames import Sites
+from _retail_big_window import BIG_CASES, launch_big, retail as big_retail
 from _window_origin import CASES, DEADLINE_S, launch_case, settled, wait_for
 
 pytestmark = pytest.mark.e2e
@@ -89,14 +90,14 @@ SMALL = _table("width=300,height=200")
 MEDIUM = _table("width=800,height=600")
 
 
-def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+def _read_popup(firefox_binary: str, case: str, features: str, viewport: Optional[Dict[str, int]] = None, launch=launch_case) -> Dict[str, Any]:
     """One popup of ``features`` from a real click on a fresh page, read in its first script and at load (the load reading after two equal looks).
 
     ``viewport`` is the one the user gives ``new_page``; without it the page takes the viewport the core declares for the main window."""
     with Sites() as sites:
         sites.route("A", "/page", TOP)
         sites.route("A", "/popup", POPUP)
-        with launch_case(firefox_binary, case) as browser:
+        with launch(firefox_binary, case) as browser:
             page = browser.new_page(viewport=viewport) if viewport else browser.new_page()
             page.goto(sites.url("A", "/page"), wait_until="load", timeout=30000)
             page.evaluate("([url, features]) => { window.__popupUrl = url; window.__popupFeatures = features; }", [sites.url("A", "/popup"), features])
@@ -208,3 +209,24 @@ def test_a_popup_with_no_size_reads_the_viewport_the_user_set(firefox_binary):
     assert (r["iw"], r["ih"]) == (USER_VIEWPORT["width"], USER_VIEWPORT["height"]), (
         "%s, new_page(viewport=%r), window.open(url, '', 'popup'): the popup is %rx%r inside, as stock Playwright it reads the viewport %s" % (
             case, USER_VIEWPORT, r["iw"], r["ih"], seen))
+
+
+@pytest.mark.parametrize("features", ["width=500,height=400", "popup"])
+@pytest.mark.parametrize("case", sorted(BIG_CASES))
+def test_a_popup_of_a_persona_larger_than_any_runner_reads_the_retail_sizes(firefox_binary, case, features):
+    """A persona whose screen (2560x1440, scale 1.0 and 1.25) is larger than the screen of every runner: the popup reads what retail reads on such a display.
+
+    ``popup`` takes its size from the main window, so a main window that is the host's rectangle and not the declared one gives a popup of another size. The numbers are retail's, read from
+    ``ci/retail-window-geometry-2560x1440.json`` (``tests/_retail_big_window.py``); with no such file the test is red, BROKEN CONTROL."""
+    scale = BIG_CASES[case][0]
+    retail = big_retail(case)["popups"][features]
+    reading = _read_popup(firefox_binary, case, features, launch=launch_big)
+    for when in ("first", "load"):
+        r = reading[when]
+        label = "%s, window.open(url, '', %r), read in the %s" % (case, features, "first inline script" if when == "first" else "load event")
+        assert r is not None, "%s: nothing was read" % label
+        seen = "(inner %rx%r, outer %rx%r, visualViewport %rx%r, devicePixelRatio %r, screen %r,%r)" % (r["iw"], r["ih"], r["ow"], r["oh"], r["vw"], r["vh"], r["dpr"], r["sx"], r["sy"])
+        assert (r["iw"], r["ih"]) == tuple(retail["inner"]), "%s: the popup is %rx%r inside, retail reads %rx%r %s" % (label, r["iw"], r["ih"], retail["inner"][0], retail["inner"][1], seen)
+        assert r["dpr"] == scale, "%s: devicePixelRatio is %r, the case declares %r %s" % (label, r["dpr"], scale, seen)
+        assert (r["ow"], r["oh"]) == tuple(retail["outer"]), "%s: outerWidth x outerHeight is %rx%r, retail reads %rx%r %s" % (label, r["ow"], r["oh"], retail["outer"][0], retail["outer"][1], seen)
+        assert r["vh"] == pytest.approx(retail["vv_height"], abs=0.01), "%s: visualViewport.height is %r, retail reads %r %s" % (label, r["vh"], retail["vv_height"], seen)
