@@ -3901,15 +3901,33 @@ def test_a_file_row_of_another_os_is_not_applied_and_the_a_a_ignores_it():
     assert a_a["verdict"] == "red" and a_a["declared"] == [] and a_a["stale"] == []
 
 
-def test_normalise_leaf_puts_the_engine_folder_and_the_user_in_a_placeholder():
+def test_normalise_leaf_puts_the_engine_folder_and_the_profile_folder_in_a_placeholder():
     assert host.normalise_leaf(RUN_TEMP_MUN) == "<engine>\\systemresources\\firefox.exe.mun"
-    assert (host.normalise_leaf("c:\\users\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations")
-            == "c:\\users\\<user>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations")
-    assert host.normalise_leaf("c:\\windows\\fonts") == "c:\\windows\\fonts"
+    tail = "\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
+    assert host.normalise_leaf(TEST_ROOT + "\\someone" + tail, TEST_ROOT) == "<profile>" + tail
+    assert host.normalise_leaf(TEST_ROOT.upper() + "\\someone" + tail, TEST_ROOT) == "<profile>" + tail, "the spelling of the case is the footprint's, the root is compared as such"
+    assert host.normalise_leaf(TEST_ROOT + "\\someone" + tail) == TEST_ROOT + "\\someone" + tail, "without the root the recorder named, nothing is a profile"
+    assert host.normalise_leaf(TEST_ROOT + "-other\\someone" + tail, TEST_ROOT) == TEST_ROOT + "-other\\someone" + tail, "a sibling folder of the root is not under it"
+    assert host.normalise_leaf("c:\\windows\\fonts", TEST_ROOT) == "c:\\windows\\fonts"
 
 
-# -
-# The candidate is launched from a venv of its own, made like the published set's (ci_published_set.install_candidate), not from the python of the job.
+def test_the_footprint_of_this_machine_names_the_folder_that_holds_the_profiles_from_its_environment(monkeypatch):
+    monkeypatch.setenv("USERPROFILE", TEST_ROOT + "\\someone")
+    monkeypatch.setenv("HOME", TEST_ROOT + "\\someone")
+    assert host.profile_root_of_this_machine() == TEST_ROOT
+
+
+def test_a_row_of_the_profile_folder_covers_the_leaf_under_the_root_the_footprint_recorded():
+    leaf = TEST_ROOT + "\\someone\\appdata\\x"
+    row = dict(WIN_FILE_ROWS[0], id="file-profile", name="<profile>\\appdata\\x")
+    published, candidate = windows_footprints(candidate_files=WIN_FILES + [leaf])
+    for fp in (published, candidate):
+        fp["user_root"] = TEST_ROOT
+    report = judge(published, candidate, expected=[row])
+    assert report["verdict"] == "green" and report["user_root"] == TEST_ROOT and [d["leaf"] for d in report["declared"]] == ["file." + leaf] * len(SEEDS)
+    del published["user_root"], candidate["user_root"]
+    assert judge(published, candidate, expected=[row])["verdict"] == "red", "no recorded root, no profile"
+
 
 def test_the_candidate_is_launched_from_its_own_venv_with_the_pin_allowed_and_the_control_from_the_set_s(tmp_path, monkeypatch):
     pub = fake_engine(tmp_path / "fetch", "pub")
@@ -3979,6 +3997,9 @@ FONTS = "c:\\windows\\fonts"
 CAPTURE = "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json"
 
 
+TEST_ROOT = "x:\\home-root"  # not a form of any real profile folder: the root a recording run says is passed in, never typed as a path of this machine
+
+
 def a_retail_capture(files=(), kinds=None, launches=3, partial=()):
     """The document `retail` writes: `launches` measured launches, each with `files` and `kinds` (a path of `partial` only in the first launch)."""
     seeds = []
@@ -3986,12 +4007,13 @@ def a_retail_capture(files=(), kinds=None, launches=3, partial=()):
         have = list(WIN_FILES) + [f for f in files if f not in partial or index == 0]
         seeds.append(seed_footprint(index, kinds=kinds or WIN_KINDS, files=have))
     return {"format": host.FORMAT, "engine": "retail windowed", "platform": "win32", "seeds": seeds, "problems": [], "xul_sha256": "a" * 64,
-            "run": {"id": "123456", "sha": "b" * 40}, "build": {"sha256": "c" * 64, "build_id": "20261022150525"}}
+            "run": {"id": "123456", "sha": "b" * 40}, "build": {"sha256": "c" * 64, "build_id": "20261022150525"}, "user_root": TEST_ROOT}
 
 
 def a_candidate_diff(candidate_files, candidate_kinds=None, published_files=None):
     published = footprint(platform="win32", kinds=WIN_KINDS, files=published_files or WIN_FILES)
     candidate = footprint("candidate", platform="win32", kinds=candidate_kinds or WIN_KINDS, files=candidate_files)
+    published["user_root"] = candidate["user_root"] = TEST_ROOT
     return judge(published, candidate, expected=[]), published, candidate
 
 
@@ -4070,7 +4092,7 @@ def test_a_path_only_the_published_engine_reads_is_a_row_only_when_retail_window
 
 
 def test_the_costs_of_the_hidden_desktop_are_never_declared_as_the_real_window_even_when_retail_windowed_shows_them():
-    jump = "c:\\users\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
+    jump = TEST_ROOT + "\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
     report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS, jump])
     for shown in ([], [FONTS, jump]):
         rows, undeclared = retail.derive(report, a_retail_capture(files=shown), CAPTURE)

@@ -38,7 +38,7 @@ REASON = "real window, decided 01/12"
 #: (recent\customdestinations) is built for a window the user can see. They are listed apart from the rows.
 HIDDEN_DESKTOP = {
     ("file", "c:\\windows\\fonts"): "c:\\windows\\fonts is opened by the sandbox broker only at content level >= 8 (sandboxBroker.cpp:1219-1224); the hidden desktop runs level 4",
-    ("file", "c:\\users\\<user>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"): "the jump list of the hidden desktop (WindowsJumpLists.sys.mjs), not of a window",
+    ("file", host.PROFILE_PLACEHOLDER + "\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"): "the jump list of the hidden desktop (WindowsJumpLists.sys.mjs), not of a window",
 }
 RETAIL_LABEL = "retail"
 #: What a fresh profile of a retail Firefox does that a user's does not repeat and that is no trace of a window: the welcome page and the default-browser question. They are written in the
@@ -217,7 +217,8 @@ def run_retail(binary: str, leg: str, launches: int, label: str, audit_dir=None)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return {"format": host.FORMAT, "engine": label, "leg": leg, "platform": sys.platform, "seeds": seeds, "warmup": warm, "problems": problems,
-            "binary": os.path.basename(os.path.dirname(os.path.realpath(binary))), "prefs": RETAIL_PREFS}
+            "binary": os.path.basename(os.path.dirname(os.path.realpath(binary))), "prefs": RETAIL_PREFS,
+            "user_root": host.profile_root_of_this_machine()}
 
 
 def capture(args) -> int:
@@ -254,7 +255,7 @@ def retail_state(document: dict) -> dict:
     kinds: dict = {}
     seeds = document.get("seeds", [])
     for seed in seeds:
-        for path in {host.normalise_leaf(p) for p in seed.get("files", [])}:
+        for path in {host.normalise_leaf(p, document.get("user_root")) for p in seed.get("files", [])}:
             files[path] = files.get(path, 0) + 1
         for kind in host.judged_kinds(seed):
             kinds[kind] = kinds.get(kind, 0) + 1
@@ -271,7 +272,7 @@ def source_of(document: dict, capture_path: str) -> dict:
             "installer_sha256": build.get("sha256") or build.get("installer_sha256"), "build_id": build.get("build_id") or build.get("buildid")}
 
 
-def derive(diff: dict, document: dict, capture_path: str, os_name: str = "windows") -> tuple:
+def derive(diff: dict, document: dict, capture_path: str, os_name: str = "windows", user_root: str | None = None) -> tuple:
     """`(rows, undeclared)`: one row for each leaf of `diff["differences"]` (the A/B verdict of a candidate) whose two sides are the same in every seed it differs in and that retail
     windowed explains (the candidate has the path or the kind exactly when retail has it in every measured launch); the others, with what retail does, are `undeclared`."""
     retail = retail_state(document)
@@ -285,7 +286,7 @@ def derive(diff: dict, document: dict, capture_path: str, os_name: str = "window
     for leaf, items in sorted(grouped.items()):
         category = items[0]["category"]
         sides = {(host._state(d["a"]), host._state(d["b"])) for d in items}
-        name = host.normalise_leaf(leaf[len("file."):]) if category == "file" else leaf[len("proc."):]
+        name = host.normalise_leaf(leaf[len("file."):], user_root or diff.get("user_root")) if category == "file" else leaf[len("proc."):]
         seen = retail["files" if category == "file" else "kinds"].get(name, 0)
         retail_has = seen == full
         entry = {"leaf": leaf, "name": name, "category": category, "seeds": sorted(d["seed"] for d in items), "sides": sorted(sides),
@@ -309,7 +310,7 @@ def derive(diff: dict, document: dict, capture_path: str, os_name: str = "window
 def derive_command(args) -> int:
     diff = json.loads(args.diff.read_text(encoding="utf-8"))
     document = json.loads(args.retail.read_text(encoding="utf-8"))
-    rows, undeclared = derive(diff, document, args.capture)
+    rows, undeclared = derive(diff, document, args.capture, user_root=args.user_root)
     print("%d rows derived, %d differences retail windowed does not show (left undeclared)" % (len(rows), len(undeclared)))
     for row in rows:
         print("ROW %s: published %s, candidate %s" % (row["id"], row["published"], row["candidate"]))
@@ -339,6 +340,7 @@ def main(argv=None) -> int:
     d.add_argument("--retail", type=Path, required=True)
     d.add_argument("--capture", required=True, help="the path of the capture in RetailCaptures")
     d.add_argument("--expected", type=Path, default=host.EXPECTED_FILE)
+    d.add_argument("--user-root", default=None, help="the folder that holds the profile folders on the machine of the A/B run, when its diff.json does not say (user_root)")
     d.add_argument("--write", action="store_true")
     args = ap.parse_args(argv)
     return capture(args) if args.cmd == "retail" else derive_command(args)

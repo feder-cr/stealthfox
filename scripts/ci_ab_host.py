@@ -99,7 +99,7 @@ Declared differences (ci/ab-host-expected.json) are applied to the A/B only, nev
 process kind and the file leaves whose only toucher on the published side is that kind (a leaf another process touched too is still a difference).
 A row declares its direction, `published` and `candidate` (`present` or `absent`; default published present, candidate absent), and a row of the other direction (the published engine
 does not have it, the candidate does: `proc.gpu` of the real window) covers the process kind alone. A `file` row covers the leaf `file.<path>` of its `name`, the path with the staged
-engine folder as `<engine>` and the user folder as `<user>` (`normalise_leaf`), in that direction and no other. A row of either kind that does not show is stale.
+engine folder as `<engine>` and the profile folder of the user as `<profile>` (`normalise_leaf`, with the `user_root` the footprint recorded), in that direction and no other. A row of either kind that does not show is stale.
 The candidate is launched from a venv of its own made like the published set's (`candidate_python`, `ci_published_set.install_candidate`), not from the python of the job.
 
 Evidence of the tree (Windows): every launch (the warm-up, each seed, the idle launch and the stock control) saves the raw events of the audit that its tree was read from, the 4688 births
@@ -1694,25 +1694,36 @@ def load_expected(path: Path = EXPECTED_FILE) -> list:
 
 
 #: A declared `file` row names a path by what the run does not choose: the folder the engine is staged in is `<engine>` (the parent of its package, `STAGE_ENGINE`: the loader of
-#: Windows asks for `<engine>\systemresources\<exe>.mun` there), and the folder of a user's profile is `<user>`.
+#: Windows asks for `<engine>\systemresources\<exe>.mun` there), and the profile folder of the user that ran it is `<profile>`.
 ENGINE_PLACEHOLDER = "<engine>"
-USER_PLACEHOLDER = "<user>"
+PROFILE_PLACEHOLDER = "<profile>"
 _STAGE_ROOT = re.compile(r"^.*?\\ab-host\\engine(?=\\|$)", re.I)
-_USER_ROOT = re.compile(r"^(c:\\users\\)[^\\]+", re.I)
 
 
-def normalise_leaf(path: str) -> str:
-    r"""`path` (a host path as a footprint spells it, without the `file.` of the leaf) with the staged engine folder replaced by `<engine>` and the user folder by `<user>`:
-    `d:\a\_temp\ab-host\engine\systemresources\firefox.exe.mun` is `<engine>\systemresources\firefox.exe.mun`. Any other path is itself, with `\` for `/`."""
+def profile_root_of_this_machine() -> str:
+    """The folder that holds the profile folders of the machine this runs on (the parent of the home folder), lower case, as a footprint spells a path: what a recorder puts in its
+    document as `user_root`, read from the environment of the run and typed nowhere."""
+    return os.path.dirname(os.path.expanduser("~")).replace("/", "\\").rstrip("\\").lower()
+
+
+def normalise_leaf(path: str, user_root: str | None = None) -> str:
+    r"""`path` (a host path as a footprint spells it, without the `file.` of the leaf) with the staged engine folder replaced by `<engine>` and, given `user_root` (the folder that holds
+    the profile folders, as the recording run said it: the `user_root` of its footprint), the profile folder under it by `<profile>`:
+    `d:\a\_temp\ab-host\engine\systemresources\firefox.exe.mun` is `<engine>\systemresources\firefox.exe.mun`; with the root `x:\home-root`, `x:\home-root\someone\appdata\f` is
+    `<profile>\appdata\f`. Any other path is itself, with `\` for `/`."""
     text = _STAGE_ROOT.sub(ENGINE_PLACEHOLDER, path.replace("/", "\\"), count=1)
-    return _USER_ROOT.sub(lambda m: m.group(1) + USER_PLACEHOLDER, text, count=1)
+    root = (user_root or "").replace("/", "\\").rstrip("\\").lower()
+    if root and text.lower().startswith(root + "\\"):
+        _name, sep, tail = text[len(root) + 1:].partition("\\")
+        return PROFILE_PLACEHOLDER + sep + tail
+    return text
 
 
 def _state(value) -> str:
     return "absent" if value == MISSING or not value else "present"
 
 
-def _declared_covers(entry: dict, diff: dict, probe_seeds=()) -> bool:
+def _declared_covers(entry: dict, diff: dict, probe_seeds=(), user_root: str | None = None) -> bool:
     """A declared difference covers, by kind. Its direction is `published` and `candidate` (each `present` or `absent`; the default is the first row's, published present and
     candidate absent).
 
@@ -1727,7 +1738,7 @@ def _declared_covers(entry: dict, diff: dict, probe_seeds=()) -> bool:
     direction = (entry.get("published", "present"), entry.get("candidate", "absent"))
     published, candidate = diff["a"], diff["b"]
     if entry.get("category") == "file":
-        return (diff["category"] == "file" and diff["leaf"].startswith("file.") and normalise_leaf(diff["leaf"][len("file."):]) == entry.get("name")
+        return (diff["category"] == "file" and diff["leaf"].startswith("file.") and normalise_leaf(diff["leaf"][len("file."):], user_root) == entry.get("name")
                 and published != candidate and (_state(published), _state(candidate)) == direction)
     if entry.get("category") != "proc":
         return False
@@ -1910,12 +1921,13 @@ def judge(a: dict, b: dict, expected: list | None = None, a_a: bool = False, pla
         if x != y:
             problems.append("warm-up: the pingsender destinations differ: A only %s | B only %s" % (sorted(set(x) - set(y))[:5], sorted(set(y) - set(x))[:5]))
     stale = []
+    user_root = a.get("user_root") or b.get("user_root")
     if not a_a:
         for entry in expected or []:
             if entry.get("os") != os_name:
                 continue
-            probe_seeds = {d["seed"] for d in differences if d["leaf"] == "proc." + entry.get("name", "") and _declared_covers(entry, d)}
-            hit = [d for d in differences if _declared_covers(entry, d, probe_seeds)]
+            probe_seeds = {d["seed"] for d in differences if d["leaf"] == "proc." + entry.get("name", "") and _declared_covers(entry, d, (), user_root)}
+            hit = [d for d in differences if _declared_covers(entry, d, probe_seeds, user_root)]
             shows = bool(hit) if entry.get("category") == "file" else any(d["leaf"] == "proc." + entry.get("name", "") for d in hit)
             if not shows:
                 stale.append(entry)
@@ -1946,7 +1958,7 @@ def judge(a: dict, b: dict, expected: list | None = None, a_a: bool = False, pla
             "differences": differences, "declared": declared, "ours": OURS, "tab": {"reason": TAB_REASON, "counts": tab},
             "outside_tree": outside, "warmup": dict(warm, both=both), "idle": {side: _idle_summary(fp.get("idle")) for side, fp in (("A", a), ("B", b))}, "not_judged": not_judged,
             "shortcuts": {side: _shortcuts_summary(((fp.get("idle") or {}).get("idle") or {}).get("shortcut_changes")) for side, fp in (("A", a), ("B", b))},
-            "stale": [e.get("id") for e in stale], "leaves": counts, "net": net}
+            "stale": [e.get("id") for e in stale], "leaves": counts, "net": net, "user_root": user_root}
 
 
 def _launch_counts(counts: dict) -> str:
@@ -2606,7 +2618,7 @@ def run_engine(binary: str, leg: str, seeds: list, label: str, crash_dir=None, d
         sys.stdout.flush()
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return {"format": FORMAT, "engine": label, "leg": leg, "platform": sys.platform, "seeds": out_seeds, "warmup": warm, "idle": idle, "problems": problems,
+    return {"format": FORMAT, "engine": label, "leg": leg, "platform": sys.platform, "seeds": out_seeds, "warmup": warm, "idle": idle, "problems": problems, "user_root": profile_root_of_this_machine(),
             "binary": os.path.basename(os.path.dirname(os.path.realpath(binary)))}
 
 
