@@ -33,7 +33,8 @@ face of the text run, which does not list it: it draws another file's outlines (
 fontconfig on its own empty configuration.
 
 The environment reaches the browser as it does for a user: the test sets ``HOME`` and ``XDG_CACHE_HOME`` in its own environment (and ``XDG_CONFIG_HOME`` to a
-folder with nothing in it), and the core composes the engine's environment from it. ``FONTCONFIG_FILE`` and ``FONTCONFIG_PATH`` of the runner are taken off.
+folder with nothing in it; the core gives the engine empty configuration folders of its own, whatever the test sets), and the core composes the rest of the
+engine's environment from it. ``FONTCONFIG_FILE`` and ``FONTCONFIG_PATH`` of the runner are taken off.
 
 Evidence, whatever the verdict: when ``RUNNER_TEMP`` is set the test writes ``result.json`` (the poison, what fontconfig says of it, every open of a
 forbidden path with the role of its process, every other forbidden look, the boxes of the screenshot) and the screenshot under
