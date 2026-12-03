@@ -40,6 +40,8 @@ HASHING_TESTS = {
     "test_the_vendored_bundles_are_listed_with_their_hash.py": "the rows of tests/vendor/README.md",
     "test_ci_published_set.py": "a wheel the test builds in tmp_path: no fixture of the repository",
     "test_the_retail_password_mask_width_is_extracted_from_the_capture_not_typed.py": "tests/data/password_mask_page.html, the page of the retail capture (PINNED_BY_BYTES, `-text` in .gitattributes); the capture itself is built in tmp_path",
+    "test_the_retail_popup_moves_and_resizes_are_extracted_from_the_capture_not_typed.py": "files the test builds in tmp_path (a small capture and its meta.json): no fixture of the repository",
+    "test_the_host_gate_system_colors_are_extracted_from_the_retail_captures_not_typed.py": "files the test builds in tmp_path (two small captures with their result.json and meta.json): no fixture of the repository",
 }
 
 
