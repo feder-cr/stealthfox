@@ -45,23 +45,20 @@ def _spawn(token) -> subprocess.Popen:
     )
 
 
-def _wait_findable(token, *pids: int) -> None:
-    """Wait until every pid answers to the token, which is when its environment block can be read: the event the tests below need,
-    where they used to sleep a fixed time and hope the child had started. A child that never gets there is ended by the timeout of the module."""
-    want = set(pids)
-    while not want <= {p.pid for p in find_processes(token)}:
-        time.sleep(0.01)
+def _wait_environ(*pids: int) -> None:
+    """Wait for the PRECONDITION of find_processes, never for its result: each pid exists and its environment block can be read.
 
-
-def _wait_environ(proc: subprocess.Popen) -> None:
-    """The same for a process the token cannot name (an empty one): wait until its environment block can be read."""
-    while True:
-        try:
-            psutil.Process(proc.pid).environ()
-            return
-        except psutil.Error:
-            assert proc.poll() is None, "the process ended before its environment could be read"
-            time.sleep(0.01)
+    That is the event the reaper's search needs, and it is not the code under test, so what the test then asserts about the search can fail with its own
+    message. A process that has gone is a failure at once; one that never becomes readable is ended by the timeout of the module."""
+    for pid in pids:
+        while True:
+            try:
+                psutil.Process(pid).environ()
+                break
+            except psutil.NoSuchProcess:
+                raise AssertionError(f"the process {pid} ended before its environment could be read")
+            except psutil.Error:
+                time.sleep(0.01)
 
 
 def _reap_all(*procs: subprocess.Popen) -> None:
@@ -82,7 +79,7 @@ def test_it_finds_the_process_carrying_the_token():
     token = SessionToken.mint()
     proc = _spawn(token)
     try:
-        _wait_findable(token, proc.pid)
+        _wait_environ(proc.pid)
         found = {p.pid for p in find_processes(token)}
         assert proc.pid in found
     finally:
@@ -120,7 +117,7 @@ def test_a_child_inherits_the_token_and_is_reaped_with_the_parent(delay):
         line = parent.stdout.readline()
         assert line.strip().isdigit(), f"the parent did not say that its grandchild exists: {line!r}, exit {parent.poll()}"
         grandchild = int(line)
-        _wait_findable(token, parent.pid, grandchild)
+        _wait_environ(parent.pid, grandchild)
         pids = {p.pid for p in find_processes(token)}
         assert len(pids) >= 2, f"grandchild not found, only {pids}"
         killed = guard_for().reap(token)
@@ -141,8 +138,7 @@ def test_it_does_not_touch_a_process_with_a_different_token():
     mine, theirs = SessionToken.mint(), SessionToken.mint()
     a, b = _spawn(mine), _spawn(theirs)
     try:
-        _wait_findable(mine, a.pid)
-        _wait_findable(theirs, b.pid)
+        _wait_environ(a.pid, b.pid)
         mine_pids = {p.pid for p in find_processes(mine)}
         assert guard_for().reap(mine) >= 1
         assert core_process.wait_until_gone(mine, timeout=8.0)
@@ -171,7 +167,7 @@ def test_it_does_not_touch_an_unmarked_process():
     token = SessionToken.mint()
     marked, plain = _spawn(token), _spawn(None)
     try:
-        _wait_findable(token, marked.pid)
+        _wait_environ(marked.pid)
         guard_for().reap(token)
         assert core_process.wait_until_gone(token, timeout=8.0)
         assert plain.poll() is None, "an unmarked process was killed"
@@ -207,7 +203,7 @@ def test_an_empty_token_never_matches_even_a_process_that_carries_an_empty_one()
         _reap_all(victim)
         raise
     try:
-        _wait_environ(empty)
+        _wait_environ(empty.pid)
         assert find_processes(SessionToken()) == []
         assert guard_for().reap(SessionToken()) == 0
         assert empty.poll() is None, "an empty token reaped a live process"
@@ -241,7 +237,7 @@ def test_the_null_guard_still_reaps_because_that_part_needs_no_kernel():
     token = SessionToken.mint()
     proc = _spawn(token)
     try:
-        _wait_findable(token, proc.pid)
+        _wait_environ(proc.pid)
         assert NullGuard().reap(token) >= 1
         assert core_process.wait_until_gone(token, timeout=8.0)
     finally:
@@ -341,7 +337,7 @@ def test_the_final_reap_with_a_reaper_runs_after_it_and_spares_the_sender_until_
     reaper = _FakeReaper()
     _reaped._reapers[token.value] = [reaper]
     try:
-        _wait_findable(token, sender.pid)
+        _wait_environ(sender.pid)
         assert _reaped.final_reap(guard_for(), token) == 0
         assert sender.poll() is None, "the final reap killed the sender before the reaper had finished"
         assert sender.pid in {p.pid for p in find_processes(token)}
@@ -359,7 +355,7 @@ def test_the_final_reap_without_a_reaper_is_immediate():
     token = SessionToken.mint()
     proc = _spawn(token)
     try:
-        _wait_findable(token, proc.pid)
+        _wait_environ(proc.pid)
         assert _reaped.final_reap(guard_for(), token) >= 1
         assert core_process.wait_until_gone(token, timeout=8.0)
     finally:
