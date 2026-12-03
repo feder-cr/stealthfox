@@ -85,6 +85,8 @@ EXCLUDED = {
         (("linux",), "skips on Linux: the hidden desktop is the Windows path; Linux hides via Xvfb"),
     "tests/test_first_launch_from_a_new_path.py::test_the_first_launch_from_a_new_path_works":
         (("linux",), "skips on Linux: the launcher process exists only on Windows"),
+    "tests/test_the_declared_frame_of_a_window_follows_the_core_owned_display_linux_e2e.py":
+        (("windows",), "skips on Windows: the decision is the GTK widget's (the core-owned display, the window manager properties of an X root); Windows has its own frame, held by test_popup_geometry_is_the_declared_frame_e2e.py"),
     "tests/test_the_host_gl_probe_runs_only_on_an_undeclared_engine_linux_e2e.py":
         (("windows",), "the GLX probe (gfxtest glx) is a child process of Firefox on GTK; Windows reads the adapter in the parent and has no such process"),
     "tests/test_the_parent_reads_the_bundle_from_fontconfig_s_cache_linux_e2e.py":
@@ -105,7 +107,7 @@ EXCLUDED = {
         (("windows",), "skips on Windows: the Linux text path"),
 }
 #: Changed by hand, together with the list above: an exclusion is a test the candidate does not run, and it may not be added in silence.
-EXCLUDED_COUNT = 28
+EXCLUDED_COUNT = 29
 
 
 @functools.lru_cache(maxsize=None)
