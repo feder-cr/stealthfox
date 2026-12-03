@@ -26,7 +26,7 @@ from invisible_core.process import (
     JobObjectGuard, NullGuard, SessionToken, find_processes, guard_for,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.timeout(120)]
 
 psutil = pytest.importorskip("psutil")
 
@@ -43,6 +43,25 @@ def _spawn(token) -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, "-c", f"import time; time.sleep({_SLEEP})"], env=env
     )
+
+
+def _wait_findable(token, *pids: int) -> None:
+    """Wait until every pid answers to the token, which is when its environment block can be read: the event the tests below need,
+    where they used to sleep a fixed time and hope the child had started. A child that never gets there is ended by the timeout of the module."""
+    want = set(pids)
+    while not want <= {p.pid for p in find_processes(token)}:
+        time.sleep(0.01)
+
+
+def _wait_environ(proc: subprocess.Popen) -> None:
+    """The same for a process the token cannot name (an empty one): wait until its environment block can be read."""
+    while True:
+        try:
+            psutil.Process(proc.pid).environ()
+            return
+        except psutil.Error:
+            assert proc.poll() is None, "the process ended before its environment could be read"
+            time.sleep(0.01)
 
 
 def _reap_all(*procs: subprocess.Popen) -> None:
@@ -63,30 +82,45 @@ def test_it_finds_the_process_carrying_the_token():
     token = SessionToken.mint()
     proc = _spawn(token)
     try:
-        time.sleep(0.6)
+        _wait_findable(token, proc.pid)
         found = {p.pid for p in find_processes(token)}
         assert proc.pid in found
     finally:
         _reap_all(proc)
 
 
-def test_a_child_inherits_the_token_and_is_reaped_with_the_parent():
+#: The marked process of the tree test below. ``sys.argv[1]`` is how long it takes before it makes its grandchild (a loaded machine starts a child late; the
+#: test forces it). It prints the grandchild's pid once the grandchild exists, and that line is the event the test waits for.
+_TREE_PARENT = (
+    "import subprocess,sys,time;"
+    "time.sleep(float(sys.argv[1]));"
+    f"g=subprocess.Popen([sys.executable,'-c','import time; time.sleep({_SLEEP})']);"
+    "print(g.pid,flush=True);"
+    f"time.sleep({_SLEEP})"
+)
+
+
+#: 0 is a machine at rest; 3 is the forced case, a parent that is late to make its grandchild.
+@pytest.mark.parametrize("delay", [0, 3])
+def test_a_child_inherits_the_token_and_is_reaped_with_the_parent(delay):
     """The whole point on Windows: the tree, not the process we launched.
 
     A grandchild spawned by the marked process carries the same environment,
     so it is found and killed even though nothing ever recorded its pid.
+
+    The test waits for the grandchild to exist (the parent prints its pid), never for a time; a hang is ended by the timeout above.
     """
     token = SessionToken.mint()
     env = token.stamp(os.environ)
     parent = subprocess.Popen(
-        [sys.executable, "-c",
-         f"import subprocess,sys,time;"
-         f"subprocess.Popen([sys.executable,'-c','import time; time.sleep({_SLEEP})']);"
-         f"time.sleep({_SLEEP})"],
-        env=env,
+        [sys.executable, "-c", _TREE_PARENT, str(delay)],
+        env=env, stdout=subprocess.PIPE,
     )
     try:
-        time.sleep(1.5)
+        line = parent.stdout.readline()
+        assert line.strip().isdigit(), f"the parent did not say that its grandchild exists: {line!r}, exit {parent.poll()}"
+        grandchild = int(line)
+        _wait_findable(token, parent.pid, grandchild)
         pids = {p.pid for p in find_processes(token)}
         assert len(pids) >= 2, f"grandchild not found, only {pids}"
         killed = guard_for().reap(token)
@@ -94,6 +128,7 @@ def test_a_child_inherits_the_token_and_is_reaped_with_the_parent():
         assert core_process.wait_until_gone(token, timeout=8.0)
     finally:
         _reap_all(parent)
+        parent.stdout.close()
 
 
 def test_it_does_not_touch_a_process_with_a_different_token():
@@ -106,7 +141,8 @@ def test_it_does_not_touch_a_process_with_a_different_token():
     mine, theirs = SessionToken.mint(), SessionToken.mint()
     a, b = _spawn(mine), _spawn(theirs)
     try:
-        time.sleep(0.8)
+        _wait_findable(mine, a.pid)
+        _wait_findable(theirs, b.pid)
         mine_pids = {p.pid for p in find_processes(mine)}
         assert guard_for().reap(mine) >= 1
         assert core_process.wait_until_gone(mine, timeout=8.0)
@@ -135,7 +171,7 @@ def test_it_does_not_touch_an_unmarked_process():
     token = SessionToken.mint()
     marked, plain = _spawn(token), _spawn(None)
     try:
-        time.sleep(0.8)
+        _wait_findable(token, marked.pid)
         guard_for().reap(token)
         assert core_process.wait_until_gone(token, timeout=8.0)
         assert plain.poll() is None, "an unmarked process was killed"
@@ -171,7 +207,7 @@ def test_an_empty_token_never_matches_even_a_process_that_carries_an_empty_one()
         _reap_all(victim)
         raise
     try:
-        time.sleep(0.8)
+        _wait_environ(empty)
         assert find_processes(SessionToken()) == []
         assert guard_for().reap(SessionToken()) == 0
         assert empty.poll() is None, "an empty token reaped a live process"
@@ -205,7 +241,7 @@ def test_the_null_guard_still_reaps_because_that_part_needs_no_kernel():
     token = SessionToken.mint()
     proc = _spawn(token)
     try:
-        time.sleep(0.8)
+        _wait_findable(token, proc.pid)
         assert NullGuard().reap(token) >= 1
         assert core_process.wait_until_gone(token, timeout=8.0)
     finally:
@@ -305,7 +341,7 @@ def test_the_final_reap_with_a_reaper_runs_after_it_and_spares_the_sender_until_
     reaper = _FakeReaper()
     _reaped._reapers[token.value] = [reaper]
     try:
-        time.sleep(0.6)
+        _wait_findable(token, sender.pid)
         assert _reaped.final_reap(guard_for(), token) == 0
         assert sender.poll() is None, "the final reap killed the sender before the reaper had finished"
         assert sender.pid in {p.pid for p in find_processes(token)}
@@ -323,7 +359,7 @@ def test_the_final_reap_without_a_reaper_is_immediate():
     token = SessionToken.mint()
     proc = _spawn(token)
     try:
-        time.sleep(0.6)
+        _wait_findable(token, proc.pid)
         assert _reaped.final_reap(guard_for(), token) >= 1
         assert core_process.wait_until_gone(token, timeout=8.0)
     finally:
