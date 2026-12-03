@@ -14,6 +14,8 @@ import copy
 import datetime
 import inspect
 import json
+import ntpath
+import posixpath
 import shutil
 import sysconfig
 import types
@@ -3955,6 +3957,21 @@ def test_the_footprint_of_this_machine_names_the_folder_that_holds_the_profiles_
     monkeypatch.setenv("USERPROFILE", TEST_ROOT + "\\someone")
     monkeypatch.setenv("HOME", TEST_ROOT + "\\someone")
     assert host.profile_root_of_this_machine() == TEST_ROOT
+
+
+@pytest.mark.parametrize("home, root", [
+    (r"x:\home-root\someone", r"x:\home-root"),
+    (r"X:\Home-Root\Someone", r"x:\home-root"),
+    (r"x:/home-root/someone", r"x:\home-root"),
+    (r"\\server\share\someone", r"\\server\share"),
+    (r"/home/runner", r"\home"),
+    (r"/Users/someone", r"\users"),
+])
+@pytest.mark.parametrize("host_path", [ntpath, posixpath], ids=["on a Windows host", "on a Linux host"])
+def test_the_profile_root_is_split_by_the_rules_of_the_path_the_environment_gives_not_of_the_host(monkeypatch, host_path, home, root):
+    fake_os = types.SimpleNamespace(path=types.SimpleNamespace(expanduser=lambda _p: home, dirname=host_path.dirname))
+    monkeypatch.setattr(host, "os", fake_os)
+    assert host.profile_root_of_this_machine() == root
 
 
 def test_a_row_of_the_profile_folder_covers_the_leaf_under_the_root_the_footprint_recorded():

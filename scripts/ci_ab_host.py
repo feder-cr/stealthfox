@@ -115,7 +115,9 @@ import datetime
 import collections
 import ipaddress
 import json
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -1701,9 +1703,12 @@ _STAGE_ROOT = re.compile(r"^.*?\\ab-host\\engine(?=\\|$)", re.I)
 
 
 def profile_root_of_this_machine() -> str:
-    """The folder that holds the profile folders of the machine this runs on (the parent of the home folder), lower case, as a footprint spells a path: what a recorder puts in its
-    document as `user_root`, read from the environment of the run and typed nowhere."""
-    return os.path.dirname(os.path.expanduser("~")).replace("/", "\\").rstrip("\\").lower()
+    r"""The folder that holds the profile folders of the machine this runs on (the parent of the home folder), lower case, as a footprint spells a path: what a recorder puts in its
+    document as `user_root`, read from the environment of the run and typed nowhere. The home folder is split by the rules of the platform its own text is of (`ntpath` for a Windows path, a drive
+    or a UNC root, or a backslash in it; `posixpath` otherwise), never by the rules of the host this runs on: `x:\home-root\someone` has the parent `x:\home-root` on a Linux host too."""
+    home = os.path.expanduser("~")
+    windows = re.match(r"^[A-Za-z]:|^\\\\", home) is not None or "\\" in home
+    return (ntpath if windows else posixpath).dirname(home).replace("/", "\\").rstrip("\\").lower()
 
 
 def normalise_leaf(path: str, user_root: str | None = None) -> str:
