@@ -2436,7 +2436,8 @@ def test_the_core_is_run_through_gdb_with_the_three_commands_and_the_build_ids_a
     gdb = [c for c in run.calls if c[0].endswith("gdb")][0]
     assert gdb[:2] == ["/usr/bin/gdb", "-batch"] and gdb[-2:] == [str(binary), str(core)]
     commands = [gdb[i + 1] for i, a in enumerate(gdb) if a == "-ex"]
-    assert commands == ["thread apply all bt", "x/s *(char**)&gMozCrashReason", "info sharedlibrary"]
+    assert len(commands) == 4 and commands[:3] == ["thread apply all bt", "x/s *(char**)&gMozCrashReason", "info sharedlibrary"], "the three, then the one that prints the whole argv"
+    assert commands[3].startswith("python exec(") and commands[3] == crash.GDB_COMMANDS[3]
     assert "Thread 1 (" in got["cores"]["backtraces"][core.name] and "MOZ_CRASH(shutdown)" in got["cores"]["backtraces"][core.name]
     ids = got["cores"]["build_ids"][core.name]
     assert ids["binary"] == "Build ID: abc123" and ids["libxul"] == "Build ID: abc123" and "deadbeef" in ids["core"]
