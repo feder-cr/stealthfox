@@ -4400,9 +4400,10 @@ def test_a_leaf_a_rule_names_in_the_other_direction_or_in_some_seeds_only_or_tha
 
 def test_a_path_under_the_home_folder_is_named_only_when_the_run_says_its_user_root():
     diff = linux_diff()
-    assert diff["user_root"] == "\\home", "the A/B of Linux says where the profile folders are: that is what turns the runner's home into <profile>"
+    # The fixture names the runner's /home/ as /var/ (the reduction in tests/data/ab_host_linux/SOURCES.md): the user root of the run is that folder.
+    assert diff["user_root"] == "\\var", "the A/B of Linux says where the profile folders are: that is what turns the runner's home into <profile>"
     rows, refused = retail.derive_host_only(dict(diff, user_root=None), LINUX_RUN, "0" * 64)
-    assert {e["leaf"].split("/")[1] for e in refused} == {"home"} and len(refused) == 11 and len(rows) == HOST_ONLY_LINUX_ROWS - 11
+    assert {e["leaf"].split("/")[1] for e in refused} == {"var"} and len(refused) == 11 and len(rows) == HOST_ONLY_LINUX_ROWS - 11
 
 
 def test_the_host_only_rows_cover_every_difference_of_the_diff_and_none_is_stale():
