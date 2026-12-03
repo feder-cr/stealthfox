@@ -3305,15 +3305,60 @@ def test_run_stock_says_its_phases_from_the_trace_to_the_result_and_the_subproce
     assert "crash.run_tree(" in source and "sys.stdout.write(done.stdout)" in source, "its output is run_tree's files, printed on the output of the oracle: the phases are in the log"
 
 
-def test_a_stock_process_that_stands_still_is_a_broken_control_that_names_its_last_phase_within_the_limit_and_the_log_keeps_what_it_said(tmp_path, capsys, monkeypatch):
+class _ClockOfTheStockControl:
+    """The clock `run_tree` reads for the stock control, standing still until the stand-in has said `evaluate begin` and running from then on.
+
+    The limit of the real control counts from the launch of its process (`run_tree` starts its clock at `Popen`), and that is right for it: a Firefox that starts and answers takes
+    seconds. A stand-in that a loaded machine starts late has not said a phase when 2 s of the real clock are gone, and the message then says "no phase had been said", which is
+    true and is not what this test is about. With this clock the 2 s are counted from the phase: the precondition is the phase being said (read from the file `run_tree` keeps),
+    and the result under test is the kill and the message that names it. `delay` in the test is how late the stand-in is: it passes in the host's time, not in this clock's.
+    Only `monotonic` is this clock's; the rest of `time` is the real one."""
+
+    def __init__(self, stdout_path):
+        self.stdout_path = stdout_path
+        self.ran_from = None
+
+    def _the_phase_was_said(self):
+        try:
+            return "stock phase evaluate begin at" in self.stdout_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+
+    def monotonic(self):
+        import time
+
+        if self.ran_from is None:
+            if not self._the_phase_was_said():
+                return 0.0
+            self.ran_from = time.monotonic()
+        return time.monotonic() - self.ran_from
+
+    def __getattr__(self, name):
+        import time
+
+        return getattr(time, name)
+
+
+#: `delay`: how long the stand-in takes before it says its first phase. 0 is the machine at rest; 3 is the forced case: longer than the 2 s of the limit, so a clock that begins at
+#: `Popen` has run out before any phase exists.
+@pytest.mark.parametrize("delay", [0, 3])
+@pytest.mark.timeout(120, method="thread")
+def test_a_stock_process_that_stands_still_is_a_broken_control_that_names_its_last_phase_within_the_limit_and_the_log_keeps_what_it_said(tmp_path, capsys, monkeypatch, delay):
     import time
 
+    import ci_crash_evidence as crash
+
+    def clock_of(path):
+        monkeypatch.setattr(crash, "time", _ClockOfTheStockControl(Path(path).with_suffix(".tree") / "run-tree.stdout"))
+
     script = ("import sys, time, datetime\n"
+              "time.sleep(%s)\n" % delay +
               "print('stock phase launch at', datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), flush=True)\n"
               "print('stock phase evaluate begin at', datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), flush=True)\n"
               "time.sleep(60)\n")
     out = tmp_path / "footprint-stock.json"
     began = time.monotonic()
+    clock_of(out)
     rc = host.run_stock_subprocess("windows-x86_64", out, limit_s=2, command=[sys.executable, "-u", "-c", script])
     assert time.monotonic() - began < 20 and rc == 0
     document = host.read_json(out)
@@ -3326,7 +3371,11 @@ def test_a_stock_process_that_stands_still_is_a_broken_control_that_names_its_la
     monkey_out = tmp_path / "o"
     monkey_out.mkdir()
     real = host.run_stock_subprocess
-    monkeypatch.setattr(host, "run_stock_subprocess", lambda leg, path: real(leg, path, limit_s=2, command=[sys.executable, "-u", "-c", script]))
+    def run_late_stand_in(leg, path):
+        clock_of(path)
+        return real(leg, path, limit_s=2, command=[sys.executable, "-u", "-c", script])
+
+    monkeypatch.setattr(host, "run_stock_subprocess", run_late_stand_in)
     assert host.run_stock_control("windows-x86_64", monkey_out) is None
     printed = capsys.readouterr().out
     assert "FAIL stock control: the stock control did not end within 2 s" in printed and "BROKEN CONTROL: the stock control did not run to the end" in printed
