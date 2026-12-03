@@ -244,14 +244,23 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 # -
 # The declared differences.
 
-def test_the_file_declares_the_seven_of_the_real_window_the_three_of_the_hidden_desktop_and_the_one_of_the_host_by_hand_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
-    rows = host.load_expected()
+#: The host only rows of the A/B of Linux (candidate run 47107160488, tests/data/ab_host_linux/diff-47107160488.json): 104 leaves, the same in each of its 5 seeds.
+HOST_ONLY_LINUX_ROWS = 104
+
+
+def test_the_file_declares_the_seven_of_the_real_window_the_three_of_the_hidden_desktop_the_one_of_the_host_by_hand_and_the_host_only_rows_of_linux_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
+    everything = host.load_expected()
+    rows = [r for r in everything if r["os"] == "windows"]
+    linux = [r for r in everything if r["os"] == "linux"]
     host_only_reason = "host only: our firefox.exe differs from retail's in its resources (Nightly branding); no page reads them"
-    assert len(rows) == 11 and {r["os"] for r in rows} == {"windows"} and {r["reason"] for r in rows} == {"real window, decided 01/12", "hidden desktop", host_only_reason}, "the published engine is the 70, which does not spawn gfxtest: no Linux row"
+    assert len(rows) == 11 and {r["reason"] for r in rows} == {"real window, decided 01/12", "hidden desktop", host_only_reason}
+    assert {r["os"] for r in everything} == {"windows", "linux"} and len(everything) == 11 + HOST_ONLY_LINUX_ROWS and len(linux) == HOST_ONLY_LINUX_ROWS
+    assert {r["reason"] for r in linux} == {"host only"}, "the published engine is the 70, which does not spawn gfxtest: the Linux rows are the host only ones, derived by scripts/ci_ab_retail.py host-only"
     window = [r for r in rows if r["reason"] == "real window, decided 01/12"]
     hidden = [r for r in rows if r["reason"] == "hidden desktop"]
     by_hand = [r for r in rows if r["reason"] == host_only_reason]
-    assert (len(window), len(hidden), len(by_hand)) == (7, 3, 1), "7 + 3 + 1: the count of each reason is pinned, so a row cannot be added under a reason in silence"
+    host_only = [r for r in everything if r["reason"] == "host only"]
+    assert (len(window), len(hidden), len(by_hand), len(host_only)) == (7, 3, 1, HOST_ONLY_LINUX_ROWS), "7 + 3 + 1 Windows, plus the Linux host only rows: the count of each reason is pinned, so a row cannot be added under a reason in silence"
     assert {(r["published"], r["candidate"]) for r in window} == {("absent", "present")} and sorted(r["category"] for r in window) == ["file"] * 6 + ["proc"]
     assert all(r["source"]["run_id"] == "46900013043" and len(r["source"]["xul_sha256"]) == 64 and r["source"]["capture"].endswith("footprint-windowed/2026-12-02/footprint-retail.json") for r in window)
     assert sorted((r["name"], r["published"], r["candidate"]) for r in hidden) == sorted([
@@ -3849,7 +3858,9 @@ def test_the_row_of_the_graphics_probe_is_stale_when_the_published_engine_no_lon
     report = judge(a, b, expected=expected())
     assert report["verdict"] == "red" and report["stale"] == ["gfxtest-69"] and report["declared"] == [] and report["differences"] == []
     assert report["problems"] == ["the declared difference 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
-    assert judge(a, b, expected=host.load_expected())["verdict"] == "green", "the file declares nothing: the same run is green"
+    again = judge(a, b, expected=host.load_expected())
+    assert "gfxtest" not in {r["name"] for r in host.load_expected()} and again["declared"] == [] and again["differences"] == [], "the file declares nothing about the graphics probe"
+    assert again["stale"] == [r["id"] for r in host.load_expected() if r["os"] == "linux"], "what the file declares for Linux is the host only rows, and a run without their paths says each is stale: the graphics probe is not among them"
 
 
 # -
@@ -4256,3 +4267,100 @@ def test_the_capture_is_refused_off_windows_and_without_a_binary(tmp_path, monke
         assert retail.capture(args) == 2
     monkeypatch.setattr(retail.sys, "platform", "linux")
     assert retail.capture(args) == 3
+
+
+# -
+# The host only rows of the A/B of Linux (scripts/ci_ab_retail.py host-only).
+
+LINUX_DIFF = Path(__file__).resolve().parent / "data" / "ab_host_linux" / "diff-47107160488.json"
+LINUX_RUN = "47107160488"
+
+
+def linux_rows():
+    return [r for r in host.load_expected() if r["os"] == "linux"]
+
+
+def linux_diff():
+    return json.loads(LINUX_DIFF.read_text(encoding="utf-8"))
+
+
+def test_the_host_only_rows_are_pinned_per_cause_and_each_names_its_run_and_its_diff():
+    rows = linux_rows()
+    causes = {}
+    for r in rows:
+        causes[r["note"]] = causes.get(r["note"], 0) + 1
+    assert causes == {retail.NOTE_GTK_SETTINGS: 2, retail.NOTE_FONTCONFIG: 91, retail.NOTE_XDG: 1, retail.NOTE_NOT_TRACED: 10}, "2 + 91 + 1 + 10 = 104: the count of each cause is pinned"
+    assert len(rows) == HOST_ONLY_LINUX_ROWS == sum(causes.values())
+    assert {r["reason"] for r in rows} == {"host only"} and {r["category"] for r in rows} == {"file"}
+    assert len({r["id"] for r in rows}) == len({r["name"] for r in rows}) == len(rows), "one row per normalised leaf"
+    assert {r["source"]["run_id"] for r in rows} == {LINUX_RUN} and {r["source"]["diff"] for r in rows} == {"diff.json"}
+    assert {r["source"]["diff_sha256"] for r in rows} == {retail.sha256_file(LINUX_DIFF)}, "the rows come from the bytes of the diff the repository holds"
+    assert {r["note"] for r in rows if r["name"].endswith("settings.ini")} == {retail.NOTE_GTK_SETTINGS} and "nsXPLookAndFeel.cpp:1024/:1035/:1087" in retail.NOTE_GTK_SETTINGS
+    assert "bddc7de757" in retail.NOTE_FONTCONFIG and "#384" in retail.NOTE_XDG
+    assert {(r["published"], r["candidate"]) for r in rows if r["note"] == retail.NOTE_GTK_SETTINGS} == {("absent", "present")}
+    assert {(r["published"], r["candidate"]) for r in rows if r["note"] in (retail.NOTE_FONTCONFIG, retail.NOTE_XDG)} == {("present", "absent")}
+    by_name = {r["name"]: r["note"] for r in rows}
+    assert by_name["<profile>\\.config\\mozilla\\firefox\\Crash Reports"] == by_name["<profile>\\.config\\mozilla\\firefox\\Pending Pings"] == by_name["\\proc\\self"] == retail.NOTE_NOT_TRACED
+    assert by_name["<profile>\\.config"] == by_name["<profile>\\.fonts.conf.d"] == by_name["\\usr\\share\\fontconfig\\conf.avail"] == retail.NOTE_FONTCONFIG
+
+
+def test_the_host_only_rows_are_what_the_script_writes_from_the_diff_not_typed(tmp_path):
+    derived, refused = retail.derive_host_only(linux_diff(), LINUX_RUN, retail.sha256_file(LINUX_DIFF))
+    assert refused == [] and derived == linux_rows(), "the rows of ci/ab-host-expected.json are the script's output on the diff: rerun `ci_ab_retail.py host-only --write`"
+    expected_file = tmp_path / "expected.json"
+    expected_file.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": [{"id": "windows-row", "os": "windows"}]}), encoding="utf-8")
+    assert retail.main(["host-only", "--diff", str(LINUX_DIFF), "--run-id", LINUX_RUN, "--expected", str(expected_file), "--write"]) == 0
+    written = host.load_expected(expected_file)
+    assert written[0]["id"] == "windows-row" and written[1:] == linux_rows(), "the Windows rows stay, the host only rows follow"
+    assert retail.main(["host-only", "--diff", str(LINUX_DIFF), "--run-id", LINUX_RUN, "--expected", str(expected_file), "--write"]) == 0
+    assert host.load_expected(expected_file) == written, "a second run replaces the rows of the same id"
+
+
+def test_a_leaf_no_rule_names_refuses_the_whole_run_and_writes_nothing(tmp_path, capsys):
+    diff = linux_diff()
+    diff["differences"] += [{"seed": seed, "category": "file", "leaf": "file./etc/passwd", "a": 1, "b": host.MISSING, "by": {"A": ["parent"], "B": []}, "calls": {"A": ["access"], "B": []}}
+                            for seed in sorted({d["seed"] for d in diff["differences"]})]
+    rows, refused = retail.derive_host_only(diff, LINUX_RUN, "0" * 64)
+    assert [(e["leaf"], e["why"]) for e in refused] == [("file./etc/passwd", "no rule names it")] and len(rows) == HOST_ONLY_LINUX_ROWS, "no blanket row: the others are derived, that one is refused"
+    diff_path, expected_file = tmp_path / "diff.json", tmp_path / "expected.json"
+    diff_path.write_text(json.dumps(diff), encoding="utf-8")
+    before = json.dumps({"format": host.EXPECTED_FORMAT, "differences": []})
+    expected_file.write_text(before, encoding="utf-8")
+    assert retail.main(["host-only", "--diff", str(diff_path), "--run-id", LINUX_RUN, "--expected", str(expected_file), "--write"]) == 2
+    assert expected_file.read_text(encoding="utf-8") == before, "a refused run writes nothing"
+    out = capsys.readouterr().out
+    assert "REFUSED file./etc/passwd" in out and "no rule names it" in out and "nothing written" in out
+
+
+def test_a_leaf_a_rule_names_in_the_other_direction_or_in_some_seeds_only_or_that_is_not_a_path_is_refused():
+    diff = linux_diff()
+    seeds = sorted({d["seed"] for d in diff["differences"]})
+    fonts = [d for d in diff["differences"] if d["leaf"] == "file./etc/fonts/fonts.conf"]
+    flipped = [dict(d, a=d["b"], b=d["a"]) if d["leaf"] == "file./etc/fonts/fonts.conf" else d for d in diff["differences"]]
+    rows, refused = retail.derive_host_only(dict(diff, differences=flipped), LINUX_RUN, "0" * 64)
+    assert [e["leaf"] for e in refused] == ["file./etc/fonts/fonts.conf"] and "not as published absent, candidate present" in refused[0]["why"] and len(rows) == HOST_ONLY_LINUX_ROWS - 1
+    some = [d for d in diff["differences"] if not (d["leaf"] == "file./etc/fonts/fonts.conf" and d["seed"] == seeds[-1])]
+    rows, refused = retail.derive_host_only(dict(diff, differences=some), LINUX_RUN, "0" * 64)
+    assert [e["leaf"] for e in refused] == ["file./etc/fonts/fonts.conf"] and "not the same in every seed" in refused[0]["why"] and len(fonts) == len(seeds)
+    proc = diff["differences"] + [dict(d, category="proc", leaf="proc.gfxtest") for d in fonts]
+    rows, refused = retail.derive_host_only(dict(diff, differences=proc), LINUX_RUN, "0" * 64)
+    assert [e["leaf"] for e in refused] == ["proc.gfxtest"] and "not a path" in refused[0]["why"]
+    with pytest.raises(ValueError, match="not an A/B verdict"):
+        retail.derive_host_only(dict(diff, mode="a-a"), LINUX_RUN, "0" * 64)
+
+
+def test_a_path_under_the_home_folder_is_named_only_when_the_run_says_its_user_root():
+    diff = linux_diff()
+    assert diff["user_root"] == "\\home", "the A/B of Linux says where the profile folders are: that is what turns the runner's home into <profile>"
+    rows, refused = retail.derive_host_only(dict(diff, user_root=None), LINUX_RUN, "0" * 64)
+    assert {e["leaf"].split("/")[1] for e in refused} == {"home"} and len(refused) == 11 and len(rows) == HOST_ONLY_LINUX_ROWS - 11
+
+
+def test_the_host_only_rows_cover_every_difference_of_the_diff_and_none_is_stale():
+    diff = linux_diff()
+    rows = linux_rows()
+    covered = {r["id"]: [d for d in diff["differences"] if host._declared_covers(r, d, (), diff["user_root"])] for r in rows}
+    assert all(len(hits) == len({d["seed"] for d in diff["differences"]}) for hits in covered.values()), "each row shows in every seed: none is stale"
+    left = [d for d in diff["differences"] if not any(d in hits for hits in covered.values())]
+    assert left == [] and sum(len(h) for h in covered.values()) == len(diff["differences"]) == 520, "0 undeclared: 104 leaves, 5 seeds, 520 differences, each covered by one row"
+

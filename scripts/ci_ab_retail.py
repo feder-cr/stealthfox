@@ -3,6 +3,7 @@
 
     python scripts/ci_ab_host.py retail <firefox.exe> --leg windows-x86_64 --out footprint-retail.json [--build build.json] [--launches 3]
     python scripts/ci_ab_retail.py derive --diff diff.json --retail footprint-retail.json --capture <path of the capture> [--expected ci/ab-host-expected.json] [--write]
+    python scripts/ci_ab_retail.py host-only --diff diff.json --run-id <id of the candidate run> [--expected ci/ab-host-expected.json] [--write]
 
 `retail` (Windows) is the host oracle's own recorder (`ci_ab_host`: the same process-creation audit and the same Kernel-File trace, the same staged folder, the same classification of
 the paths and the same footprint document) run on a browser nobody drives: a retail Firefox, started with a fresh profile and one page of the oracle's lab, windowed (no `-headless`,
@@ -12,6 +13,11 @@ numbered from 0.
 `derive` (`--hidden-desktop` for the capture made on the core's hidden desktop, whose rows carry the reason "hidden desktop") reads the A/B verdict of a candidate run (`diff.json`) and that capture, and writes one declared row for each difference that retail windowed ALSO shows, the sides the other
 way round included: a difference is explained when the candidate has the path (or the kind of process) exactly when retail windowed has it. A difference that retail windowed
 does not show stays undeclared and is listed. Each row carries its source: the path of the capture, the run that made it and the sha256 of the xul.dll of the retail build.
+
+`host-only` writes the rows of the differences of a Linux A/B (`diff.json` of a candidate run) that nothing in a page can read: the host's own files that the published engine opens and the candidate does not, or the
+other way round. Each row has the reason "host only" and a `note` naming the cause; the cause comes from the rule table HOST_ONLY_RULES (a pattern of the normalised leaf, the direction it is
+declared in, the note), never from a hand-typed row. A leaf that no rule names, or that a rule names in the other direction, or that is not the same in every seed of the run, refuses the whole run: no row is
+written and the leaves are listed. The source of a row is the candidate run and the sha256 of the diff.json it was derived from.
 """
 from __future__ import annotations
 
@@ -331,6 +337,99 @@ def derive_command(args) -> int:
     return 0
 
 
+# -
+# The rows of the host only differences of a Linux A/B (`host-only`).
+
+REASON_HOST_ONLY = "host only"
+NOTE_GTK_SETTINGS = "a real window initialises GtkSettings; every page-visible key is the core's pref (nsXPLookAndFeel.cpp:1024/:1035/:1087)"
+NOTE_FONTCONFIG = "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)"
+NOTE_XDG = "cause core #384 (the GTK environment)"
+NOTE_NOT_TRACED = "not traced"
+#: (pattern of the normalised name of the leaf (`host.normalise_leaf`: a backslash for each `/`, `<profile>` for the home folder of the run), (published, candidate) the row is declared in, the note naming the cause).
+#: The first rule that matches names the leaf; a leaf that none matches is refused.
+HOST_ONLY_RULES = (
+    (re.compile(r"^\\(etc|usr\\share)\\gtk-3\.0\\settings\.ini$"), ("absent", "present"), NOTE_GTK_SETTINGS),
+    (re.compile(r"^\\etc\\fonts(\\.*)?$"), ("present", "absent"), NOTE_FONTCONFIG),
+    (re.compile(r"^\\usr\\share\\fontconfig(\\.*)?$"), ("present", "absent"), NOTE_FONTCONFIG),
+    (re.compile(r"^<profile>\\\.config\\fontconfig(\\.*)?$"), ("present", "absent"), NOTE_FONTCONFIG),
+    (re.compile(r"^<profile>\\\.fonts\.conf\.d(\\.*)?$"), ("present", "absent"), NOTE_FONTCONFIG),
+    (re.compile(r"^<profile>\\\.config$"), ("present", "absent"), NOTE_FONTCONFIG),
+    (re.compile(r"^\\etc\\xdg$"), ("present", "absent"), NOTE_XDG),
+    (re.compile(r"^<profile>\\\.config\\mozilla\\firefox\\(Crash Reports|Pending Pings)(\\.*)?$"), ("present", "absent"), NOTE_NOT_TRACED),
+    (re.compile(r"^<profile>\\\.config\\mozilla\\firefox\\profiles\.ini$"), ("present", "absent"), NOTE_NOT_TRACED),
+    (re.compile(r"^\\proc(\\(N|self))?$"), ("absent", "present"), NOTE_NOT_TRACED),
+)
+
+
+def host_only_rule_for(name: str, published: str, candidate: str) -> tuple:
+    """`(note, why)`: the note of the first rule whose pattern matches `name` and whose direction is `(published, candidate)`; `note` is None, and `why` says it, for a leaf no rule names or one named in the other direction."""
+    named = [(direction, note) for pattern, direction, note in HOST_ONLY_RULES if pattern.match(name)]
+    if not named:
+        return None, "no rule names it"
+    for direction, note in named:
+        if direction == (published, candidate):
+            return note, ""
+    return None, "a rule names it as published %s, candidate %s, not as published %s, candidate %s" % (*named[0][0], published, candidate)
+
+
+def derive_host_only(diff: dict, run_id: str, diff_sha256: str, os_name: str = "linux", diff_name: str = "diff.json") -> tuple:
+    """`(rows, refused)`: one row for each leaf of `diff["differences"]` (the A/B verdict of the candidate run `run_id`) that a rule of HOST_ONLY_RULES names, in the direction the rule says, with the same two sides in
+    every seed of the run; the others are `refused`, each with its leaf, seeds and why. The row is per normalised leaf (`host.normalise_leaf` with the `user_root` of the diff) and its `os` is `os_name`."""
+    if diff.get("mode") != "a-b":
+        raise ValueError("the diff is not an A/B verdict (mode %r): the host only rows are declared on an A/B" % diff.get("mode"))
+    seeds = sorted({d["seed"] for d in diff["differences"]})
+    grouped: dict = {}
+    for d in diff["differences"]:
+        grouped.setdefault(d["leaf"], []).append(d)
+    rows, refused = [], []
+    for leaf, items in sorted(grouped.items()):
+        category = items[0]["category"]
+        sides = {(host._state(d["a"]), host._state(d["b"])) for d in items}
+        found = sorted(d["seed"] for d in items)
+        entry = {"leaf": leaf, "seeds": found}
+        if category != "file":
+            refused.append(dict(entry, why="not a path: no rule names a %s" % category))
+            continue
+        if len(sides) != 1 or found != seeds:
+            refused.append(dict(entry, why="the difference is not the same in every seed of the run (seeds of the run %s)" % seeds))
+            continue
+        name = host.normalise_leaf(leaf[len("file."):], diff.get("user_root"))
+        (published, candidate), = sides
+        note, why = host_only_rule_for(name, published, candidate)
+        if note is None:
+            refused.append(dict(entry, why=why, name=name))
+            continue
+        rows.append({"id": "%s-file-%s" % (os_name, _slug(name)), "os": os_name, "category": "file", "name": name, "published": published, "candidate": candidate,
+                     "reason": REASON_HOST_ONLY, "note": note, "source": {"run_id": str(run_id), "diff": diff_name, "diff_sha256": diff_sha256}})
+    ids = [r["id"] for r in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError("two leaves give the same row id: %s" % sorted({i for i in ids if ids.count(i) > 1}))
+    return rows, refused
+
+
+def host_only_command(args) -> int:
+    raw = args.diff.read_bytes()
+    rows, refused = derive_host_only(json.loads(raw.decode("utf-8")), args.run_id, hashlib.sha256(raw).hexdigest(), os_name=args.os)
+    causes: dict = {}
+    for row in rows:
+        causes[row["note"]] = causes.get(row["note"], 0) + 1
+    print("%d host only rows derived, %d leaves refused" % (len(rows), len(refused)))
+    for note, n in sorted(causes.items()):
+        print("CAUSE %d rows: %s" % (n, note))
+    for entry in refused:
+        print("REFUSED %s (seeds %s): %s" % (entry["leaf"], entry["seeds"], entry["why"]))
+    if refused:
+        print("nothing written: a leaf no rule of HOST_ONLY_RULES names is not declared")
+        return 2
+    if args.write:
+        current = json.loads(args.expected.read_text(encoding="utf-8"))
+        kept = [r for r in current["differences"] if r["id"] not in {x["id"] for x in rows}]
+        current["differences"] = kept + rows
+        args.expected.write_text(json.dumps(current, indent=2, sort_keys=False) + "\n", encoding="utf-8", newline="\n")
+        print("wrote %d rows in %s" % (len(current["differences"]), args.expected))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -349,8 +448,16 @@ def main(argv=None) -> int:
     d.add_argument("--user-root", default=None, help="the folder that holds the profile folders on the machine of the A/B run, when its diff.json does not say (user_root)")
     d.add_argument("--hidden-desktop", action="store_true", help="the capture is retail on the core's hidden desktop (its mode says so): the rows carry the reason %r" % REASON_HIDDEN)
     d.add_argument("--write", action="store_true")
+    h = sub.add_parser("host-only")
+    h.add_argument("--diff", type=Path, required=True, help="the diff.json of the A/B of a candidate run")
+    h.add_argument("--run-id", required=True, help="the id of the candidate run that made the diff.json")
+    h.add_argument("--expected", type=Path, default=host.EXPECTED_FILE)
+    h.add_argument("--os", default="linux", help="the os of the rows: the platform of the A/B (the matcher applies a row to the A/B of its own os)")
+    h.add_argument("--write", action="store_true")
     args = ap.parse_args(argv)
-    return capture(args) if args.cmd == "retail" else derive_command(args)
+    if args.cmd == "retail":
+        return capture(args)
+    return host_only_command(args) if args.cmd == "host-only" else derive_command(args)
 
 
 if __name__ == "__main__":

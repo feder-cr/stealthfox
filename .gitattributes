@@ -37,3 +37,6 @@ ci/security-state/** -text
 
 # The page of the password-mask e2e is the same bytes as the page of the retail capture (its sha256 is checked), so no checkout may change its line endings.
 tests/data/password_mask_page.html -text
+
+# The A/B verdict of candidate run 47107160488 (Linux) is the input of the host only rows of ci/ab-host-expected.json: its sha256 is in each row's source, so no checkout converts its line endings.
+tests/data/ab_host_linux/** -text
