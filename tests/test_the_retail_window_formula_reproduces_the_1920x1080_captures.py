@@ -84,11 +84,22 @@ def test_the_formula_applied_to_the_work_area_of_the_capture_gives_the_capture_e
     got = formula.expected_window(case["avail_css"], float(scale), entry["border"], entry["ui"])
     for key, want in case["observed"].items():
         assert got[key] == pytest.approx(want, abs=0.001), "scale %s: the formula gives %s %r, the capture reads %r" % (scale, key, got[key], want)
-    popup = formula.expected_popup("popup", got, tuple(entry["popup_frame"]))
+    popup = formula.expected_popup("popup", got, tuple(entry["popup_frame"]), float(scale), case["avail_css"])
     for key in ("inner", "outer", "screen"):
         assert list(popup[key]) == case["popup_observed"][key], "scale %s: the formula gives the popup %s %r, the capture reads %r" % (scale, key, popup[key], case["popup_observed"][key])
-    sized = formula.expected_popup(formula.SIZED, got, tuple(entry["popup_frame"]))
+    sized = formula.expected_popup(formula.SIZED, got, tuple(entry["popup_frame"]), float(scale), case["avail_css"])
     assert sized["inner"] == (500, 400)
+    assert sized["outer"] == (500 + entry["popup_frame"][0], 400 + entry["popup_frame"][1])
+
+
+@pytest.mark.parametrize("scale, inner, outer", [(1.0, (500, 400), (516, 480)), (1.25, (500, 399), (514, 478))])
+def test_a_sized_popup_of_the_2560_persona_is_mozillas_delta_sizing_not_the_size_asked(scale, inner, outer):
+    """``width=500,height=400`` at 2560x1440: Mozilla sizes the popup from the content of the window it is born with, read as whole CSS pixels (AppWindow.cpp:2086-2088,
+    SizeShellToWithLimit). At 1.25 the stored window is 1250 device pixels tall, its content 1152 (921.6 CSS, read as 922, back as 1153), so the window ends at 597 and the page reads
+    500x399, outer 514x478: what the engine gave in run 47209890618 (Windows and Linux). The old formula said 500x400, the size asked, whatever the window."""
+    avail = (round(2560 / scale), round((1440 - 48 * scale) / scale))  # the taskbar is 48 CSS pixels: (2048, 1104) at 1.25, the work area run 47209890618 read
+    sized = formula.expected_popup(formula.SIZED, {}, (0, 0), scale, avail)
+    assert (sized["inner"], sized["outer"]) == (inner, outer)
 
 
 def test_a_formula_without_the_border_is_not_the_capture():

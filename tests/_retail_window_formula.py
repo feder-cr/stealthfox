@@ -14,15 +14,25 @@ In device pixels (W, H the work area, B the border, ui the chrome, d the scale, 
     screenX = screenY = round(-B / d)        mozInnerScreenX = 0, mozInnerScreenY = ui / d
 
 and for the popup that names no size (it takes the window of the main one) the popup's own frame (fw, fh) is the outer minus the inner of the capture's ``width=500,height=400`` popup (a size
-asked is the size of the page, so the frame is the difference): ``popup`` inner = (main outer width - fw, main outer height - fh), outer = the main window's, screen = the main window's;
-``width=500,height=400`` outer = (500 + fw, 400 + fh). The chrome of 1920x1080 and of 2560x1440 is the same bar: at both scales the work area is tall enough for the full-height bar.
+asked is the size of the page, so the frame is the difference): ``popup`` inner = (main outer width - fw, main outer height - fh), outer = the main window's, screen = the main window's.
+The chrome of 1920x1080 and of 2560x1440 is the same bar: at both scales the work area is tall enough for the full-height bar.
+
+``width=500,height=400`` is NOT the size asked: Mozilla sizes the popup by a difference, from the content size of the window it is born with, measured as a whole number of CSS pixels
+(``AppWindow::GetPrimaryRemoteTabSize``, AppWindow.cpp:2086-2088, then ``SizeShellToWithLimit``). Its inner and outer size are ``scripts/retail_popup_formula.py`` with the STORED spec (the main
+window is maximized, so the store holds its entry) and the popup frame of the same scale from ``ci/retail-popup-move-resize.json``, the formula the extraction checks against every retail popup
+captured. At 2560x1440 and 1.25 the window is born 1250 device pixels tall, its content 1152 (921.6 CSS, read as 922, back as 1153), so the window ends at 597 and the page reads 500x399.
 """
 from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import retail_popup_formula as popup_formula  # noqa: E402
 
 #: case id -> (display scale, panel in device pixels).
 BIG_CASES: Dict[str, Tuple[float, Tuple[int, int]]] = {
@@ -31,6 +41,8 @@ BIG_CASES: Dict[str, Tuple[float, Tuple[int, int]]] = {
 }
 
 DATA_PATH = Path(__file__).resolve().parent.parent / "ci" / "retail-window-formula.json"
+#: The popup frame per scale (border, client top, chrome), read from the retail capture by ``scripts/extract_retail_popup_move_resize.py``.
+POPUP_FORMULA_PATH = Path(__file__).resolve().parent.parent / "ci" / "retail-popup-move-resize.json"
 #: The popup the frame of a popup is the difference of.
 SIZED = "width=500,height=400"
 
@@ -61,10 +73,20 @@ def popup_frame(sized: Dict[str, Any]) -> Tuple[int, int]:
     return sized["outer"][0] - sized["inner"][0], sized["outer"][1] - sized["inner"][1]
 
 
-def expected_popup(features: str, window: Dict[str, Any], frame: Tuple[int, int]) -> Dict[str, Any]:
-    """The popup ``features`` opens from the maximized main window ``window`` (the dict ``expected_window`` gives); ``frame`` is ``popup_frame``."""
+def popup_frame_of_scale(scale: float) -> "popup_formula.Frame":
+    """The retail popup frame (device pixels) of the scale, from the extracted capture."""
+    cases = json.loads(POPUP_FORMULA_PATH.read_text(encoding="utf-8"))["stored_spec_formula"]["cases"]
+    frames = [case["frame"] for case in cases.values() if case["scale"] == scale]
+    if len(frames) != 1:
+        raise KeyError("%d captured cases at scale %r in %s" % (len(frames), scale, POPUP_FORMULA_PATH))
+    return popup_formula.Frame(**frames[0])
+
+
+def expected_popup(features: str, window: Dict[str, Any], frame: Tuple[int, int], scale: float, avail_css: Tuple[int, int]) -> Dict[str, Any]:
+    """The popup ``features`` opens from the maximized main window ``window`` (the dict ``expected_window`` gives) on the work area ``avail_css`` at ``scale``; ``frame`` is ``popup_frame``."""
     if features == SIZED:
-        return {"inner": (500, 400), "outer": (500 + frame[0], 400 + frame[1])}
+        sizes = popup_formula.popup_sizes(scale, (int(avail_css[0]), int(avail_css[1])), popup_frame_of_scale(scale), popup_formula.STORED)
+        return {"inner": (sizes["w"]["inner"], sizes["h"]["inner"]), "outer": (sizes["w"]["outer"], sizes["h"]["outer"])}
     if features == "popup":
         outer = (window["ow"], window["oh"])
         return {"inner": (outer[0] - frame[0], outer[1] - frame[1]), "outer": outer, "screen": (window["sx"], window["sy"])}

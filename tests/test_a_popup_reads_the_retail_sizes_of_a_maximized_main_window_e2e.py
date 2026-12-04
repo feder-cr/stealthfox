@@ -226,7 +226,7 @@ def test_a_popup_of_a_persona_larger_than_any_runner_reads_the_retail_sizes(fire
     reading = _read_popup(firefox_binary, case, features, launch=formula.launch_big)
     avail = reading["avail"]
     window = formula.expected_window(avail, scale, frame["border"], frame["ui"])
-    expected = formula.expected_popup(features, window, tuple(frame["popup_frame"]))
+    expected = formula.expected_popup(features, window, tuple(frame["popup_frame"]), scale, avail)
     for when in ("first", "load"):
         r = reading[when]
         label = "%s, window.open(url, '', %r), read in the %s" % (case, features, "first inline script" if when == "first" else "load event")

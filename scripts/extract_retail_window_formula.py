@@ -73,7 +73,7 @@ def prove(case: Dict[str, Any], scale: float, where: str) -> None:
     for key, want in case["observed"].items():
         if abs(got[key] - want) > 0.001:
             raise ExtractError("%s: the formula gives %s %r, the capture reads %r: not a formula of the frame" % (where, key, got[key], want))
-    pop = formula.expected_popup("popup", got, tuple(case["popup_frame"]))
+    pop = formula.expected_popup("popup", got, tuple(case["popup_frame"]), scale, case["avail_css"])
     obs = case["popup_observed"]
     for key in ("inner", "outer", "screen"):
         if list(pop[key]) != list(obs[key]):
