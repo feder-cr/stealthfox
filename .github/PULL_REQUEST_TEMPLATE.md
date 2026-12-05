@@ -38,3 +38,13 @@ Describe what you ran:
 - [ ] `pytest` passes locally.
 - [ ] I updated `README.md` / `docs/` if user-visible behavior changed.
 - [ ] My change is in scope for this repo (Python wrapper / sampler / CLI / packaging - not the patched Firefox C++ source).
+
+## Patch questions (filled by maintainers)
+
+<!--
+Every applicable project rule question, answered with proof.
+"Not proven yet" blocks the merge; a question that does not apply says why in one line.
+-->
+
+| Question | Answer | Proof (file:line, run id, test and its red-on-old run) |
+|---|---|---|
