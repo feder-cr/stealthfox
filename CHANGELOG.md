@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   on the hidden display.
 
 ### Fixed
+- With `humanize`, a click whose element is slow to become actionable keeps its off-centre point; it went to the exact centre of the
+  element when the machine was loaded.
 - A frame held below a frame that still navigates waits for the commit of its own parent.
 - A press on an open select dropdown follows Windows' rollup; a press the engine's input door consumed is answered at once.
 - An Error's location and the `captureStackTrace` string are taken with the page's principal.
