@@ -4,12 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.62.0] - 2026-12-05
 
 ### Changed
+- Pins invisible-core 72.86.0 on the engine firefox-72 (Firefox 159.0).
+- A real window on Windows and on Linux has the declared Windows frame (client area, margins, caption, maximize and unmaximize). A
+  maximized window keeps the declared size, and a popup is sized by Firefox's own arithmetic on the declared screen and frame.
+- `screen.*`, the available area, `device-width` and the pixel depth are what Firefox computes from the declared screen.
+- On Linux, fontconfig runs on an empty configuration: the text options, `system-ui`, `-moz-default` and the screenshot fonts come from
+  the declaration, never from the host.
+- A password field is masked with U+25CF, and the OS byte of a gzip header made by `CompressionStream` is the Windows one, as on Windows.
+- A page or context made with `no_viewport=True` is not pinned to the declared viewport, as in Playwright. A popup that names no size is
+  left to its own window under the declared viewport.
 - **Breaking:** the environment variable `INVPW_TRUE_HEADLESS` is retired and is now refused at launch, on the sync, the async and the server
   entry points, with an error that says to unset it. The product always runs a real browser window on a hidden display; it no longer
-  has a second mode that runs without a window.
+  has a second mode that runs without a window. The server API never starts the browser with `-headless`: `headless=True` is a real window
+  on the hidden display.
+
+### Fixed
+- A frame held below a frame that still navigates waits for the commit of its own parent.
+- A press on an open select dropdown follows Windows' rollup; a press the engine's input door consumed is answered at once.
+- An Error's location and the `captureStackTrace` string are taken with the page's principal.
+- Through a UDP proxy, each served browser keeps one exit cache, and a command that waits answers from its own thread, so several proxied
+  contexts leave the transport free.
 
 ## [0.61.0] - 2026-11-30
 
