@@ -138,7 +138,12 @@ def test_the_frame_test_writes_its_evidence_before_it_asserts_and_keeps_its_verd
     import pathlib
 
     source = (pathlib.Path(__file__).resolve().parent.parent / "test_fission_strategy1_bench.py").read_text("utf-8")
-    body = source[source.index("def test_oop_frame_comes_out_of_the_back_forward_cache_with_the_top"):source.index("def _evidence_after_go_back")]
+    # The sequence lives in the helper both frame tests call (`_leave_the_top_and_come_back`, main's fix of when the top is left); the frame
+    # test hands it the protocol events, and the helper writes the evidence before it asserts.
+    body = source[source.index("def _leave_the_top_and_come_back"):source.index("def _evidence_after_go_back")]
+    test = source[source.index("def test_oop_frame_comes_out_of_the_back_forward_cache_with_the_top"):]
+    test = test[:test.index("@pytest.mark.e2e")]
+    assert "protocol_events)" in test and "_leave_the_top_and_come_back(" in test, "the frame test hands its protocol events to the sequence"
     assert body.index("_evidence_after_go_back(") < body.index("assert shown_again"), "the evidence is written before the assertion"
     assert 'r["query"]["persisted"] == ["true"]' in body and 'r["query"]["top"] == ["false"]' in body, "the verdict is still the persisted frame pageshow"
     assert body.index("back = len(protocol_events)") < body.index("page.go_back("), "the events are counted before go_back"

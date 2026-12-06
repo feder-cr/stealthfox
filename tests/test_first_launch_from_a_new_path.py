@@ -44,8 +44,10 @@ on the next launch anyway.
 """
 from __future__ import annotations
 
+import datetime
 import os
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -91,6 +93,69 @@ def _timestamps(exe: str) -> dict:
     return out
 
 
+#: The Application Event Log source the launcher writes its failures to (kEventSourceName in
+#: browser/app/winlauncher/ErrorHandler.cpp). Its payload names the failing call's file and line.
+LAUNCHER_EVENT_SOURCE = "Firefox Launcher"
+#: Shown as "absent" when the key has no such value, so the message always says which ones were looked for.
+EVIDENCE_SUFFIXES = ("Image", "Launcher", "Browser", "LauncherCrashTime", "Blocklist", "Telemetry")
+
+
+def _utc_now_iso() -> str:
+    """The moment as the event log's @SystemTime writes it (UTC, millisecond, Z)."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _launcher_values_text(exe: str) -> str:
+    """Every value under the launcher key whose name starts with `exe` (case-insensitive, as Windows
+    compares paths), raw, with the expected suffixes listed as "absent" when missing."""
+    import winreg
+
+    found = {}
+    prefix = (exe + "|").lower()
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, LAUNCHER_KEY) as key:
+        i = 0
+        while True:
+            try:
+                name, value, kind = winreg.EnumValue(key, i)
+            except OSError:
+                break
+            i += 1
+            if name.lower().startswith(prefix):
+                found[name[len(prefix):]] = f"{value!r} (reg type {kind})"
+    lines = [f"  {exe}|{suffix} = {found.pop(suffix, 'absent')}" for suffix in EVIDENCE_SUFFIXES]
+    lines += [f"  {exe}|{suffix} = {raw}" for suffix, raw in sorted(found.items())]
+    return "\n".join(lines)
+
+
+def _launcher_events_text(since_iso: str) -> str:
+    """The Application Event Log entries from the launcher's source written since `since_iso`."""
+    query = (f"*[System[Provider[@Name='{LAUNCHER_EVENT_SOURCE}'] and "
+             f"TimeCreated[@SystemTime>='{since_iso}']]]")
+    done = subprocess.run(["wevtutil", "qe", "Application", f"/q:{query}", "/f:text", "/c:20", "/rd:true"],
+                          capture_output=True, timeout=30)
+    out = done.stdout.decode("utf-8", errors="replace").strip()
+    err = done.stderr.decode("utf-8", errors="replace").strip()
+    if done.returncode != 0:
+        return f"wevtutil exited {done.returncode}: {err or out}"
+    return out or "no entry from this source since the test started"
+
+
+def _evidence(exe: str, since_iso: str) -> str:
+    """What the machine says about the launcher for `exe`, to append to a failure message. Never raises:
+    a red test must stay the red it was, with whatever could be read next to it."""
+    parts = ["\n--- launcher evidence (diagnostic only) ---"]
+    try:
+        parts.append(f"registry values under HKCU, key {LAUNCHER_KEY}, for this path:\n{_launcher_values_text(exe)}")
+    except BaseException as exc:  # noqa: BLE001 - a diagnostic must not replace the failure
+        parts.append(f"registry values could not be read: {type(exc).__name__}: {exc}")
+    try:
+        parts.append(f"Application event log, source '{LAUNCHER_EVENT_SOURCE}', since {since_iso}:\n"
+                     f"{_launcher_events_text(since_iso)}")
+    except BaseException as exc:  # noqa: BLE001
+        parts.append(f"event log could not be read: {type(exc).__name__}: {exc}")
+    return "\n".join(parts)
+
+
 def _link_or_copy(src: str, dst: str) -> str:
     try:
         os.link(src, dst)
@@ -120,7 +185,8 @@ def test_the_first_launch_from_a_new_path_works(new_path):
     from invisible_playwright import InvisiblePlaywright
 
     exe = new_path
-    assert not any(_timestamps(exe).values()), "this path has run before"
+    started = _utc_now_iso()
+    assert not any(_timestamps(exe).values()), "this path has run before" + _evidence(exe, started)
 
     with InvisiblePlaywright(binary_path=exe, headless=True, seed=1) as browser:
         page = browser.new_context().new_page()
@@ -128,11 +194,11 @@ def test_the_first_launch_from_a_new_path_works(new_path):
         assert page.evaluate("1 + 1") == 2
 
     stamps = _timestamps(exe)
-    assert stamps["Launcher"], "the launcher process never recorded a start, so this was not a first launch"
+    assert stamps["Launcher"], "the launcher process never recorded a start, so this was not a first launch" + _evidence(exe, started)
     assert stamps["Browser"], (
         "the launcher recorded a start and the browser never did: the launcher "
-        "died before creating it, which is the first-launch failure this test exists for")
-    assert stamps["Browser"] != 0, "the launcher was disabled after a failure instead of running"
+        "died before creating it, which is the first-launch failure this test exists for" + _evidence(exe, started))
+    assert stamps["Browser"] != 0, "the launcher was disabled after a failure instead of running" + _evidence(exe, started)
     assert stamps["Launcher"] < stamps["Browser"], (
         "the browser timestamp predates the launcher's, so the browser that ran "
-        "was not the one this launcher created")
+        "was not the one this launcher created" + _evidence(exe, started))

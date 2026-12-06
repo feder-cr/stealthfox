@@ -96,7 +96,6 @@ VOLATILE_FILE = ROOT / "ci" / "ab-network-volatile.json"
 SEEDS_FILE = ROOT / "ci" / "persona-seeds.json"
 #: The seeds the A/B oracle of the page uses today (scripts/ci_host_gate.py: SEEDS), when ci/persona-seeds.json has no "candidate" key.
 FALLBACK_SEEDS = (11, 12, 13)
-ENGINE_TAG = "firefox-68"
 CANDIDATE = "candidate"
 #: The most times the engine sends one STUN request (a transmit and its retransmissions) before it gives the transaction up: the pref
 #: ``media.peerconnection.ice.stun_client_maximum_transmits`` (modules/libpref/init/all.js), 7. The first RTO is 100 ms and doubles, so how
@@ -2026,9 +2025,15 @@ def judge(report: Dict[str, Any], control: bool) -> int:
     return 2 if control else 1
 
 
-def engine_env(seal: Optional[str]) -> Dict[str, str]:
-    """The environment of a process that runs one engine: its seal, no autofix, no pin check, no browser logging."""
-    env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
+def engine_env(seal: Optional[str], python: Optional[str] = None) -> Dict[str, str]:
+    """The environment of a process that runs one engine: its seal, no autofix, no pin check, no browser logging. With `python` (the published set's venv,
+    scripts/ci_published_set.py) it is the set's: nothing of the candidate's job that makes it import another core or run another seal, and the pin check stays on."""
+    if python:
+        from ci_published_set import clean_env
+
+        env = clean_env({"INVISIBLE_CORE_AUTOFIX": "off"})
+    else:
+        env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
     if seal:
         env["INVISIBLE_SEAL_FILE"] = str(seal)
     for name in ("MOZ_LOG", "MOZ_LOG_FILE"):
@@ -2036,11 +2041,12 @@ def engine_env(seal: Optional[str]) -> Dict[str, str]:
     return env
 
 
-def run_engine(binary: str, seal: Optional[str], label: str, seeds: Tuple[int, ...], out: Path) -> int:
-    """``run`` in a process of its own: the seal a process runs under is read at import, so each engine gets its own."""
-    env = engine_env(seal)
+def run_engine(binary: str, seal: Optional[str], label: str, seeds: Tuple[int, ...], out: Path, python: Optional[str] = None) -> int:
+    """``run`` in a process of its own: the seal a process runs under is read at import, so each engine gets its own. `python` is the published set's: the control
+    side runs in the venv that holds the published core and wrapper, never in the candidate's."""
+    env = engine_env(seal, python)
     env[crash.CRASH_DIR_ENV] = str(Path(out).parent / (Path(out).stem + ".crash"))  # footprint-68.json -> transcript-68.crash/: what a launch that did not end with 0 left
-    command = [sys.executable, "-u", str(Path(__file__).resolve()), "run", "--binary", binary, "--label", label, "--seeds", ",".join(map(str, seeds)), "--out", str(out)]
+    command = [python or sys.executable, "-u", str(Path(__file__).resolve()), "run", "--binary", binary, "--label", label, "--seeds", ",".join(map(str, seeds)), "--out", str(out)]
     print("=== run %s: %s (seal %s)" % (label, binary, seal or "the one this process has"))
     sys.stdout.flush()
     from ci_ab_oracle import own_cache_env
@@ -2161,10 +2167,10 @@ HUNT_BASE_S = 600
 HUNT_PER_REPETITION_S = 120
 
 
-def hunt_engine(binary: str, seal: Optional[str], label: str, seed: int, n: int, out_dir: Path) -> int:
+def hunt_engine(binary: str, seal: Optional[str], label: str, seed: int, n: int, out_dir: Path, python: Optional[str] = None) -> int:
     """``hunt_run`` in a process of its own, as ``run_engine`` runs ``run``: each engine its own seal and its own cache."""
-    env = engine_env(seal)
-    command = [sys.executable, "-u", str(Path(__file__).resolve()), "hunt-run", "--binary", binary, "--label", label, "--seed", str(seed), "--n", str(n), "--out", str(out_dir)]
+    env = engine_env(seal, python)
+    command = [python or sys.executable, "-u", str(Path(__file__).resolve()), "hunt-run", "--binary", binary, "--label", label, "--seed", str(seed), "--n", str(n), "--out", str(out_dir)]
     print("=== hunt %s: %s (seal %s), %d repetitions of the WebRTC walk of seed %d" % (label, binary, seal or "the one this process has", n, seed))
     sys.stdout.flush()
     from ci_ab_oracle import own_cache_env
@@ -2176,14 +2182,15 @@ def hunt_engine(binary: str, seal: Optional[str], label: str, seed: int, n: int,
         return 124
 
 
-def published_engine(args: argparse.Namespace, work: Path) -> Tuple[str, Optional[str]]:
-    """The published engine of an ``ab``: the binary the caller gave, or the one the release holds, with its seal."""
+def published_engine(args: argparse.Namespace, work: Path) -> Tuple[str, Optional[str], Optional[str]]:
+    """The published engine of an ``ab``: the binary the caller gave (run as this process is), or the one the published set fetches with its own core (its seal and its
+    python: the control side runs in that venv)."""
     if args.published_binary:
-        return str(args.published_binary), (str(args.published_seal) if args.published_seal else None)
+        return str(args.published_binary), (str(args.published_seal) if args.published_seal else None), None
     import ci_ab_oracle as oracle
 
-    binary, seal = oracle.fetch_published(args.engine_tag, work)
-    return binary, str(seal)
+    binary, seal, python = oracle.split_published(oracle.fetch_published(args.engine_tag, work))
+    return binary, (str(seal) if seal else None), python
 
 
 def cmd_hunt(args: argparse.Namespace, spec: str) -> int:
@@ -2198,9 +2205,9 @@ def cmd_hunt(args: argparse.Namespace, spec: str) -> int:
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="ab-network-"))
     try:
-        binary, seal = published_engine(args, work)
+        binary, seal, python = published_engine(args, work)
         for label in (args.engine_tag, args.engine_tag + "-again"):
-            code = hunt_engine(binary, seal, label, seed, n, out)
+            code = hunt_engine(binary, seal, label, seed, n, out, **({"python": python} if python else {}))
             if code != 0:
                 print("hunt %s ended with %s" % (label, code))
         summary = hunt_summary(read_hunt_records(out))
@@ -2224,6 +2231,10 @@ def compare_files(a: Path, b: Path, out: Optional[Path], floor: int, volatile_pa
 
 
 def cmd_ab(args: argparse.Namespace) -> int:
+    if args.engine_tag is None:
+        from ci_ab_oracle import default_tag
+
+        args.engine_tag = default_tag()
     spec = os.environ.get(HUNT_ENV)
     if spec:
         return cmd_hunt(args, spec)
@@ -2238,12 +2249,12 @@ def cmd_ab(args: argparse.Namespace) -> int:
         return 2
     work = Path(tempfile.mkdtemp(prefix="ab-network-"))
     try:
-        binary, seal = published_engine(args, work)
+        binary, seal, python = published_engine(args, work)
         tag = args.engine_tag.rsplit("-", 1)[-1]
         first, again = out / ("transcript-%s.json" % tag), out / ("transcript-%s-again.json" % tag)
         problems = []
         for path, label in ((first, args.engine_tag), (again, args.engine_tag + "-again")):
-            if run_engine(binary, seal, label, seeds, path) != 0 or not path.is_file():
+            if run_engine(binary, seal, label, seeds, path, **({"python": python} if python else {})) != 0 or not path.is_file():
                 problems.append("the run %s did not produce a transcript" % label)
         if problems:
             print("\n".join("FAIL " + p for p in problems))
@@ -2296,7 +2307,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a.add_argument("--candidate-seal", default=os.environ.get("INVISIBLE_SEAL_FILE"))
     a.add_argument("--published-binary", type=Path, default=None, help="use this binary as the published engine instead of fetching it")
     a.add_argument("--published-seal", type=Path, default=None)
-    a.add_argument("--engine-tag", default=ENGINE_TAG)
+    a.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     a.add_argument("--seeds", default=None)
     a.add_argument("--floor", type=int, default=0)
     a.add_argument("--volatile", type=Path, default=VOLATILE_FILE)

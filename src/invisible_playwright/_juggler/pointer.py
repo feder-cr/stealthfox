@@ -455,6 +455,19 @@ class Pointer:
         except _PROBE_ERRORS:
             return False
 
+    def _still_lands(self, frame_id: str, selector: str, element: Optional[str],
+                     override: Dict[str, float]) -> bool:
+        """Does the chosen landing (``override``, an offset in the element's box) still land on the element, on the box measured again now?
+        The same question `_choose_landing` asked; an element that is gone or a probe the page cannot answer is a no."""
+        handle, box = self._element_box(frame_id, selector, element)
+        if handle is None or box is None:
+            return False
+        try:
+            return self._hits(frame_id, handle, box["x"] + float(override["x"]), box["y"] + float(override["y"]))
+        finally:
+            if element is None:  # a node the caller holds stays the caller's
+                self._dispose(frame_id, handle)
+
     def _choose_landing(self, frame_id: str, selector: str,
                         position: Optional[dict],
                         element: Optional[str] = None) -> Optional[_Aim]:
@@ -662,6 +675,12 @@ class Pointer:
         try:
             return run(override, first)
         except TimeoutError as exc:
+            # ⛔ SLOWNESS NEVER MOVES THE CLICK. The bounded slice ran out, which on a loaded machine means only that the element was slow to be
+            # stable or the page slow to answer: if the chosen point still lands on the element (the same question that chose it, on the box
+            # measured again), it keeps the rest of the caller's time. Only a point that no longer lands goes back to the caller's own call
+            # (run 47561309148: under load the slice ran out on a point that landed, and the click went to the exact centre humanize avoids).
+            if self._still_lands(frame_id, selector, element, override):
+                return run(override, None if timeout is None else deadline.left(floor=0.05))
             _cursor._warn_once(
                 "landing-retry",
                 "an off-centre landing point was not actionable (%s); the "
