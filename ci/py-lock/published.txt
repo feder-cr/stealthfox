@@ -1,9 +1,9 @@
 # The PUBLISHED SET, the control side of the A/B oracles (scripts/ci_published_set.py): the last published invisible-playwright and the invisible-core it pins (its seal pins the engine). Written by `python scripts/ci_published_set.py resolve --write`; .github/workflows/published-set.yml keeps it equal to the index.
 # wrapper-requires: greenlet<4.0.0,>=3.1.1 | psutil>=5.9 | pyee<14,>=13
 # core-requires: maxminddb>=2.2 | platformdirs>=4 | psutil>=5.9 | requests[socks]>=2.31 | tzdata>=2024.1
-invisible-core==70.83.0 \
-    --hash=sha256:1dff040e41f5aba5aa07e086328ca436291fddbd31514d1bc9a9dbfc4ba7fb6a \
-    --hash=sha256:f7144262686adf54a4a1c85a8d17f76b31dc4ddcfbd6636d777c5c39963d3293
-invisible-playwright==0.60.0 \
-    --hash=sha256:00509578944ff0d742761d4d5f19fcde21b7657197fa24ab0718e076ebdf9aa6 \
-    --hash=sha256:7285f5756ad2031087d12f339c2e89b76bdb953449c9151c0edc11a58d96d9c6
+invisible-core==72.86.0 \
+    --hash=sha256:693c9258eff957c7c56e212d572384d78345431acbd6caac4d82a6e17714c842 \
+    --hash=sha256:e47060ea37228b777f63d39fb418f988c9ecc5673fa163b6a9bdae37beebbf60
+invisible-playwright==0.62.0 \
+    --hash=sha256:2de1977eb6370fcd593f3c386903a522de5eb232f2135279af233c03515846dd \
+    --hash=sha256:f69ba0559f1dd0de3fb7b7870e8830f3a580b563f58e24d4aedba50a20c9588c

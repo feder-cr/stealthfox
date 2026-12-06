@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.62.0] - 2026-12-05
+## [0.62.0] - 2026-12-06
 
 ### Changed
 - Pins invisible-core 72.86.0 on the engine firefox-72 (Firefox 159.0).
