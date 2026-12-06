@@ -77,6 +77,14 @@ NUMERIC_JS = """() => {
       r[name] = {value: view ? Array.from(v) : v,
                  type: v === null ? "null" : (view ? v.constructor.name : typeof v), error};
     }
+    // The evaluate world has constructors of its own: a bare `Float32Array` here is that world's, and the
+    // page's typed array (ours or Mozilla's) has the page's prototype, so `instanceof Float32Array` is false
+    // for every one of them. The page's own class is `window.Float32Array`.
+    const PageFloat32Array = window.Float32Array;
+    // DEPTH_RANGE is not overridden by the engine, so it is the control: true on both contexts.
+    r.float32 = {depth_range_control: gl.getParameter(gl.DEPTH_RANGE) instanceof PageFloat32Array,
+                 line_width: gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE) instanceof PageFloat32Array,
+                 point_size: gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) instanceof PageFloat32Array};
     out[kind] = r;
   }
   return out;
@@ -209,6 +217,42 @@ STENCIL_JS = """() => {
 }"""
 
 
+#: What a page that writes a mask wider than the stencil bits reads back, one fresh WebGL1 context
+#: per case (the context's own state is the thing read, so no case sees another's writes).
+STENCIL_WIDE_JS = """() => {
+  const PNAMES = {STENCIL_VALUE_MASK: 0x0B93, STENCIL_WRITEMASK: 0x0B98,
+                  STENCIL_BACK_VALUE_MASK: 0x8CA4, STENCIL_BACK_WRITEMASK: 0x8CA5};
+  const read = gl => {
+    const r = {};
+    for (const [name, pname] of Object.entries(PNAMES)) r[name] = gl.getParameter(pname);
+    r.error = gl.getError();
+    return r;
+  };
+  const fresh = () => document.createElement("canvas").getContext("webgl");
+  const out = {};
+  let gl = fresh();
+  if (!gl) return null;
+  gl.getError();
+  gl.stencilMask(0x1ff);
+  out.mask = read(gl);
+  gl.stencilFunc(gl.ALWAYS, 0, 0x1ff);
+  out.mask_then_func = read(gl);
+  gl = fresh();
+  gl.getError();
+  gl.stencilMaskSeparate(gl.BACK, 0x2ff);
+  out.mask_back = read(gl);
+  gl = fresh();
+  gl.getError();
+  gl.stencilFuncSeparate(gl.BACK, gl.ALWAYS, 0, 0x3ff);
+  out.func_back = read(gl);
+  gl = fresh();
+  gl.getError();
+  gl.stencilMask(-1);
+  out.mask_minus_one = read(gl);
+  return out;
+}"""
+
+
 def _read(firefox_binary, prefs, js):
     """One short-lived product session with ``prefs`` overlaid, and what the page answers to ``js``."""
     from invisible_playwright import InvisiblePlaywright
@@ -241,6 +285,16 @@ def test_declared_numeric_parameters_replace_the_hosts_and_webgl2_only_names_sta
         "ALIASED_LINE_WIDTH_RANGE": ([3, 5], "Float32Array"),
     }
     want_webgl2_only = {"MAX_3D_TEXTURE_SIZE": 4321, "MAX_ARRAY_TEXTURE_LAYERS": 777}
+
+    # The control first: DEPTH_RANGE is not overridden by the engine, so it is a Float32Array of the page's realm.
+    for kind in ("webgl", "webgl2"):
+        assert declared[kind]["float32"]["depth_range_control"] is True, (
+            "%s: DEPTH_RANGE, which nothing overrides, is not an instance of the page's Float32Array: "
+            "the check is not in the page's realm: %r" % (kind, declared[kind]["float32"]))
+    # The two ranges are Float32Array of the page's own realm, as on retail (not only an array-like of that name).
+    for kind in ("webgl", "webgl2"):
+        got32 = declared[kind]["float32"]
+        assert (got32["line_width"], got32["point_size"]) == (True, True), (kind, got32)
 
     for kind in ("webgl", "webgl2"):
         for name, (value, type_) in want.items():
@@ -359,3 +413,28 @@ def test_the_stencil_masks_start_at_all_ones(firefox_binary):
         # bits (255 on Mesa), and a page that writes 255 reads 255 back, so the read is live and
         # all ones is not a constant of the page's reading.
         assert run["written"] == {n: 255 for n in names}, (key, run["written"])
+
+
+def test_a_stencil_mask_wider_than_the_stencil_bits_reads_back_whole(firefox_binary):
+    """Retail Firefox 159 on Windows (WebGL1): the masks are 32-bit state, never cut to STENCIL_BITS.
+
+    The values are the ones the retail captures read on a fresh WebGL1 context: after
+    ``stencilMask(0x1ff)`` the write masks are 511 and the value masks stay all ones; a
+    ``stencilFunc`` with mask 0x1ff then moves the value masks to 511 too; ``stencilMaskSeparate``
+    and ``stencilFuncSeparate`` on BACK move only the back write mask (0x2ff = 767) or only the
+    back value mask (0x3ff = 1023); ``stencilMask(-1)`` leaves all ones. No call raises an error.
+    """
+    got = _read(firefox_binary, {}, STENCIL_WIDE_JS)
+    assert got is not None, "no webgl context at all"
+    ones = 4294967295
+    names = ("STENCIL_VALUE_MASK", "STENCIL_WRITEMASK",
+             "STENCIL_BACK_VALUE_MASK", "STENCIL_BACK_WRITEMASK")
+
+    def masks(*values):
+        return dict(zip(names, values), error=0)
+
+    assert got["mask"] == masks(ones, 511, ones, 511), got["mask"]
+    assert got["mask_then_func"] == masks(511, 511, 511, 511), got["mask_then_func"]
+    assert got["mask_back"] == masks(ones, ones, ones, 767), got["mask_back"]
+    assert got["func_back"] == masks(ones, ones, 1023, ones), got["func_back"]
+    assert got["mask_minus_one"] == masks(ones, ones, ones, ones), got["mask_minus_one"]

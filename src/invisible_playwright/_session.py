@@ -11,7 +11,7 @@ That is a defect GENERATOR, and it has already produced three:
 
   * the 0.4.0 process-leak fix reached the sync class only, and shipped to the
     other half of the users under a release note saying it was fixed;
-  * `INVPW_TRUE_HEADLESS`, a documented env var, worked on the async API alone;
+  * `INVPW_TRUE_HEADLESS`, a documented env var, worked on the async API alone (it is retired now: see below);
   * `_build_prefs` was a method on one side and twenty inline lines on the other.
 
 Anything here must stay free of Playwright imports: it is the part that has
@@ -26,7 +26,8 @@ from ._cursor import (ENGINE_PYTHON,
                       enable_for as _enable_cursor_engine,
                       max_seconds_for as _cursor_max_seconds)
 from ._engine import resolve_executable
-from ._juggler.server import COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF
+from ._juggler.server import (COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF,
+                              declared_viewport, merged_context_kwargs)
 from typing import Any, Dict, Optional
 
 from invisible_core import compose_session_prefs, context_geometry, make_virtual_display
@@ -35,33 +36,14 @@ from invisible_core.launch import (FontManifestMismatch,
                                    cached_font_manifest_path,
                                    verify_font_manifest)
 
-__all__ = ["build_prefs", "true_headless_requested", "TRUE_HEADLESS_ENV",
+__all__ = ["build_prefs", "refuse_retired_true_headless", "TRUE_HEADLESS_ENV",
            "ProxyEgressDrifted", "egress_ancora_valido"]
 
-#: Opt-in to real headless. Read HERE rather than in one of the two classes,
-#: because reading it in one of them is exactly how it came to work on the async
-#: API only.
-#:
-#: ⛔ THE REASON THIS USED TO BE A WORKAROUND IS NOW KNOWN, AND FIXED. This
-#: comment said: "the default headful+cloak path intermittently hangs
-#: launch_persistent_context on Windows (~40%, a window/compositor race with a
-#: persistent profile); true headless ... is reliable". It had the right
-#: neighbourhood - window and compositor - and no mechanism, so it stood as an
-#: escape hatch for months.
-#:
-#: The mechanism, measured 2026-08-14: Windows declared the chrome window FULLY
-#: OCCLUDED and in the hanging runs the verdict was never revoked
-#: (`nsWindow::NotifyOcclusionState() mIsFullyOccluded 1` with no later 0). An
-#: inactive BrowsingContext never paints, so delayed startup never finishes,
-#: `browser-delayed-startup-finished` never fires, no target is created and the
-#: launch times out at 180 s. True headless was reliable for a reason nobody had
-#: named: there is no window to occlude.
-#:
-#: Fixed by `widget.windows.window_occlusion_tracking.enabled=false`, applied to
-#: EVERY session by invisible_core - 24 relaunches out of 24 against 6 hangs in 9.
-#: So this variable is no longer a workaround for that hang; it remains as a
-#: deliberate choice of a different rendering path. Full account:
-#: `71-bug-archive.md` [B150].
+#: The name of a retired variable. This product runs ONE path, the tested one: a real browser window on a hidden display. The
+#: variable used to opt into a different rendering path (Firefox `-headless`, no window at all); that path is gone, and a variable
+#: that is set and no longer does anything is a setting that does nothing while the caller believes it does something, so it is
+#: refused at launch (`refuse_retired_true_headless`), never ignored. Read HERE rather than in one of the two classes: reading it
+#: in one of them is exactly how it once came to work on the async API only.
 TRUE_HEADLESS_ENV = "INVPW_TRUE_HEADLESS"
 
 
@@ -112,8 +94,16 @@ def declared_network(session: Any) -> str:
     return network_to_declare(session.seed)
 
 
-def true_headless_requested(env: Optional[Dict[str, str]] = None) -> bool:
-    return (env if env is not None else os.environ).get(TRUE_HEADLESS_ENV) == "1"
+def refuse_retired_true_headless(env: Optional[Dict[str, str]] = None) -> None:
+    """Raise ValueError when the retired `INVPW_TRUE_HEADLESS` is set to anything but empty.
+
+    Called first by every entry point (sync, async, the server's launch), before the network, a display or a process is
+    started, so the refusal costs nothing and leaves nothing behind."""
+    if (env if env is not None else os.environ).get(TRUE_HEADLESS_ENV):
+        raise ValueError(
+            "invisible_playwright: %s is set, but it was retired in this version. This product always runs a real "
+            "browser window on a hidden display; there is no other mode to choose. Unset %s."
+            % (TRUE_HEADLESS_ENV, TRUE_HEADLESS_ENV))
 
 
 #: The IANA -> POSIX conversion comes from the core, which is where the table
@@ -387,7 +377,7 @@ class CommonLaunch:
     ⛔ THE DUPLICATION THIS CLOSES IS THE ONE THIS FILE WAS CREATED FOR, and it
     survived the file's own creation. `_session` was written on 2026-07-27 to
     hold what the sync and async classes share, and it did extract the
-    functions - `build_env`, `build_prefs`, `true_headless_requested`. What it
+    functions - `build_env`, `build_prefs`. What it
     left behind were the METHODS that call them: six of them, in both classes,
     with bodies that are identical byte for byte once the docstrings are
     removed. 222 lines saying the same thing twice.
@@ -398,10 +388,8 @@ class CommonLaunch:
     ratios between 32% and 69% - was entirely comments worded differently.
 
     ⛔ AND THE COST OF THE SPLIT IS NOT HYPOTHETICAL. The three defects listed
-    at the top of this file all have the same shape, and one of them is in the
-    code that moved here: `INVPW_TRUE_HEADLESS` was honoured by the async class
-    alone, so a documented environment variable worked or not depending on
-    which entry point the caller had picked.
+    at the top of this file all have the same shape: a documented knob that
+    worked or not depending on which entry point the caller had picked.
 
     ⛔ WHAT THIS CLASS EXPECTS, said out loud because a mixin's contract is
     otherwise invisible: both subclasses set `seed`, `_binary_path`,
@@ -454,19 +442,13 @@ class CommonLaunch:
         ``pw_headless`` is what Playwright is told; ``display`` is the hidden
         surface the caller must START (and then record in
         ``self._virtual_display``, which `_build_prefs` reads), or None when
-        none is wanted: headless off, true headless asked for, or a platform
+        none is wanted: headless off, or a platform
         with no display to make. The two callers only decide WHERE the start
         runs - inline in the sync client, in a worker in the async one - so
         the decision cannot drift between them (B172 was one such drift).
         """
         if not self._headless:
             return False, None
-        # Opt-in TRUE headless, shared with the async class. It existed on the
-        # async API ONLY until 2026-07-27: a documented env var that worked
-        # depending on which entry point the caller happened to pick, which is
-        # the same drift that shipped the process-leak fix to half the users.
-        if true_headless_requested():
-            return True, None
         return False, make_virtual_display()
 
     async def _resolve_headless_async(self) -> bool:
@@ -514,8 +496,13 @@ class CommonLaunch:
         # the profile's screen is the PANEL, and until wrapper 0.28.0 the
         # panel's device pixels went out here as CSS (screen.width 1920 at
         # DPR 1.25).
+        geometry = context_geometry(self._profile)
         kwargs: Dict[str, Any] = {
-            **context_geometry(self._profile),
+            **geometry,
+            # ⛔ THE VIEWPORT IS MARKED AS THE CORE'S, not the user's: a viewport the user passes to `new_context` / `new_page` replaces
+            # this one whole, mark included, so what reaches the server without the mark is a choice. A popup that names no size is
+            # pinned to a chosen viewport as in Playwright and left to its own window under this one (`declared_viewport`).
+            "viewport": declared_viewport(geometry["viewport"]),
             # ⛔ device_scale_factor and color_scheme are NO LONGER passed.
             # They were a second source for two facts invisible_core already
             # declares (layout.css.devPixelsPerPx and, since 2026-08-24,

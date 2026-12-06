@@ -116,12 +116,23 @@ _CLIENT = textwrap.dedent("""
                 frame = frame.f_back
             return False
 
+        @staticmethod
+        def frames_of(frame, depth):
+            # "<file>:<line> <function>", outermost first, read from the frame objects alone. Formatting a stack with its source
+            # lines (traceback.format_stack) reads the files from disk through linecache: the first time, on a Windows runner, the
+            # watcher waited for that disk and sampled nothing meanwhile, and the control saw 0 to 32 ms of a 400 ms hold.
+            out = []
+            while frame is not None and len(out) < depth:
+                out.append("%s:%d %s" % (frame.f_code.co_filename, frame.f_lineno, frame.f_code.co_name))
+                frame = frame.f_back
+            return "\\n".join(reversed(out))
+
         def stacks(self):
             frames = sys._current_frames()
             names = {t.ident: t.name for t in threading.enumerate()}
             return {
-                "main": "".join(traceback.format_stack(frames[main_id])[-6:]),
-                "others": {names.get(i, str(i)): "".join(traceback.format_stack(f)[-3:])
+                "main": self.frames_of(frames[main_id], 6),
+                "others": {names.get(i, str(i)): self.frames_of(f, 3)
                            for i, f in frames.items() if i != main_id and i != threading.get_ident()}}
 
         def note(self, frame):

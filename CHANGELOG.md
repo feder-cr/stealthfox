@@ -4,6 +4,57 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.62.0] - 2026-12-06
+
+### Changed
+- Pins invisible-core 72.86.0 on the engine firefox-72 (Firefox 159.0).
+- A real window on Windows and on Linux has the declared Windows frame (client area, margins, caption, maximize and unmaximize). A
+  maximized window keeps the declared size, and a popup is sized by Firefox's own arithmetic on the declared screen and frame.
+- `screen.*`, the available area, `device-width` and the pixel depth are what Firefox computes from the declared screen.
+- On Linux, fontconfig runs on an empty configuration: the text options, `system-ui`, `-moz-default` and the screenshot fonts come from
+  the declaration, never from the host.
+- A password field is masked with U+25CF, and the OS byte of a gzip header made by `CompressionStream` is the Windows one, as on Windows.
+- A page or context made with `no_viewport=True` is not pinned to the declared viewport, as in Playwright. A popup that names no size is
+  left to its own window under the declared viewport.
+- **Breaking:** the environment variable `INVPW_TRUE_HEADLESS` is retired and is now refused at launch, on the sync, the async and the server
+  entry points, with an error that says to unset it. The product always runs a real browser window on a hidden display; it no longer
+  has a second mode that runs without a window. The server API never starts the browser with `-headless`: `headless=True` is a real window
+  on the hidden display.
+
+### Fixed
+- With `humanize`, a click whose element is slow to become actionable keeps its off-centre point; it went to the exact centre of the
+  element when the machine was loaded.
+- A frame held below a frame that still navigates waits for the commit of its own parent.
+- A press on an open select dropdown follows Windows' rollup; a press the engine's input door consumed is answered at once.
+- An Error's location and the `captureStackTrace` string are taken with the page's principal.
+- Through a UDP proxy, each served browser keeps one exit cache, and a command that waits answers from its own thread, so several proxied
+  contexts leave the transport free.
+
+## [0.61.0] - 2026-11-30
+
+### Changed
+- Pins invisible-core 71.85.0 on the engine firefox-71 (Firefox 159.0).
+- The window origin is declared by the core, and the screen coordinates a page reads go through it, in the top document and in an
+  out-of-process frame of another site: such a frame used to read the top document's origin without its own position.
+- The end point of a drag is mapped through the window of the drag source, and tooltips and autoscroll open at the real pointer.
+- A popup's position and outer size are set when it opens by Firefox's own rule, and a positioned popup is kept on the declared screen by
+  Firefox's own clamp; the core no longer declares a popup position.
+- The height of the maximized browser chrome follows Firefox's toolbar density rule, and the window frame is computed from the system
+  metrics at the declared scale: at 125% the bar above the page is 106 device pixels, as in retail Firefox 159, where 0.60.0 declared 107.
+- The core accepts exactly the display scales Windows offers (100% to 500%), and refuses a scale the declared screen does not offer.
+
+### Fixed
+- The load of a frame waits for the processes below it, a navigation that does not create a new document no longer releases a frame, and
+  the ready of a page is told once, after its document.
+- Drag and drop driven by the client reaches a frame of another site: the drag has one session, owned by the browser process, as a real
+  drag does; `dragend` ends at the screen point of the declared window, the drag events carry the buttons held, and `drag` fires at the
+  source.
+- A select dropdown opened by a click no longer closes on that click's own release: menus close on the next press or wheel, as with a
+  real mouse, never on a release or a move.
+- `wait_for_selector(state="hidden")` returns at once when nothing matches and never returns a handle, as stock Playwright does.
+- A font face that our text code used after it could be released (a dangling HarfBuzz face pointer) is now held by its own type.
+- Through a UDP proxy, an IPv6 socket reaches its IPv4 relay after the association too.
+
 ## [0.60.0] - 2026-11-27
 
 ### Changed

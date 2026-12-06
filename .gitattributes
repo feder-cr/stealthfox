@@ -24,3 +24,19 @@ tests/gates/wire_method_debt.json text eol=lf
 
 # The lock of the gate is hashed byte for byte: its header names the sha256 of gate.in, so neither file may be rewritten with CRLF on a Windows checkout.
 ci/py-lock/** text eol=lf
+
+# The vendored bundles are third-party bytes whose sha256 is pinned in tests/vendor/README.md: no checkout converts their line endings
+# (a Windows runner with core.autocrlf=true would hand them over with CRLF and the hash would no longer match).
+tests/vendor/*.js -text
+
+# The evidence of the known-defects tests and the copy of the core's matcher are hashed byte for byte against tests/data/known_mozilla_defects/sources.json: no checkout converts their line endings.
+tests/data/known_mozilla_defects/** -text
+
+# The ready security state is hashed byte for byte against ci/security-state.pin.json.
+ci/security-state/** -text
+
+# The page of the password-mask e2e is the same bytes as the page of the retail capture (its sha256 is checked), so no checkout may change its line endings.
+tests/data/password_mask_page.html -text
+
+# The A/B verdict of candidate run 47107160488 (Linux) is the input of the host only rows of ci/ab-host-expected.json: its sha256 is in each row's source, so no checkout converts its line endings.
+tests/data/ab_host_linux/** -text

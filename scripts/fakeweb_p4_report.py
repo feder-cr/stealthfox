@@ -11,12 +11,15 @@ trace: with a traced stock walk, ours must do what stock does: exit 0 when, for 
 types as stock and left no more server hits unreported; 1 otherwise; 2 when stock reported no sendBeacon (a broken control, not a
 difference of ours). Without a traced stock walk (--no-stock): exit 0 when every sendBeacon request the client reported has the
 type `beacon`, there is at least one, and the client reported at least as many keepalive requests as the server saw; 1 otherwise.
+Both read the file run_fakeweb.py wrote, so a row is a JSON list, not a tuple. A report that cannot be read exits 4, one the reader
+breaks on exits 5: never 0 to 3, which are verdicts.
 """
 from __future__ import annotations
 
 import collections
 import json
 import sys
+import traceback
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -48,7 +51,7 @@ def journey(report):
     out += ["### FAIL lines", ""]
     if report["fails"]:
         out.append("```")
-        out += ["FAIL  round %d step %d %s: stock=%r candidate=%r" % f for f in report["fails"]]
+        out += ["FAIL  round %d step %d %s: stock=%r candidate=%r" % tuple(f) for f in report["fails"]]
         out.append("```")
     else:
         out.append("none")
@@ -199,7 +202,12 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         print("## Fake web, profile P4\n\n**RED: no report (%s). The runner did not finish.**\n" % exc)
         return 4
-    text, code = (journey if argv[0] == "journey" else trace)(report)
+    try:
+        text, code = (journey if argv[0] == "journey" else trace)(report)
+    except Exception:       # a reader that breaks is no verdict: never an exit code the workflow reads as one (0 to 4)
+        traceback.print_exc()
+        print("## Fake web, profile P4\n\n**RED: the report could not be read (see the traceback in the log).**\n")
+        return 5
     print(text)
     return code
 
