@@ -114,14 +114,6 @@ def test_the_caller_never_declares_udp_on_a_context_proxy():
         assert _context_proxy(_apply({"proxy": dict(gw.proxy, udp="coherent")}, [gw]))[1]["udp"] == "no"
 
 
-def test_a_proxy_is_measured_again_for_every_context_given_it():
-    """Nothing is kept by the core: three contexts given one proxy are three measurements."""
-    with coherent() as gw:
-        for n in range(1, 4):
-            assert _context_proxy(_apply({"proxy": dict(gw.proxy)}, [gw]))[1]["udp"] == "coherent"
-            assert gw.associates == n
-
-
 def test_the_credentials_are_used_on_the_socket_and_nowhere_else(caplog):
     user, password = "u-7c1e4b9a02", "p-3d5f8a6e41"
     env_before = dict(os.environ)

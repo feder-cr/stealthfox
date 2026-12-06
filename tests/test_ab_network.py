@@ -1778,7 +1778,7 @@ def test_each_engine_run_of_the_network_oracle_has_a_cache_folder_of_its_own_tha
 def _ab_args(tmp_path, *extra):
     empty = tmp_path / "volatile.json"
     empty.write_text(json.dumps({"format": ab.VOLATILE_FORMAT, "entries": []}), encoding="utf-8")
-    return ["ab", "--out", str(tmp_path / "out"), "--published-binary", "published-ff", "--published-seal", "pub.seal.json", "--volatile", str(empty), "--seeds", "11,12", *extra]
+    return ["ab", "--out", str(tmp_path / "out"), "--engine-tag", "firefox-68", "--published-binary", "published-ff", "--published-seal", "pub.seal.json", "--volatile", str(empty), "--seeds", "11,12", *extra]
 
 
 def test_the_a_a_first_then_the_candidate_and_a_broken_control_stops_the_a_b(tmp_path, monkeypatch, capsys):
@@ -2056,22 +2056,30 @@ def test_the_main_launch_waits_for_glean_after_the_journey_and_before_the_rest_o
 
 # ----------------------------------------------------------------------------------------------------------------- the guard that kills the whole tree
 #: The oracle of the test: it writes the line of a launch, starts a grandchild that inherits its stdout and sleeps, and sleeps itself. The grandchild is the firefox that holds the pipe.
+#: The pid file is written as soon as the grandchild exists, and the launch line and "the grandchild is alive" come after it. ``sys.argv[3]`` is the time the child takes
+#: before it makes the tree (a loaded machine starts a child late; here the delay is forced). The clock of the guards below begins at the pid file.
 _TREE_CHILD = '''
 import subprocess, sys, time
 sys.path.insert(0, sys.argv[2])
 import ci_crash_evidence as crash
-print(crash.launch_line(11, "exit-pings", "firefox-68-again"), flush=True)
+time.sleep(float(sys.argv[3]))
 grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 open(sys.argv[1], "w").write(str(grandchild.pid))
+print(crash.launch_line(11, "exit-pings", "firefox-68-again"), flush=True)
 print("the grandchild is alive", flush=True)
 time.sleep(60)
 '''
 
 
 def _alive(pid):
+    """Whether ``pid`` still runs. A process that exits between the two questions (it exists, then it is read) is gone, not an error: ``Process(pid)`` raises
+    ``NoSuchProcess`` for it (wrapper #603's round, pytest ubuntu py3.13: ``process PID not found`` from the grandchild the guard had just killed)."""
     import psutil
 
-    return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    try:
+        return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
 
 
 def _wait_gone(pid, seconds=10.0):
@@ -2090,19 +2098,75 @@ def _kill_if_alive(pid):
         pass
 
 
-def _tree_command(tmp_path):
+def _tree_command(tmp_path, delay):
     pidfile = tmp_path / "grandchild.pid"
-    return [sys.executable, "-u", "-c", _TREE_CHILD, str(pidfile), str(ROOT / "scripts")], pidfile
+    return [sys.executable, "-u", "-c", _TREE_CHILD, str(pidfile), str(ROOT / "scripts"), str(delay)], pidfile
 
 
-def test_the_old_guard_leaves_the_grandchild_alive_and_on_windows_does_not_even_return_at_the_timeout(tmp_path):
+class _ClockOfTheTree:
+    """The clock ``run_tree`` reads, standing still until the tree exists and running from then on.
+
+    ``run_tree`` starts its clock at ``Popen``, before the child has made its grandchild; on a loaded machine the child is late and the timeout fires on a tree that was
+    never made (the pid file never exists). With this clock the time the guard counts is the time of the tree. The tree exists when its pid file is there and the
+    child's words ("the grandchild is alive", after its launch line) are in the output ``run_tree`` keeps in ``stdout_path``; the clock then runs from the moment of the
+    pid file (its mtime), which is before the launch line, so what the launch line allows (``_assert_alive_since_its_line``) is within what this clock has counted.
+    ``delay`` in the tests is how late the child is: it passes in the host's time, not in this clock's. Only ``monotonic`` is this clock's; the rest of ``time`` is
+    the real one."""
+
+    def __init__(self, pidfile, stdout_path):
+        self.pidfile, self.stdout_path = pidfile, stdout_path
+        self.ran_from = None
+
+    def _the_tree_exists(self):
+        try:
+            return self.pidfile.is_file() and "the grandchild is alive" in self.stdout_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+
+    def monotonic(self):
+        if self.ran_from is None:
+            if not self._the_tree_exists():
+                return 0.0
+            self.ran_from = time.monotonic() - max(0.0, time.time() - self.pidfile.stat().st_mtime)
+        return time.monotonic() - self.ran_from
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+#: ``delay``: how long the child takes before it makes its tree. 0 is the machine at rest; 4 is the forced case: longer than the 3 s of the guards, so a clock that begins at
+#: ``Popen`` has run out before the tree exists.
+DELAYS = pytest.mark.parametrize("delay", [0, 4])
+
+
+@DELAYS
+@pytest.mark.timeout(120, method="thread")
+def test_the_old_guard_leaves_the_grandchild_alive_and_on_windows_does_not_even_return_at_the_timeout(tmp_path, monkeypatch, delay):
     """The defect, shown: `subprocess.run(capture_output=True, timeout=...)` kills the child alone. The grandchild lives; on Windows `run` then waits for the pipe it holds
-    (run 45121964904, Windows, job.log 546-557), here until we kill it."""
+    (run 45121964904, Windows, job.log 546-557), here until we kill it.
+
+    The timeout of ``run`` begins when its ``communicate`` is called, at ``Popen``: a child that makes its tree late is killed before it has one. ``communicate`` here
+    waits for the pid file before it counts its timeout, so the 3 s are the tree's; and the guard's kill is the event the test waits for, not a duration."""
     import subprocess
     import threading
 
-    command, pidfile = _tree_command(tmp_path)
+    command, pidfile = _tree_command(tmp_path, delay)
     outcome = {}
+    killed = threading.Event()
+    communicate, kill = subprocess.Popen.communicate, subprocess.Popen.kill
+
+    def communicate_when_the_tree_exists(self, input=None, timeout=None):
+        if timeout is not None:
+            while not pidfile.is_file():
+                time.sleep(0.01)
+        return communicate(self, input, timeout)
+
+    def kill_and_say_so(self):
+        kill(self)
+        killed.set()
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate_when_the_tree_exists)
+    monkeypatch.setattr(subprocess.Popen, "kill", kill_and_say_so)
 
     def old():
         try:
@@ -2112,8 +2176,8 @@ def test_the_old_guard_leaves_the_grandchild_alive_and_on_windows_does_not_even_
 
     thread = threading.Thread(target=old, daemon=True)
     thread.start()
-    thread.join(3 + 5)
     try:
+        killed.wait()
         assert pidfile.is_file(), "the child did not get to start its grandchild"
         grandchild = int(pidfile.read_text())
         assert _alive(grandchild), "the grandchild outlives the timeout of the old guard"
@@ -2125,14 +2189,21 @@ def test_the_old_guard_leaves_the_grandchild_alive_and_on_windows_does_not_even_
         thread.join(15)
 
 
-def test_the_tree_guard_returns_at_the_timeout_kills_the_grandchild_and_names_the_launch_that_was_alive(tmp_path):
+@DELAYS
+@pytest.mark.timeout(120, method="thread")
+def test_the_tree_guard_returns_at_the_timeout_kills_the_grandchild_and_names_the_launch_that_was_alive(tmp_path, monkeypatch, delay):
+    """``run_tree`` counts its timeout from the tree it was given, not from the instant it started a child that may be late: its ``time`` is the clock of the tree
+    (``_ClockOfTheTree``), which does not run before the pid file exists. ``spent`` is read on that same clock, so it is what the guard spent on a tree that existed.
+    A tree that is never made is no verdict of this test: ``pytest.mark.timeout`` ends it."""
     import ci_crash_evidence as crash
 
-    command, pidfile = _tree_command(tmp_path)
-    began = time.monotonic()
+    command, pidfile = _tree_command(tmp_path, delay)
+    clock = _ClockOfTheTree(pidfile, tmp_path / "out" / "run-tree.stdout")
+    monkeypatch.setattr(crash, "time", clock)
+    began = clock.monotonic()
     try:
         run = crash.run_tree(command, tmp_path / "out", timeout_s=3)
-        spent = time.monotonic() - began
+        spent = clock.monotonic() - began
         assert run.timed_out and run.returncode is None
         assert spent < 3 + 5, "it returned a few seconds after the timeout, not when the grandchild would have ended (%.1f s)" % spent
         grandchild = int(pidfile.read_text())
@@ -2141,10 +2212,75 @@ def test_the_tree_guard_returns_at_the_timeout_kills_the_grandchild_and_names_th
         message = run.timeout_message("the network oracle", 3)
         assert message.startswith("the network oracle did not end within 3 s: the launch exit-pings of seed 11 (firefox-68-again) was alive for ")
         assert message.endswith(" s; its tree was killed")
-        assert 2 <= run.launch["alive_s"] < 3 + 5
+        _assert_alive_since_its_line(run, spent)
     finally:
         if pidfile.is_file():
             _kill_if_alive(int(pidfile.read_text()))
+
+
+def _assert_alive_since_its_line(run, spent):
+    """The time the message gives is measured from the launch line the oracle wrote to the moment the run was read, and it is what the message says.
+
+    ⛔ NOT A WINDOW OF SECONDS. This used to assert ``2 <= alive_s < 8``: a child that a loaded machine starts late writes its launch line late, so the launch was alive for
+    less than 2 s when the tree was killed, and the check failed although the guard had done everything right (the wrapper's pre-push under the load of the whole suite:
+    ``2 <= 1.75824``). What can be said whatever the load: the line cannot have been written before the run began nor after it was read, and its ``at`` is whole seconds
+    (``launch_line``: ``timespec="seconds"``), so ``0 <= alive_s <= spent + 1``; and the message gives that number, not another."""
+    alive = run.launch["alive_s"]
+    assert alive is not None, "the launch line's time does not read: %r" % run.launch
+    assert 0 <= alive <= spent + 1, "the launch was alive for %.2f s, outside what its line and the run allow (0 to %.2f s)" % (alive, spent + 1)
+    assert ("was alive for %d s;" % alive) in run.timeout_message("the network oracle", 3)
+
+
+def test_a_process_that_exits_between_being_listed_and_being_read_is_gone(monkeypatch):
+    """The race at its source, made on purpose: the process is there when it is listed and gone when it is read. The old helper let ``NoSuchProcess`` out of
+    ``_alive`` and the test failed on a grandchild the guard had killed; now it is gone. A process that is really there is still alive (the control)."""
+    import os
+
+    import psutil
+
+    def vanished(pid, *a, **k):
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(psutil, "Process", vanished)
+    assert _alive(424242) is False
+    assert _wait_gone(424242, seconds=1.0) is True
+    monkeypatch.undo()
+    assert _alive(os.getpid()) is True
+
+
+def test_a_launch_that_began_late_is_named_with_the_time_since_its_own_line(tmp_path):
+    """The case the old check got wrong, made on purpose: a child slowed by a loaded machine writes its launch line one second before the tree is killed. The guard
+    still names that launch and the time since ITS line (1 s); the old window ``2 <= alive_s < 8`` called that a failure, the check above accepts it."""
+    import datetime
+
+    import ci_crash_evidence as crash
+
+    killed = datetime.datetime(2026, 11, 26, 12, 0, 3, tzinfo=datetime.timezone.utc)
+    began = killed - datetime.timedelta(seconds=1)
+    text = crash.launch_line(11, "exit-pings", "firefox-68-again", at=began) + "\nthe grandchild is alive\n"
+    run = crash.TreeRun(None, text, "", 3.0, True)
+    run.launch = crash.last_launch(text, now=killed)
+    assert run.launch["alive_s"] == 1.0
+    assert not (2 <= run.launch["alive_s"] < 3 + 5), "the old window rejects this launch: that was the defect"
+    _assert_alive_since_its_line(run, spent=3.0)
+    assert run.timeout_message("the network oracle", 3).startswith(
+        "the network oracle did not end within 3 s: the launch exit-pings of seed 11 (firefox-68-again) was alive for 1 s;")
+
+
+def test_the_check_refuses_a_time_its_line_cannot_give(tmp_path):
+    """The control: a launch line from before the run (or a clock that went back) gives a time the run could not have had, and the check says so."""
+    import datetime
+
+    import ci_crash_evidence as crash
+
+    killed = datetime.datetime(2026, 11, 26, 12, 0, 3, tzinfo=datetime.timezone.utc)
+    for began, wrong in ((killed - datetime.timedelta(seconds=30), "30 s before a run of 3 s"), (killed + datetime.timedelta(seconds=5), "after the read")):
+        text = crash.launch_line(11, "exit-pings", "firefox-68-again", at=began)
+        run = crash.TreeRun(None, text, "", 3.0, True)
+        run.launch = crash.last_launch(text, now=killed)
+        with pytest.raises(AssertionError):
+            _assert_alive_since_its_line(run, spent=3.0)
 
 
 def test_the_tree_guard_is_silent_when_the_run_ends_by_itself_and_keeps_stdout_stderr_and_the_code_apart(tmp_path):

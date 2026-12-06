@@ -56,6 +56,7 @@ from invisible_playwright._pw._impl._helper import parse_error
 from invisible_playwright._pw._impl._transport import Transport
 
 from . import wire
+from .dispatcher import Deferred
 
 
 def _error_payload(failure: BaseException) -> Dict[str, str]:
@@ -222,7 +223,20 @@ class InProcessTransport(Transport):
             except Exception as failure:
                 self.reply_error(message.get("id"), failure)
             else:
-                self.reply(message.get("id"), result)
+                if isinstance(result, Deferred):
+                    # ⛔ THE ANSWER COMES LATER: this worker goes back to the queue at once, and the reply is posted from the thread that
+                    # works it out, the same way (`reply`/`reply_error` hand it to the loop with `call_soon_threadsafe`).
+                    result.begin(self._reply_later(message.get("id")))
+                else:
+                    self.reply(message.get("id"), result)
+
+    def _reply_later(self, msg_id: Optional[int]) -> Any:
+        def done(result: Any, failure: Optional[BaseException]) -> None:
+            if failure is not None:
+                self.reply_error(msg_id, failure)
+            else:
+                self.reply(msg_id, result)
+        return done
 
     # ── what the server calls back ──────────────────────────────────────────
     def emit_message(self, message: Dict) -> None:

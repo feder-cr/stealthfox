@@ -1,11 +1,12 @@
 # Input of the gate lock; `python scripts/ci_py_lock.py` writes it and gate.txt from the sources below. Wrapper-owned (ci-03), read at the wrapper_ref.
 # python-version: 3.11
 # exclude-newer: 2026-11-25T00:00:00Z
-# wrapper: pyproject.toml sha256 3b2ba212158746aeb37a92a36d013b31327d4b5ecf1d2806f19810cccc2f1a37 (at generation); its dependencies without invisible_core, and its `dev` extra
-# core: invisible_core==69.82.0, tag v69.82.0, pyproject.toml sha256 c0d14a4d26d3650005076ab72347eb24fba4b89e643f514e7f7334bd0a2ac174 (at generation); the core is a wheel of ours, only what it depends on is locked
+# wrapper: pyproject.toml sha256 aaca90aae7a9c7f2919c08f059a4c956ba33ac7c06f530189392d4d016214a55 (at generation); its dependencies without invisible_core, and its `dev` extra
+# core: invisible_core==72.86.0, tag v72.86.0, pyproject.toml sha256 a438c1fa8cb032babbc6ea9fe3541343b0933ed73cfea85cfac4ae670024ee7b (at generation); the core is a wheel of ours, only what it depends on is locked
 # core-requires: platformdirs>=4 | psutil>=5.9 | requests[socks]>=2.31 | maxminddb>=2.2 | tzdata>=2024.1
 # playwright: 1.61.0 from scripts/playwright_pin.txt (the stock client the gate drives the engine with)
 # cryptography: 44.0.3 (the lab's PKI)
+# harness: uv>=0.5 (the installers of the install-from-index job)
 aioquic>=1.2
 build>=1
 cryptography==44.0.3
@@ -23,4 +24,5 @@ pytest-xdist>=3
 requests[socks]>=2.31
 ruff>=0.6
 tzdata>=2024.1
+uv>=0.5
 websockets>=13

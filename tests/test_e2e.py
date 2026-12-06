@@ -175,14 +175,14 @@ def test_e9_linux_build_prefs_omits_windows_sandbox_key(monkeypatch):
 
 @pytest.mark.e2e
 def test_e9b_windows_build_prefs_follows_the_desktop_that_was_created(monkeypatch):
-    """E9b (B172, 2026-08-24; inverted 2026-09-20): the two sandbox keys
-    follow the FACT that a hidden desktop exists, never the platform.
+    """E9b (B172, 2026-08-24; inverted 2026-09-20; rewritten for the core that writes no sandbox pref): a hidden desktop adds no security.sandbox.* pref,
+    with or without the desktop: the sandbox levels are Firefox 159's own defaults, content 9 (browser/app/profile/firefox.js:1701) and GPU 2 on Windows
+    (modules/libpref/init/StaticPrefList.yaml:18839-18847), which the core does not write.
 
     Until 2026-09-20 ``make_virtual_display()`` returned None on Windows
-    (the binary cloaked its own window) and this test pinned the keys
-    ABSENT there. Now Windows creates a Win32 desktop the browser is
-    spawned on, so with ``headless=True`` the keys must be present - and
-    with ``headless=False``, where no desktop is created, still absent.
+    (the binary cloaked its own window). Now Windows creates a Win32 desktop
+    the browser is spawned on, and with ``headless=True`` AND with
+    ``headless=False`` the core writes no sandbox key.
     What has not changed is the shape B172 fixed: ``virtual_display`` is
     read off ``self._virtual_display`` AFTER ``_resolve_headless()`` ran,
     not guessed from ``headless and platform=="win32"`` before it.
@@ -206,16 +206,16 @@ def test_e9b_windows_build_prefs_follows_the_desktop_that_was_created(monkeypatc
     hidden._resolve_headless()
     assert hidden._virtual_display is not None, "the desktop was not wired up"
     prefs = hidden._build_prefs()
-    assert prefs["security.sandbox.gpu.level"] == 0
-    assert prefs["security.sandbox.content.level"] == 4
+    # The core writes no security.sandbox.* pref: the sandbox is Firefox's own, at its retail default (content level 9 in browser/app/profile/firefox.js:1701,
+    # GPU level 2 in modules/libpref/init/StaticPrefList.yaml:18839-18847, Firefox 159 tag), and the hidden desktop is made to fit it (invisible_core._headless).
+    assert [k for k in prefs if k.startswith("security.sandbox.")] == []
     assert "zoom.stealth.cloak_windows" not in prefs
 
     headed = InvisiblePlaywright(timezone="America/New_York", seed=42, headless=False)
     headed._resolve_headless()
     assert headed._virtual_display is None
     prefs = headed._build_prefs()
-    assert "security.sandbox.gpu.level" not in prefs
-    assert "security.sandbox.content.level" not in prefs
+    assert [k for k in prefs if k.startswith("security.sandbox.")] == []
 
 
 @pytest.mark.e2e

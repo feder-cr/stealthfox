@@ -65,6 +65,10 @@ def cross_site_loop():
     """a.test/top -> b.test/mid -> a.test/leaf, plus a same-site frame page and the reports the pages send."""
     reports = []
     routes = {}
+    # A knob for the tests that need a slow answer: `hold["pageshow_s"] = n` makes the server keep the response of the NEXT
+    # `/report/pageshow` for n seconds after it recorded the report (the report is in `reports` at once, the fetch of the page is
+    # still in flight). It is used once, by the first report that finds it, and the knob is gone.
+    hold = {}
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 5
@@ -77,6 +81,8 @@ def cross_site_loop():
             host = (self.headers.get("Host") or "").split(":")[0]
             if url.path.startswith("/report"):
                 reports.append({"host": host, "path": url.path, "query": parse_qs(url.query)})
+                if url.path == "/report/pageshow" and hold.get("pageshow_s"):
+                    time.sleep(hold.pop("pageshow_s"))
                 body, ctype = b"ok", "text/plain"
             elif url.path in routes:
                 body, ctype = routes[url.path](host).encode(), "text/html; charset=utf-8"
@@ -117,8 +123,11 @@ def cross_site_loop():
     for n in range(0, 14):
         routes["/deep%d" % n] = (lambda n: lambda host: "<!doctype html><title>deep%d</title><iframe id=\"f\" src=\"%s\"></iframe>" % (n, at(host, "/deep%d" % (n + 1))))(n)
     # a page that reports each time it is shown, and whether it came out of the back-forward cache
+    # (`window.__sent` is the report's own request: it settles when the response has been read, so a test can wait for the
+    # request to be over; a page left with a request in flight is not put in the back-forward cache)
     routes["/shown"] = lambda host: ("<!doctype html><title>shown</title><script>addEventListener('pageshow', e => "
-                                     "fetch('/report/pageshow?persisted=' + e.persisted + '&top=' + (window === top)))</script>")
+                                     "{ window.__sent = fetch('/report/pageshow?persisted=' + e.persisted + '&top=' + (window === top))"
+                                     ".then(r => r.text()) })</script>")
     routes["/top-shown"] = lambda host: ('<!doctype html><title>top-shown</title><iframe id="b" src="%s"></iframe>' % at("b.test", "/shown"))
     # a page and one iframe of another site, named, with nothing else in it
     routes["/one-iframe"] = lambda host: ('<!doctype html><title>one</title><iframe id="f" name="f" src="%s"></iframe>' % at("b.test", "/plain"))
@@ -126,7 +135,7 @@ def cross_site_loop():
     try:
         yield {"top": at("a.test", "/top"), "one_iframe": at("a.test", "/one-iframe"), "deep": at("a.test", "/deep0"), "top_shown": at("a.test", "/top-shown"), "mid": at("b.test", "/mid"), "leaf": at("a.test", "/leaf"),
                "same_site": at("a.test", "/same-site"), "plain": at("a.test", "/plain"),
-               "reports": reports, "origin_mid": "http://b.test:%d" % port, "origin_top": "http://a.test:%d" % port}
+               "reports": reports, "hold": hold, "origin_mid": "http://b.test:%d" % port, "origin_top": "http://a.test:%d" % port}
     finally:
         server.shutdown()
         server.server_close()
@@ -457,16 +466,49 @@ def test_content_frame_of_an_iframe_nested_too_deep_is_none(page, cross_site_loo
         owner.dispose()
 
 
+def _leave_the_top_and_come_back(page, loop, leave_on):
+    """Show the page with the frame of another site, leave it, go back, and wait for the frame's persisted pageshow.
+
+    `leave_on` is the condition the sequence waits for before it leaves the page:
+      "finished"  the request that the frame's pageshow sent is over (`window.__sent` of the frame settled). The frame's load
+                  group is empty, so Firefox may put the page in the back-forward cache. This is the sequence of the test.
+      "recorded"  the server has recorded the report. The response is still on its way, the fetch is still in the frame's load
+                  group, and Firefox refuses the cache for a page left like that (BFCacheStatus::REQUEST,
+                  CanonicalBrowsingContext::AllowedInBFCache): both reports then come with persisted=false. Stock Firefox does
+                  the same; the product never promised the cache for a page left with a request in flight. This was the old
+                  sequence of the test, and with a server that is slow to answer it never passes."""
+    assert leave_on in ("finished", "recorded")
+    page.goto(loop["top_shown"], wait_until="load")
+    assert wait_for(page, lambda: any(r["path"] == "/report/pageshow" for r in loop["reports"]))
+    if leave_on == "finished":
+        # the frame of b.test has sent its report (the server recorded it, so `__sent` is set); wait until that request is over
+        assert wait_for(page, lambda: any("/shown" in f.url for f in page.frames))
+        shown = next(f for f in page.frames if "/shown" in f.url)
+        assert shown.evaluate("window.__sent.then(() => 1)") == 1
+    page.goto(loop["plain"], wait_until="load")
+    page.go_back(wait_until="load")
+    assert wait_for(page, lambda: any(r["path"] == "/report/pageshow" and r["query"]["persisted"] == ["true"] and
+                                      r["query"]["top"] == ["false"] for r in loop["reports"])), loop["reports"]
+
+
 @pytest.mark.e2e
 def test_oop_frame_comes_out_of_the_back_forward_cache_with_the_top(page, cross_site_loop):
     """What the engine does, not the product: the document of a frame in another process is shown again, persisted,
-    when the top comes back from the cache (step 8.3 relies on it)."""
-    page.goto(cross_site_loop["top_shown"], wait_until="load")
-    assert wait_for(page, lambda: any(r["path"] == "/report/pageshow" for r in cross_site_loop["reports"]))
-    page.goto(cross_site_loop["plain"], wait_until="load")
-    page.go_back(wait_until="load")
-    assert wait_for(page, lambda: any(r["path"] == "/report/pageshow" and r["query"]["persisted"] == ["true"] and
-                                      r["query"]["top"] == ["false"] for r in cross_site_loop["reports"])),         cross_site_loop["reports"]
+    when the top comes back from the cache (step 8.3 relies on it). The top is left when the request of the frame's
+    pageshow report is over, not when the server has recorded it (`_leave_the_top_and_come_back`)."""
+    _leave_the_top_and_come_back(page, cross_site_loop, "finished")
+
+
+@pytest.mark.e2e
+def test_oop_frame_comes_out_of_the_back_forward_cache_when_the_report_is_slow(page, cross_site_loop):
+    """The same sequence with a server that keeps the first pageshow report's response for 2 s after it recorded it.
+
+    The case of the old sequence: it left the top as soon as the server had recorded the report (`leave_on="recorded"`),
+    while the fetch was still in the frame's load group, and the page was not cached (both reports persisted=false).
+    That sequence with this knob is the RED case of this test: it cannot be run on this PC, it runs on GitHub, and
+    the candidate runs this test with `leave_on="finished"`, which waits for the request to be over and is green."""
+    cross_site_loop["hold"]["pageshow_s"] = 2.0
+    _leave_the_top_and_come_back(page, cross_site_loop, "finished")
 
 
 @pytest.mark.e2e
