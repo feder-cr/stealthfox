@@ -1,0 +1,12 @@
+{
+  "gdb-core.FSBroker14298.14187.1796087906.txt": {
+    "source": "run 46539190316 of oss-invisible/firefox_antidetect_patch, job 142310624770 (wrapper.e2e.ab_oracle), crash/firefox-70-again/09-63-1.5-ab-visit/",
+    "sha256": "a84ad75b5688dd306aed1d4a059d4a51a1117e8497cff0a061090373fab95b08"
+  },
+  "ci_mozilla_defects.py.txt": {
+    "source": "oss-invisible/core scripts/ci_mozilla_defects.py",
+    "core_main_sha": "882eed52ae1776c570053eb772c068206207cac8",
+    "last_commit": "3946b2679d3faee0c6b748d9d941db69945bcada",
+    "sha256": "256908b42bb7ccdfa119eb3d5b57b4ee0c6747fcc646f14dd6f09f0c5af3a98d"
+  }
+}

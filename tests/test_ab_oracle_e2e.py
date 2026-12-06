@@ -1,4 +1,4 @@
-"""Same seed, same bytes: the published firefox-68 engine against itself (the control) and, with a candidate, against the candidate, on this machine.
+"""Same seed, same bytes: the published engine (the one of the published set) against itself (the control) and, with a candidate, against the candidate, on this machine.
 
 scripts/ci_ab_oracle.py runs the host gate's dump (the page of scripts/host_gate, every API a page reads) over the persona seeds of ci/persona-seeds.json, each at its own
 DPR. Like the network and host oracles, it has two modes, told by whether there is a candidate:
@@ -11,8 +11,8 @@ DPR. Like the network and host oracles, it has two modes, told by whether there 
   (fetched the way the core fetches an engine: the release's seal.json and the archive checked against it) against the candidate. If the A/A is broken the A/B is not run. AB_ORACLE_SEED_SET=final and
   AB_ORACLE_SHARD=i/n run the 20 seeds that reach every value of every dimension, split over n jobs.
 
-The only differences either comparison lets through are the `noise` entries of scripts/host_gate/exceptions.json and the diag. keys. The verdict is the pytest result; the files (dump-68.json,
-dump-68-again.json, diff-a-a.json and, with a candidate, dump-candidate.json and diff.json) and the log are the evidence.
+The only differences either comparison lets through are the `noise` entries of scripts/host_gate/exceptions.json and the diag. keys. The verdict is the pytest result; the files (dump-<N>.json for the tag of the published set,
+dump-<N>-again.json, diff-a-a.json and, with a candidate, dump-candidate.json and diff.json) and the log are the evidence.
 
 Two more things the comparison cannot say are held here (`_check_ab_visit_and_poison`). The oracle's dumps carry the ab. leaves (scripts/ci_host_gate.py): the poison probe of the page on every
 seed and, on seeds 0 and 63, the extra visit of every realm and window a page can make; seed 63 must differ from seed 0 on at least AB_CONTROL_MIN of them (the count is in ab-control.json and the log).
@@ -91,7 +91,7 @@ def _check_ab_visit_and_poison(out: Path, candidate: bool) -> None:
     any A/B), and seed 63 reads other values than seed 0 (the control of the ab leaves; the measured count goes to ab-control.json and the log).
     On a poisoned host (the gate's leg: AB_ORACLE_POISON=1) the poison is in force, the negative control of stock Firefox read it, and neither
     engine read any of it: its dumps hold the identity the core declares."""
-    published = out / "dump-68.json"
+    published = out / ab.dump_name(ab.default_tag())
     dumps = [("the published engine", published)] + ([("the candidate", out / "dump-candidate.json")] if candidate else [])
     problems = []
     for name, path in dumps:
@@ -171,11 +171,12 @@ def test_the_published_engine_repeats_itself_and_the_candidate_gives_the_same_by
     assert sorted(control["relaunch"]) == sorted(ab.visit_name(*key) for key in ab.relaunch_visits(visits)), "seed 0 is launched twice on one profile, whichever shard has it"
     _check_what_every_launch_left(out, candidate)
     _check_ab_visit_and_poison(out, candidate)
+    tag = ab.default_tag()
     names = sorted(p.name for p in out.glob("*.json") if not p.name.startswith("poison-"))
     if candidate:
         diff = json.loads((out / "diff.json").read_text(encoding="utf-8"))
         assert diff["verdict"] == "green" and diff["differences"] == [] and diff["problems"] == []
         assert len(diff["visits"]) >= 1 and len(diff["compared"]) == len(diff["visits"]), "every visit asked for is compared: %s" % diff["visits"]
-        assert names == ["ab-control.json", "diff-a-a.json", "diff.json", "dump-68-again.json", "dump-68.json", "dump-candidate.json"]
+        assert names == sorted(["ab-control.json", "diff-a-a.json", "diff.json", ab.again_name(tag), ab.dump_name(tag), "dump-candidate.json"])
     else:
-        assert names == ["ab-control.json", "diff-a-a.json", "dump-68-again.json", "dump-68.json"]
+        assert names == sorted(["ab-control.json", "diff-a-a.json", ab.again_name(tag), ab.dump_name(tag)])

@@ -14,7 +14,11 @@ import copy
 import datetime
 import inspect
 import json
+import ntpath
+import posixpath
 import shutil
+import sysconfig
+import types
 import os
 import re
 import sys
@@ -24,6 +28,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ci_ab_host as host  # noqa: E402
+from _ab_host_declared import GFXTEST_ROW, gfxtest_rows  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -60,7 +65,7 @@ def judge(a, b, **kw):
 
 
 def expected():
-    return host.load_expected()
+    return gfxtest_rows()
 
 
 def fake_engine(root, package, payload=b"engine bytes"):
@@ -239,11 +244,39 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 # -
 # The declared differences.
 
-def test_the_declared_difference_is_the_gfxtest_of_linux_by_kind_and_there_is_one_only():
-    entries = expected()
-    assert [(e["id"], e["os"], e["category"], e["name"]) for e in entries] == [("gfxtest-69", "linux", "proc", "gfxtest")]
-    assert "0e896e4ee1" in entries[0]["reason"] and "GfxInfo.cpp:55" in entries[0]["reason"]
-    assert len(entries) <= 1, "the list of declared differences may only shrink"
+#: The host only rows of the A/B of Linux (candidate run 47107160488, tests/data/ab_host_linux/diff-47107160488.json): 104 leaves, the same in each of its 5 seeds.
+HOST_ONLY_LINUX_ROWS = 104
+
+
+def test_the_file_declares_the_seven_of_the_real_window_the_three_of_the_hidden_desktop_the_one_of_the_host_by_hand_and_the_host_only_rows_of_linux_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
+    everything = host.load_expected()
+    rows = [r for r in everything if r["os"] == "windows"]
+    linux = [r for r in everything if r["os"] == "linux"]
+    host_only_reason = "host only: our firefox.exe differs from retail's in its resources (Nightly branding); no page reads them"
+    assert len(rows) == 11 and {r["reason"] for r in rows} == {"real window, decided 01/12", "hidden desktop", host_only_reason}
+    assert {r["os"] for r in everything} == {"windows", "linux"} and len(everything) == 11 + HOST_ONLY_LINUX_ROWS and len(linux) == HOST_ONLY_LINUX_ROWS
+    assert {r["reason"] for r in linux} == {"host only"}, "the published engine is the 70, which does not spawn gfxtest: the Linux rows are the host only ones, derived by scripts/ci_ab_retail.py host-only"
+    window = [r for r in rows if r["reason"] == "real window, decided 01/12"]
+    hidden = [r for r in rows if r["reason"] == "hidden desktop"]
+    by_hand = [r for r in rows if r["reason"] == host_only_reason]
+    host_only = [r for r in everything if r["reason"] == "host only"]
+    assert (len(window), len(hidden), len(by_hand), len(host_only)) == (7, 3, 1, HOST_ONLY_LINUX_ROWS), "7 + 3 + 1 Windows, plus the Linux host only rows: the count of each reason is pinned, so a row cannot be added under a reason in silence"
+    assert {(r["published"], r["candidate"]) for r in window} == {("absent", "present")} and sorted(r["category"] for r in window) == ["file"] * 6 + ["proc"]
+    assert all(r["source"]["run_id"] == "46900013043" and len(r["source"]["xul_sha256"]) == 64 and r["source"]["capture"].endswith("footprint-windowed/2026-12-02/footprint-retail.json") for r in window)
+    assert sorted((r["name"], r["published"], r["candidate"]) for r in hidden) == sorted([
+        ("c:\\windows\\system32\\msctfmonitor.dll", "absent", "present"), ("c:\\windows\\system32\\msutb.dll", "absent", "present"),
+        ("<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations", "present", "absent")])
+    assert all(r["category"] == "file" and r["source"]["run_id"] == "46903007316" and len(r["source"]["xul_sha256"]) == 64
+               and r["source"]["capture"].endswith("footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json") for r in hidden)
+    # the one row declared BY HAND (not derived: scripts/ci_ab_retail.py derive refuses a path that retail windowed does not read): the resources of our own firefox.exe, in the folder the engine is staged in
+    (mun,) = by_hand
+    assert (mun["category"], mun["name"], mun["published"], mun["candidate"]) == ("file", "<engine>\\systemresources\\firefox.exe.mun", "absent", "present"), "the leaf is the normalised one (host.normalise_leaf), absent in the published engine"
+    assert host.normalise_leaf("d:\\a\\_temp\\ab-host\\engine\\systemresources\\firefox.exe.mun") == mun["name"]
+    assert "by hand" in mun["source"]["declared"] and mun["source"]["ours"]["run_id"] == "46941424205"
+    assert {(c["run_id"], c["launches_with_it"]) for c in mun["source"]["retail"]} == {("46900013043", "0/3"), ("46903007316", "0/3")}, "retail reads it 0 times in 3 launches in both captures"
+    assert {r["source"]["xul_sha256"] for r in rows} == {"fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29"}, "the same retail xul.dll in both captures"
+    assert not {r["name"] for r in rows} & {"c:\\windows\\fonts"}, "the fonts folder is opened as retail opens it: nothing to declare"
+    assert [(e["id"], e["os"], e["category"], e["name"]) for e in expected()] == [("gfxtest-69", "linux", "proc", "gfxtest")]
 
 
 def test_the_declared_gfxtest_difference_passes_in_an_a_b():
@@ -674,10 +707,35 @@ def test_a_windows_kind_that_is_gone_from_the_candidate_is_red_by_its_command_li
     assert report["verdict"] == "red" and {d["leaf"] for d in report["differences"]} == {"proc.utility/sandboxingKind=1/notForBrowser"}
 
 
+def etw_open(pid, name):
+    return ('<Event %s><System><Provider Name="Microsoft-Windows-Kernel-File"/><EventID>12</EventID><Execution ProcessID="%d" ThreadID="7"/></System>'
+            '<EventData><Data Name="Irp">0x1</Data><Data Name="FileName">%s</Data></EventData></Event>' % (NS, pid, name))
+
+
 def etw(*events):
-    body = "".join('<Event %s><System><Provider Name="Microsoft-Windows-Kernel-File"/><EventID>12</EventID><Execution ProcessID="%d" ThreadID="7"/></System>'
-                   '<EventData><Data Name="Irp">0x1</Data><Data Name="FileName">%s</Data></EventData></Event>' % (NS, pid, name) for pid, name in events)
-    return "<Events>%s</Events>" % body
+    return "<Events>%s</Events>" % "".join(etw_open(pid, name) for pid, name in events)
+
+
+def device_path(path):
+    """A drive path as the system names it in a Kernel-Process event (a device path)."""
+    return "\\Device\\HarddiskVolume3" + path[2:]
+
+
+def etw_start(pid, ppid, image):
+    """Kernel-Process event 1 (ProcessStart): the image is a device path, as the system writes it."""
+    return ('<Event %s><System><Provider Name="Microsoft-Windows-Kernel-Process"/><EventID>1</EventID><Execution ProcessID="4" ThreadID="8"/></System>'
+            '<EventData><Data Name="ProcessID">%d</Data><Data Name="CreateTime">2026-11-26T10:00:00.0Z</Data><Data Name="ParentProcessID">%d</Data>'
+            '<Data Name="ImageName">%s</Data></EventData></Event>' % (NS, pid, ppid, device_path(image)))
+
+
+def etw_life(tree_xml, opens):
+    """The session XML of a machine whose tree is `tree_xml` (the 4688 of the audit): each process starts where the audit says, its opens follow its start, the rest come last."""
+    rest, out = list(opens), []
+    for e in host.parse_audit_events("\n".join(tree_xml)):
+        out.append(etw_start(e["pid"], e["ppid"], e["image"]))
+        out += [etw_open(*o) for o in rest if o[0] == e["pid"]]
+        rest = [o for o in rest if o[0] != e["pid"]]
+    return "<Events>%s</Events>" % "".join(out + [etw_open(*o) for o in rest])
 
 
 def test_the_etw_file_events_are_read_for_the_processes_of_the_tree_only(tmp_path):
@@ -721,8 +779,9 @@ def logman_list(sessions):
 class FakeTools:
     """`_tool` of a Windows machine: the audit, the registry, the Security log, logman and tracerpt, with a record of what was asked."""
 
-    def __init__(self, work, tree, files, canaries=("start", "end"), still_listed=0, list_failures=0):
+    def __init__(self, work, tree, files, canaries=("start", "end"), still_listed=0, list_failures=0, session=None):
         self.work, self.tree, self.files, self.canaries, self.calls = work, tree, files, canaries, []
+        self.session = session  # the events of the session as the test writes them (the starts, the opens, the stops); None: a start for every process of the audit, its opens after it
         self.list_failures = list_failures  # the first reads of the list fail with 4200 (ERROR_WMI_GUID_NOT_FOUND)
         self.sessions, self.still_listed, self.stopped = {}, still_listed, {}  # a stopped session is listed `still_listed` more times, then gone
 
@@ -758,7 +817,8 @@ class FakeTools:
             return "\n".join(self.tree)
         if tool == "tracerpt":
             mine = [(os.getpid(), str(p)) for p in sorted(self.work.glob("canary-*")) if any(c in p.name for c in self.canaries)]
-            Path(argv[argv.index("-o") + 1]).write_text(etw(*(self.files + mine)), encoding="utf-8")
+            text = etw_life(self.tree, self.files + mine) if self.session is None else "<Events>%s</Events>" % "".join(self.session + [etw_open(*m) for m in mine])
+            Path(argv[argv.index("-o") + 1]).write_text(text, encoding="utf-8")
             Path(argv[argv.index("-summary") + 1]).write_text("Events Lost: 0\n", encoding="utf-8")
         return ""
 
@@ -801,6 +861,114 @@ def test_the_windows_trace_is_red_for_a_process_it_has_no_file_of(tmp_path, monk
     trace, _fake = a_windows_run(tmp_path, monkeypatch, [f for f in TREE_FILES if f[0] != 107])
     got = trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None)
     assert got["problems"] == ["the file trace holds no open of the process(es) 107"]
+
+
+# -
+# Every open is attributed to the life of its process in the same stream (run 46058507264: Windows hands a pid that ended to the next process, and the opens of the oracle's own
+# `logman` and `wevtutil` were counted as a pingsender's and a tab's).
+
+LOGMAN = "C:\\Windows\\System32\\logman.exe"
+WEVTUTIL = "C:\\Windows\\System32\\wevtutil.exe"
+XUL = "C:\\lab\\ff\\xul.dll"
+WEVTAPI = "C:\\Windows\\System32\\wevtapi.dll"
+LIFE_ROOT = audit(10, 100, 1, FIREFOX, '"%s" -profile "D:\\t\\p"' % FIREFOX)
+LIFE_PINGSENDER = audit(11, 2764, 100, FIREFOX, '"%s" --backgroundtask pingsender' % FIREFOX)
+LIFE_TAB = audit(12, 102, 100, FIREFOX, '"%s" -contentproc --channel="100.1.2" -isForBrowser -prefsHandle 9 tab' % FIREFOX)
+LOGMAN_OPENS = [LOGMAN, "C:\\Windows\\System32\\pla.dll", WEVTAPI]
+
+
+def a_finished_run(tmp_path, monkeypatch, tree, session):
+    monkeypatch.setattr(host, "_tool", FakeTools(tmp_path, tree, [], session=session))
+    trace = host.WindowsTrace(tmp_path)
+    trace.start()
+    got = trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None)
+    trace.cleanup()
+    return trace, got
+
+
+def a_pid_that_was_the_logman_of_the_oracle_and_then_a_pingsender():
+    """Run 46058507264: pid 2764 was `logman query -ets` (before the root), then the `firefox --backgroundtask pingsender` of the tree."""
+    return ([etw_start(2764, os.getpid(), LOGMAN)] + [etw_open(2764, n) for n in LOGMAN_OPENS] + [etw_stop(2764, 0, "2026-11-26T10:00:01.0Z", "logman.exe")]
+            + [etw_start(100, 1, FIREFOX), etw_open(100, XUL), etw_start(2764, 100, FIREFOX), etw_open(2764, XUL)])
+
+
+def test_the_opens_of_a_logman_that_had_the_pid_of_a_pingsender_are_not_the_pingsenders(tmp_path, monkeypatch):
+    _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, LIFE_PINGSENDER], a_pid_that_was_the_logman_of_the_oracle_and_then_a_pingsender())
+    assert {n for p, n in got["files"] if p == 2764} == {XUL}, "only what the firefox life of the pid opened is the tree's"
+    assert got["problems"] == []
+    assert {(d["pid"], d["life"], d["file"]) for d in got["lives"]["dropped"]} == {(2764, device_path(LOGMAN), n) for n in LOGMAN_OPENS}
+    assert [(r["pid"], r["image"], r["tree"], r["opens"]) for r in got["lives"]["lives"] if r["pid"] == 2764] == [(2764, device_path(LOGMAN), False, 3), (2764, device_path(FIREFOX), True, 1)]
+
+
+def test_the_opens_of_a_wevtutil_born_with_the_pid_of_a_finished_tab_are_not_the_tabs(tmp_path, monkeypatch):
+    session = [etw_start(100, 1, FIREFOX), etw_open(100, XUL), etw_start(102, 100, FIREFOX), etw_open(102, XUL), etw_stop(102, 0, "2026-11-26T10:00:02.0Z", "firefox.exe"),
+               etw_start(102, os.getpid(), WEVTUTIL), etw_open(102, WEVTAPI)]
+    _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, LIFE_TAB], session)
+    assert {n for p, n in got["files"] if p == 102} == {XUL}
+    assert got["problems"] == []
+    assert [(d["pid"], d["file"]) for d in got["lives"]["dropped"]] == [(102, WEVTAPI)]
+    assert [e["code"] for e in got["exits"] if e["pid"] == 102] == [0], "the tab's own stop is its exit"
+
+
+def test_a_life_of_a_tool_of_the_oracle_that_is_counted_as_the_tree_is_red_and_names_it(tmp_path, monkeypatch):
+    monkeypatch.setitem(host.ORACLE_TOOLS, "wevtutil.exe", "wevtutil qe Security /c:1")
+    taken_in = audit(13, 108, 100, WEVTUTIL, "wevtutil qe Security")
+    session = [etw_start(100, 1, FIREFOX), etw_open(100, XUL), etw_start(108, 100, WEVTUTIL), etw_open(108, WEVTAPI)]
+    _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, taken_in], session)
+    assert len(got["problems"]) == 1 and "pid 108" in got["problems"][0] and "wevtutil.exe" in got["problems"][0] and "tool the oracle runs" in got["problems"][0], got["problems"]
+    assert "wevtutil qe Security /c:1" in got["problems"][0], "the command the oracle ran is named"
+
+
+def test_a_process_of_the_tree_with_no_start_in_the_session_is_red_and_names_its_pid(tmp_path, monkeypatch):
+    _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, LIFE_PINGSENDER], [etw_start(100, 1, FIREFOX), etw_open(100, XUL), etw_open(2764, XUL)])
+    assert [p for p in got["problems"] if "no life" in p and "pid 2764" in p], got["problems"]
+    assert not [p for p in got["problems"] if "tree pid 100 " in p], "the root has its life"
+    assert got["lives"]["dropped"] == [{"pid": 2764, "life": "no life seen", "file": XUL}], "its open is listed, never counted"
+    assert {p for p, _n in got["files"]} == {100}
+
+
+def test_the_starts_and_stops_of_a_session_are_lives_in_the_order_of_the_file_and_a_life_is_the_trees_by_its_pid_creator_and_image(tmp_path):
+    lives = host.Lives({7})
+    xml = tmp_path / "session.xml"
+    xml.write_text("<Events>%s</Events>" % "".join([etw_open(7, "C:\\early.dll"), etw_start(7, 1, LOGMAN), etw_open(7, "C:\\a.dll"), etw_stop(7, 3, "t", "logman.exe"),
+                                                    etw_open(7, "C:\\late.dll"), etw_start(7, 100, FIREFOX), etw_open(7, "C:\\b.dll")]), encoding="utf-8")
+    host.etw_files(xml, None, None, None, None, lives)
+    assert [(life["pid"], life["ppid"], life["base"], life["start"], life["stop"], life["code"]) for life in lives.items] == [(7, 1, "logman.exe", 2, 4, 3), (7, 100, "firefox.exe", 6, None, None)]
+    assert [(index, name) for _pid, index, name, _pos, _d in lives.opens] == [(None, "C:\\early.dll"), (0, "C:\\a.dll"), (None, "C:\\late.dll"), (1, "C:\\b.dll")]
+    right = host.parse_audit_events(audit(1, 7, 100, "D:\\other\\FIREFOX.EXE", "x"))
+    assert host.attribute_opens(lives, right)["files"] == {(7, "C:\\b.dll")}, "the image is compared by its base name, without the case"
+    for wrong in (audit(1, 7, 101, FIREFOX, "x"), audit(1, 7, 100, "C:\\lab\\ff\\plugin-container.exe", "x"), audit(1, 8, 100, FIREFOX, "x")):
+        assert host.attribute_opens(lives, host.parse_audit_events(wrong))["files"] == set()
+
+
+def test_the_tools_the_oracle_runs_are_recorded_by_their_image_name(monkeypatch):
+    monkeypatch.setattr(host, "ORACLE_TOOLS", {})
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    host._tool(["logman", "query", "-ets"])
+    host._tool(["C:\\Windows\\System32\\WevtUtil.exe", "qe", "Security"])
+    assert sorted(host.ORACLE_TOOLS) == ["logman.exe", "wevtutil.exe"] and host.ORACLE_TOOLS["logman.exe"] == "logman query -ets"
+
+
+def test_the_lives_and_the_filtered_session_are_saved_next_to_the_audit_and_a_write_that_fails_is_said_not_raised(tmp_path, monkeypatch, capsys):
+    import gzip
+
+    session = a_pid_that_was_the_logman_of_the_oracle_and_then_a_pingsender() + [etw_open(999, "C:\\unrelated.dll")]
+    _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, LIFE_PINGSENDER], session)
+    folder = tmp_path / "footprint-68.audit"
+    host.save_lives(folder, "measured", 4, got)
+    assert sorted(p.name for p in folder.iterdir()) == ["measured-4.etw.xml.gz", "measured-4.lives.json"]
+    saved = json.loads((folder / "measured-4.lives.json").read_text(encoding="utf-8"))
+    assert saved["format"] == host.LIVES_FORMAT and (saved["launch"], saved["seed"]) == ("measured", 4) and len(saved["dropped"]) == 3
+    assert [r["tree"] for r in saved["lives"] if r["pid"] == 2764] == [False, True]
+    text = gzip.open(folder / "measured-4.etw.xml.gz", "rt", encoding="utf-8").read()
+    assert text.count("pla.dll") == 1 and "unrelated.dll" not in text, "the opens of the pids of the tree, not the machine's"
+    assert text.count("<EventID>1</EventID>") == 3 and text.count("<EventID>2</EventID>") == 1, "every start and stop"
+    host.save_lives(None, "measured", 4, got)  # no folder: nothing happens
+    host.save_lives(folder, "measured", 5, None)  # nothing read: nothing happens
+    blocked = tmp_path / "file"
+    blocked.write_text("x", encoding="utf-8")
+    host.save_lives(blocked / "audit", "measured", 5, got)
+    assert "the lives of the tree could not be saved (seed 5, launch measured)" in capsys.readouterr().out
 
 
 def test_a_windows_tool_that_fails_says_so_and_is_not_an_empty_trace(tmp_path, monkeypatch):
@@ -2281,6 +2449,13 @@ def with_system(fp, per_launch):
     return fp
 
 
+def _no_declared_differences(tmp_path):
+    """A unit case hands in its own declared differences (none), never the rows of the real ci/ab-host-expected.json."""
+    path = tmp_path / "no-declared-differences.json"
+    path.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    return path
+
+
 def win(engine="firefox-68", **kw):
     return footprint(engine, platform="win32", **kw)
 
@@ -2302,7 +2477,7 @@ def test_the_ab_passes_the_other_run_of_the_68_to_the_judge(tmp_path, monkeypatc
     monkeypatch.setattr(host, "run_stock_control", lambda leg, out: {"stock": True})
     real = host.judge
     monkeypatch.setattr(host, "judge", lambda a, b, **kw: seen.update(kw) or real(a, b, **kw))
-    host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", [11, 12])
+    host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", [11, 12], expected_file=_no_declared_differences(tmp_path))
     assert seen["also_68"][0]["engine"] == "again"
 
 
@@ -2405,7 +2580,8 @@ def test_the_core_is_run_through_gdb_with_the_three_commands_and_the_build_ids_a
     gdb = [c for c in run.calls if c[0].endswith("gdb")][0]
     assert gdb[:2] == ["/usr/bin/gdb", "-batch"] and gdb[-2:] == [str(binary), str(core)]
     commands = [gdb[i + 1] for i, a in enumerate(gdb) if a == "-ex"]
-    assert commands == ["thread apply all bt", "x/s *(char**)&gMozCrashReason", "info sharedlibrary"]
+    assert len(commands) == 4 and commands[:3] == ["thread apply all bt", "x/s *(char**)&gMozCrashReason", "info sharedlibrary"], "the three, then the one that prints the whole argv"
+    assert commands[3].startswith("python exec(") and commands[3] == crash.GDB_COMMANDS[3]
     assert "Thread 1 (" in got["cores"]["backtraces"][core.name] and "MOZ_CRASH(shutdown)" in got["cores"]["backtraces"][core.name]
     ids = got["cores"]["build_ids"][core.name]
     assert ids["binary"] == "Build ID: abc123" and ids["libxul"] == "Build ID: abc123" and "deadbeef" in ids["core"]
@@ -3264,15 +3440,60 @@ def test_run_stock_says_its_phases_from_the_trace_to_the_result_and_the_subproce
     assert "crash.run_tree(" in source and "sys.stdout.write(done.stdout)" in source, "its output is run_tree's files, printed on the output of the oracle: the phases are in the log"
 
 
-def test_a_stock_process_that_stands_still_is_a_broken_control_that_names_its_last_phase_within_the_limit_and_the_log_keeps_what_it_said(tmp_path, capsys, monkeypatch):
+class _ClockOfTheStockControl:
+    """The clock `run_tree` reads for the stock control, standing still until the stand-in has said `evaluate begin` and running from then on.
+
+    The limit of the real control counts from the launch of its process (`run_tree` starts its clock at `Popen`), and that is right for it: a Firefox that starts and answers takes
+    seconds. A stand-in that a loaded machine starts late has not said a phase when 2 s of the real clock are gone, and the message then says "no phase had been said", which is
+    true and is not what this test is about. With this clock the 2 s are counted from the phase: the precondition is the phase being said (read from the file `run_tree` keeps),
+    and the result under test is the kill and the message that names it. `delay` in the test is how late the stand-in is: it passes in the host's time, not in this clock's.
+    Only `monotonic` is this clock's; the rest of `time` is the real one."""
+
+    def __init__(self, stdout_path):
+        self.stdout_path = stdout_path
+        self.ran_from = None
+
+    def _the_phase_was_said(self):
+        try:
+            return "stock phase evaluate begin at" in self.stdout_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+
+    def monotonic(self):
+        import time
+
+        if self.ran_from is None:
+            if not self._the_phase_was_said():
+                return 0.0
+            self.ran_from = time.monotonic()
+        return time.monotonic() - self.ran_from
+
+    def __getattr__(self, name):
+        import time
+
+        return getattr(time, name)
+
+
+#: `delay`: how long the stand-in takes before it says its first phase. 0 is the machine at rest; 3 is the forced case: longer than the 2 s of the limit, so a clock that begins at
+#: `Popen` has run out before any phase exists.
+@pytest.mark.parametrize("delay", [0, 3])
+@pytest.mark.timeout(120, method="thread")
+def test_a_stock_process_that_stands_still_is_a_broken_control_that_names_its_last_phase_within_the_limit_and_the_log_keeps_what_it_said(tmp_path, capsys, monkeypatch, delay):
     import time
 
+    import ci_crash_evidence as crash
+
+    def clock_of(path):
+        monkeypatch.setattr(crash, "time", _ClockOfTheStockControl(Path(path).with_suffix(".tree") / "run-tree.stdout"))
+
     script = ("import sys, time, datetime\n"
+              "time.sleep(%s)\n" % delay +
               "print('stock phase launch at', datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), flush=True)\n"
               "print('stock phase evaluate begin at', datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'), flush=True)\n"
               "time.sleep(60)\n")
     out = tmp_path / "footprint-stock.json"
     began = time.monotonic()
+    clock_of(out)
     rc = host.run_stock_subprocess("windows-x86_64", out, limit_s=2, command=[sys.executable, "-u", "-c", script])
     assert time.monotonic() - began < 20 and rc == 0
     document = host.read_json(out)
@@ -3285,7 +3506,11 @@ def test_a_stock_process_that_stands_still_is_a_broken_control_that_names_its_la
     monkey_out = tmp_path / "o"
     monkey_out.mkdir()
     real = host.run_stock_subprocess
-    monkeypatch.setattr(host, "run_stock_subprocess", lambda leg, path: real(leg, path, limit_s=2, command=[sys.executable, "-u", "-c", script]))
+    def run_late_stand_in(leg, path):
+        clock_of(path)
+        return real(leg, path, limit_s=2, command=[sys.executable, "-u", "-c", script])
+
+    monkeypatch.setattr(host, "run_stock_subprocess", run_late_stand_in)
     assert host.run_stock_control("windows-x86_64", monkey_out) is None
     printed = capsys.readouterr().out
     assert "FAIL stock control: the stock control did not end within 2 s" in printed and "BROKEN CONTROL: the stock control did not run to the end" in printed
@@ -3742,4 +3967,585 @@ def test_a_read_of_the_list_that_fails_after_stop_is_read_again_until_the_sessio
     fake.list_failures = 10 ** 9
     with pytest.raises(host.TraceError, match="could not be read in 1 s after `logman stop`, the last error: logman query -ets failed with 0x80071068"):
         trace2._stop_session(clock.sleep, clock.now, 1.0)
+
+
+
+# -
+# Each side's own install folder is that side's own package (engine final candidate, run 46227711139, Linux: the same read of the branding of the core, in the folder each side's core is installed in).
+
+PUBLISHED_INSTALL = "/srv/ci/work/_temp/published-set/lib/python3.11/site-packages"
+CANDIDATE_INSTALL = "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages"
+BRANDING = "invisible_core/branding/official/branding.zip"
+SIDES = {"published": PUBLISHED_INSTALL, "candidate": CANDIDATE_INSTALL}
+
+
+def a_side_context(monkeypatch, tmp_path, install):
+    """The Context `_context` makes in the python of a side whose packages are installed in `install` (sysconfig says so), launching /e/firefox."""
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *args, **kwargs: {"purelib": install, "platlib": install})
+    return host._context("/e/firefox", False, tmp_path)
+
+
+def a_side_footprint(engine, ctx, touched):
+    """The footprint of a side that touched `touched` besides FILES: the host paths the classifier leaves, as the run records them."""
+    fp = footprint(engine)
+    found, ours = host.classify_paths(list(FILES) + list(touched), ctx)
+    for seed in fp["seeds"]:
+        seed["files"], seed["ours"] = found, ours
+    return fp
+
+
+@pytest.mark.parametrize("side", ["published", "candidate"])
+def test_the_branding_of_the_core_each_side_reads_in_its_own_install_folder_is_its_own_package(monkeypatch, tmp_path, side):
+    ctx = a_side_context(monkeypatch, tmp_path, SIDES[side])
+    assert host.classify(SIDES[side] + "/" + BRANDING, ctx) == ("package", BRANDING)
+    assert host.classify_paths([SIDES[side] + "/" + BRANDING], ctx) == ([], {"package": 1})
+
+
+def test_the_pair_of_the_run_is_no_difference_when_each_side_is_judged_in_its_own_install_folder(monkeypatch, tmp_path):
+    a = a_side_footprint("firefox-70", a_side_context(monkeypatch, tmp_path, PUBLISHED_INSTALL), [PUBLISHED_INSTALL + "/" + BRANDING])
+    b = a_side_footprint("candidate", a_side_context(monkeypatch, tmp_path, CANDIDATE_INSTALL), [CANDIDATE_INSTALL + "/" + BRANDING])
+    report = judge(a, b, expected=[])
+    assert report["verdict"] == "green", report["problems"]
+    assert report["differences"] == [] and [s["ours"] for s in a["seeds"]] == [{"package": 1}, {"package": 1}] == [s["ours"] for s in b["seeds"]]
+
+
+@pytest.mark.parametrize("side,path", [
+    ("candidate", PUBLISHED_INSTALL + "/" + BRANDING),                # the other side's install folder
+    ("published", CANDIDATE_INSTALL + "/" + BRANDING),
+    ("published", "/srv/ci/work/_temp/published-set/lib/python3.11/os.py"),   # the python's own library, outside the folder packages are installed in
+    ("candidate", CANDIDATE_INSTALL + "-other/" + BRANDING),          # a sibling folder that only starts with the same text
+    ("candidate", "/etc/machine-id"),                                 # a path of the host, declared nowhere
+])
+def test_a_path_outside_the_side_s_own_install_folder_stays_a_host_path_and_a_difference(monkeypatch, tmp_path, side, path):
+    a_ctx = a_side_context(monkeypatch, tmp_path, PUBLISHED_INSTALL)
+    b_ctx = a_side_context(monkeypatch, tmp_path, CANDIDATE_INSTALL)
+    own = {"published": PUBLISHED_INSTALL, "candidate": CANDIDATE_INSTALL}
+    a = a_side_footprint("firefox-70", a_ctx, [own["published"] + "/" + BRANDING] + ([path] if side == "published" else []))
+    b = a_side_footprint("candidate", b_ctx, [own["candidate"] + "/" + BRANDING] + ([path] if side == "candidate" else []))
+    report = judge(a, b, expected=[])
+    assert report["verdict"] == "red", "a read of %s by the %s side is nobody's package" % (path, side)
+    assert {d["leaf"] for d in report["differences"]} == {"file." + path}
+
+
+def test_the_install_folders_of_a_process_are_where_its_python_installs_packages_with_the_real_folder_too(monkeypatch, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *args, **kwargs: {"purelib": str(real), "platlib": str(real / ".." / "real")})
+    assert str(real) in host.install_folders() and os.path.realpath(str(real / ".." / "real")) in host.install_folders()
+    assert host.install_folders() <= {sysconfig.get_paths()["purelib"], os.path.realpath(sysconfig.get_paths()["purelib"]), sysconfig.get_paths()["platlib"],
+                                      os.path.realpath(sysconfig.get_paths()["platlib"])}
+
+
+def test_the_row_of_the_graphics_probe_is_stale_when_the_published_engine_no_longer_spawns_it_and_the_file_declares_nothing():
+    without = {k: n for k, n in KINDS.items() if k != "gfxtest"}
+    a, b = footprint("firefox-70", kinds=without), a_candidate_without_gfxtest()
+    report = judge(a, b, expected=expected())
+    assert report["verdict"] == "red" and report["stale"] == ["gfxtest-69"] and report["declared"] == [] and report["differences"] == []
+    assert report["problems"] == ["the declared difference 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
+    again = judge(a, b, expected=host.load_expected())
+    assert "gfxtest" not in {r["name"] for r in host.load_expected()} and again["declared"] == [] and again["differences"] == [], "the file declares nothing about the graphics probe"
+    assert again["stale"] == [r["id"] for r in host.load_expected() if r["os"] == "linux"], "what the file declares for Linux is the host only rows, and a run without their paths says each is stale: the graphics probe is not among them"
+
+
+# -
+# The declared difference in the other direction (the published engine does not have it, the candidate does), and the `file` rows by leaf.
+
+GPU_ROW = {"id": "gpu-windowed", "os": "linux", "category": "proc", "name": "gpu", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"}
+WIN_FILE_ROWS = [
+    {"id": "file-dwmapi", "os": "windows", "category": "file", "name": "c:\\windows\\system32\\dwmapi.dll", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"},
+    {"id": "file-mun", "os": "windows", "category": "file", "name": "<engine>\\systemresources\\firefox.exe.mun", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"},
+]
+RUN_TEMP_MUN = "d:\\a\\_temp\\ab-host\\engine\\systemresources\\firefox.exe.mun"
+DWMAPI = "c:\\windows\\system32\\dwmapi.dll"
+WITHOUT_GPU = {k: n for k, n in KINDS.items() if k != "gpu"}
+
+
+def windows_with_window_files(*extra):
+    return windows_footprints(candidate_files=WIN_FILES + list(extra))
+
+
+def test_a_declared_proc_the_published_engine_lacks_and_the_candidate_has_passes_in_an_a_b():
+    report = judge(footprint("firefox-70", kinds=WITHOUT_GPU), footprint("candidate"), expected=[GPU_ROW])
+    assert report["verdict"] == "green", report["problems"]
+    assert [d["leaf"] for d in report["declared"]] == ["proc.gpu", "proc.gpu"] and report["stale"] == []
+    assert judge(footprint("firefox-70", kinds=WITHOUT_GPU), footprint("candidate"), expected=[])["verdict"] == "red", "undeclared it is a difference"
+
+
+def test_a_proc_row_of_that_direction_is_red_the_other_way_round_and_stale_when_it_does_not_show():
+    other_way = judge(footprint("firefox-70"), footprint("candidate", kinds=WITHOUT_GPU), expected=[GPU_ROW])
+    assert other_way["verdict"] == "red" and other_way["stale"] == ["gpu-windowed"] and any(d["leaf"] == "proc.gpu" for d in other_way["differences"])
+    same = judge(footprint("firefox-70"), footprint("candidate"), expected=[GPU_ROW])
+    assert same["verdict"] == "red" and same["stale"] == ["gpu-windowed"]
+
+
+def test_the_row_of_the_old_direction_still_means_published_present_candidate_absent():
+    row = dict(GFXTEST_ROW)
+    row.pop("published"), row.pop("candidate")
+    assert judge(footprint(), a_candidate_without_gfxtest(), expected=[row])["verdict"] == "green"
+    assert judge(a_candidate_without_gfxtest(), footprint(), expected=[row])["verdict"] == "red"
+
+
+def test_the_row_of_the_file_for_the_resources_of_our_firefox_exe_covers_that_leaf_and_is_stale_when_it_does_not_show():
+    rows = [r for r in host.load_expected() if r["id"] == "file-engine-systemresources-firefox-exe-mun"]
+    assert len(rows) == 1
+    published, candidate = windows_with_window_files(RUN_TEMP_MUN)
+    report = judge(published, candidate, expected=rows)
+    assert report["verdict"] == "green", report["problems"]
+    assert [d["leaf"] for d in report["declared"]] == ["file." + RUN_TEMP_MUN] * len(SEEDS) and report["stale"] == []
+    absent = judge(*windows_with_window_files(), expected=rows)
+    assert absent["verdict"] == "red" and absent["stale"] == [rows[0]["id"]], "a row that does not show in the run is stale"
+    assert judge(published, candidate, expected=[])["verdict"] == "red", "undeclared it is a difference"
+
+
+def test_a_file_row_covers_the_leaf_of_a_path_by_its_normalised_spelling_and_nothing_else():
+    published, candidate = windows_with_window_files(DWMAPI, RUN_TEMP_MUN)
+    report = judge(published, candidate, expected=WIN_FILE_ROWS)
+    assert report["verdict"] == "green", report["problems"]
+    assert sorted({d["leaf"] for d in report["declared"]}) == ["file." + DWMAPI, "file." + RUN_TEMP_MUN] and report["stale"] == []
+    assert len(report["declared"]) == 2 * len(SEEDS)
+    assert judge(published, candidate, expected=[])["verdict"] == "red"
+    other_temp = judge(*windows_with_window_files(DWMAPI, "e:\\work\\tmp\\ab-host\\engine\\systemresources\\firefox.exe.mun"), expected=WIN_FILE_ROWS)
+    assert other_temp["verdict"] == "green", "the run's temp folder is not part of the leaf"
+
+
+def test_a_file_row_does_not_cover_another_path_and_a_path_next_to_it_is_still_a_difference():
+    next_to = "c:\\windows\\system32\\dwmapi.dll.mui"
+    report = judge(*windows_with_window_files(DWMAPI, next_to), expected=[WIN_FILE_ROWS[0]])
+    assert report["verdict"] == "red" and {d["leaf"] for d in report["differences"]} == {"file." + next_to}
+    assert [d["leaf"] for d in report["declared"]] == ["file." + DWMAPI] * len(SEEDS)
+
+
+def test_a_file_row_is_red_the_other_way_round_and_stale_when_the_path_does_not_show():
+    published, candidate = windows_footprints(candidate_files=WIN_FILES)
+    reversed_run = judge(footprint(platform="win32", kinds=WIN_KINDS, files=WIN_FILES + [DWMAPI]), candidate, expected=[WIN_FILE_ROWS[0]])
+    assert reversed_run["verdict"] == "red" and reversed_run["stale"] == ["file-dwmapi"] and {d["leaf"] for d in reversed_run["differences"]} == {"file." + DWMAPI}
+    absent = judge(published, candidate, expected=[WIN_FILE_ROWS[0]])
+    assert absent["verdict"] == "red" and absent["stale"] == ["file-dwmapi"]
+    assert any("stale" in p and "file-dwmapi" in p for p in absent["problems"])
+
+
+def test_a_file_row_can_declare_a_path_only_the_published_engine_has():
+    row = dict(WIN_FILE_ROWS[0], id="file-fonts", name="c:\\windows\\fonts", published="present", candidate="absent")
+    published = footprint(platform="win32", kinds=WIN_KINDS, files=WIN_FILES + ["c:\\windows\\fonts"])
+    candidate = footprint("candidate", platform="win32", kinds=WIN_KINDS, files=WIN_FILES)
+    assert judge(published, candidate, expected=[row])["verdict"] == "green"
+    assert judge(published, candidate, expected=[dict(row, published="absent", candidate="present")])["verdict"] == "red"
+
+
+def test_a_file_row_of_another_os_is_not_applied_and_the_a_a_ignores_it():
+    published, candidate = windows_with_window_files(DWMAPI)
+    assert judge(footprint(), footprint("candidate"), expected=WIN_FILE_ROWS)["verdict"] == "green", "a Windows row is neither applied nor stale on Linux"
+    a_a = judge(published, candidate, expected=WIN_FILE_ROWS, a_a=True)
+    assert a_a["verdict"] == "red" and a_a["declared"] == [] and a_a["stale"] == []
+
+
+def test_normalise_leaf_puts_the_engine_folder_and_the_profile_folder_in_a_placeholder():
+    assert host.normalise_leaf(RUN_TEMP_MUN) == "<engine>\\systemresources\\firefox.exe.mun"
+    tail = "\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
+    assert host.normalise_leaf(TEST_ROOT + "\\someone" + tail, TEST_ROOT) == "<profile>" + tail
+    assert host.normalise_leaf(TEST_ROOT.upper() + "\\someone" + tail, TEST_ROOT) == "<profile>" + tail, "the spelling of the case is the footprint's, the root is compared as such"
+    assert host.normalise_leaf(TEST_ROOT + "\\someone" + tail) == TEST_ROOT + "\\someone" + tail, "without the root the recorder named, nothing is a profile"
+    assert host.normalise_leaf(TEST_ROOT + "-other\\someone" + tail, TEST_ROOT) == TEST_ROOT + "-other\\someone" + tail, "a sibling folder of the root is not under it"
+    assert host.normalise_leaf("c:\\windows\\fonts", TEST_ROOT) == "c:\\windows\\fonts"
+
+
+def test_the_footprint_of_this_machine_names_the_folder_that_holds_the_profiles_from_its_environment(monkeypatch):
+    monkeypatch.setenv("USERPROFILE", TEST_ROOT + "\\someone")
+    monkeypatch.setenv("HOME", TEST_ROOT + "\\someone")
+    assert host.profile_root_of_this_machine() == TEST_ROOT
+
+
+@pytest.mark.parametrize("home, root", [
+    (r"x:\home-root\someone", r"x:\home-root"),
+    (r"X:\Home-Root\Someone", r"x:\home-root"),
+    (r"x:/home-root/someone", r"x:\home-root"),
+    (r"\\server\share\someone", r"\\server\share"),
+    (r"/home/runner", r"\home"),
+    (r"/Users/someone", r"\users"),
+])
+@pytest.mark.parametrize("host_path", [ntpath, posixpath], ids=["on a Windows host", "on a Linux host"])
+def test_the_profile_root_is_split_by_the_rules_of_the_path_the_environment_gives_not_of_the_host(monkeypatch, host_path, home, root):
+    fake_os = types.SimpleNamespace(path=types.SimpleNamespace(expanduser=lambda _p: home, dirname=host_path.dirname))
+    monkeypatch.setattr(host, "os", fake_os)
+    assert host.profile_root_of_this_machine() == root
+
+
+def test_a_row_of_the_profile_folder_covers_the_leaf_under_the_root_the_footprint_recorded():
+    leaf = TEST_ROOT + "\\someone\\appdata\\x"
+    row = dict(WIN_FILE_ROWS[0], id="file-profile", name="<profile>\\appdata\\x")
+    published, candidate = windows_footprints(candidate_files=WIN_FILES + [leaf])
+    for fp in (published, candidate):
+        fp["user_root"] = TEST_ROOT
+    report = judge(published, candidate, expected=[row])
+    assert report["verdict"] == "green" and report["user_root"] == TEST_ROOT and [d["leaf"] for d in report["declared"]] == ["file." + leaf] * len(SEEDS)
+    del published["user_root"], candidate["user_root"]
+    assert judge(published, candidate, expected=[row])["verdict"] == "red", "no recorded root, no profile"
+
+
+def test_the_candidate_is_launched_from_its_own_venv_with_the_pin_allowed_and_the_control_from_the_set_s(tmp_path, monkeypatch):
+    pub = fake_engine(tmp_path / "fetch", "pub")
+    cand = fake_engine(tmp_path / "checkout", "cand")
+    monkeypatch.setattr(host.oracle, "fetch_published", lambda tag, work: (pub, None, "SET-PYTHON"))
+    monkeypatch.setattr(host, "candidate_python", lambda: "CANDIDATE-PYTHON")
+    monkeypatch.setattr(host, "FLOORS", SMALL)
+    calls = {}
+    docs = {"firefox-70": footprint("firefox-70"), "firefox-70 again": footprint("again"), "candidate": footprint("candidate")}
+
+    def fake_run(exe, seal, leg, out, label, seeds, **kw):
+        calls[label] = kw
+        name = {"firefox-70": "footprint-70.json", "firefox-70 again": "footprint-70-again.json", "candidate": "footprint-candidate.json"}[label]
+        host.write_json(tmp_path / "o" / name, docs[label])
+        return 0
+
+    monkeypatch.setattr(host, "run_subprocess", fake_run)
+    host.ab(cand, Path("seal"), "linux-x86_64", tmp_path / "o", "firefox-70", [11, 12], expected_file=_no_declared_differences(tmp_path))
+    assert calls["firefox-70"] == {"python": "SET-PYTHON"} and calls["firefox-70 again"] == {"python": "SET-PYTHON"}
+    assert calls["candidate"] == {"python": "CANDIDATE-PYTHON", "pin_allow": True}, "its own venv, and its core is core_ref's, which the wrapper of wrapper_ref may not pin"
+
+
+def test_the_process_of_the_candidate_s_venv_is_clean_of_the_job_and_allows_the_pin_where_the_set_s_does_not(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/job/site")
+    monkeypatch.setenv("VIRTUAL_ENV", "/job/venv")
+    candidate = host.oracle.process_env(Path("cand-seal"), "CANDIDATE-PYTHON", pin_allow=True)
+    published = host.oracle.process_env(None, "SET-PYTHON")
+    for env in (candidate, published):
+        assert "PYTHONPATH" not in env and "VIRTUAL_ENV" not in env and env["INVISIBLE_CORE_AUTOFIX"] == "off"
+    assert candidate["INVISIBLE_CORE_PIN"] == "allow" and candidate["INVISIBLE_SEAL_FILE"] == "cand-seal"
+    assert published.get("INVISIBLE_CORE_PIN") != "allow", "the set's pin check stays on"
+
+
+def test_the_candidate_s_venv_is_made_from_the_run_s_wheelhouse_beside_the_published_set_s(tmp_path):
+    house = tmp_path / "py-deps"
+    house.mkdir()
+    (house / "lock.txt").write_text("", encoding="utf-8")
+    made = []
+    stale = tmp_path / host.CANDIDATE_VENV
+    stale.mkdir()
+    (stale / "left-over").write_text("an earlier run", encoding="utf-8")
+    python = host.candidate_python(environ={"RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: made.append((h, v, v.exists())) or v / "bin" / "python")
+    assert made == [(house, tmp_path / "candidate-set", False)], "directly under the temp root, with a name that never changes, and nothing of an earlier run in it"
+    assert python == str(tmp_path / "candidate-set" / "bin" / "python")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "lock.txt").write_text("", encoding="utf-8")
+    made.clear()
+    host.candidate_python(environ={"RUNNER_TEMP": str(tmp_path), host.WHEELHOUSE_ENV: str(elsewhere)}, install=lambda h, v: made.append(h) or v)
+    assert made == [elsewhere], "INVPW_WHEELHOUSE wins over the gate's default folder"
+
+
+def test_without_a_wheelhouse_the_candidate_runs_as_before_but_never_next_to_a_published_set(tmp_path):
+    assert host.candidate_python(environ={}, install=lambda h, v: pytest.fail("no wheelhouse, nothing to install")) is None
+    with pytest.raises(RuntimeError, match="candidate's venv cannot be made"):
+        host.candidate_python(environ={host.oracle.PUBLISHED_PYTHON_ENV: "SET-PYTHON", "RUNNER_TEMP": str(tmp_path)}, install=lambda h, v: pytest.fail("no lock.txt"))
+
+
+# -
+# The retail capture and the rows it explains (scripts/ci_ab_retail.py).
+
+retail = __import__("ci_ab_retail")
+
+RETAIL_MUN = "d:\\a\\_temp\\ab-host\\engine\\systemresources\\firefox.exe.mun"
+PYTHON_LIB = "c:\\hostedtoolcache\\windows\\python\\3.11.9\\x64\\lib"
+FONTS = "c:\\windows\\fonts"
+CAPTURE = "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json"
+
+
+TEST_ROOT = "x:\\home-root"  # not a form of any real profile folder: the root a recording run says is passed in, never typed as a path of this machine
+
+
+def a_retail_capture(files=(), kinds=None, launches=3, partial=(), mode=None):
+    """The document `retail` writes: `launches` measured launches, each with `files` and `kinds` (a path of `partial` only in the first launch); `mode` is what the capture on the core's
+    hidden desktop says (`hidden desktop: ...`), none for the real window's."""
+    seeds = []
+    for index in range(launches):
+        have = list(WIN_FILES) + [f for f in files if f not in partial or index == 0]
+        seeds.append(seed_footprint(index, kinds=kinds or WIN_KINDS, files=have))
+    return {"format": host.FORMAT, "engine": "retail windowed", "platform": "win32", "seeds": seeds, "problems": [], "xul_sha256": "a" * 64,
+            "run": {"id": "123456", "sha": "b" * 40}, "build": {"sha256": "c" * 64, "build_id": "20261022150525"}, "user_root": TEST_ROOT,
+            **({"mode": mode} if mode else {})}
+
+
+def a_candidate_diff(candidate_files, candidate_kinds=None, published_files=None):
+    published = footprint(platform="win32", kinds=WIN_KINDS, files=published_files or WIN_FILES)
+    candidate = footprint("candidate", platform="win32", kinds=candidate_kinds or WIN_KINDS, files=candidate_files)
+    published["user_root"] = candidate["user_root"] = TEST_ROOT
+    return judge(published, candidate, expected=[]), published, candidate
+
+
+def test_the_retail_profile_has_the_prefs_that_keep_the_welcome_page_and_the_default_browser_question_out():
+    text = retail.user_js()
+    assert 'user_pref("browser.aboutwelcome.enabled", false);\n' in text and 'user_pref("browser.shell.checkDefaultBrowser", false);\n' in text
+    assert text.count("user_pref") == len(retail.RETAIL_PREFS)
+
+
+def test_the_browser_parent_is_the_oldest_firefox_without_contentproc_that_names_the_profile():
+    class P:
+        def __init__(self, name, cmd, born, pid):
+            self._name, self._cmd, self._born, self.pid = name, cmd, born, pid
+
+        def name(self):
+            return self._name
+
+        def cmdline(self):
+            return self._cmd
+
+        def create_time(self):
+            return self._born
+
+    profile = Path("work/profile")
+    processes = [P("firefox.exe", ["firefox.exe", "-contentproc", "-profile", str(profile)], 1, 10), P("firefox.exe", ["firefox.exe", "-profile", "other"], 2, 11),
+                 P("firefox.exe", ["firefox.exe", "-profile", str(profile)], 5, 12), P("firefox.exe", ["firefox.exe", "-profile", str(profile)], 4, 13),
+                 P("python.exe", ["python.exe", str(profile)], 0, 14)]
+    assert retail.browser_parent_of(profile, processes) == 13
+    assert retail.browser_parents_of(profile, processes) == [13, 12], "the launcher and the browser it starts: the window is the younger one's, so the close is asked of both"
+    assert retail.browser_parent_of(profile, processes[:2]) is None
+
+
+def test_wait_for_gives_the_value_as_soon_as_it_is_there_and_none_when_the_limit_runs_out():
+    clock = [0.0]
+    calls = []
+    assert retail.wait_for(lambda: calls.append(1) or (len(calls) >= 3 and "up"), 10, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0]) == "up"
+    clock[0] = 0.0
+    assert retail.wait_for(lambda: None, 2, period=1, sleep=lambda s: clock.__setitem__(0, clock[0] + s), now=lambda: clock[0]) is None and clock[0] == 2.0
+
+
+def test_the_last_stage_of_the_lab_page_is_the_request_of_its_stylesheet_ld3():
+    state = types.SimpleNamespace(records=[{"ev": "request", "path": "/"}, {"ev": "request", "path": "/r?kind=css&id=ld2"}])
+    assert not retail.last_stage_served(state)
+    state.records.append({"ev": "request", "path": "/r?kind=css&id=ld3"})
+    assert retail.last_stage_served(state)
+
+
+def test_a_difference_retail_windowed_also_shows_becomes_a_row_with_its_source_and_the_rest_is_listed():
+    report, _published, _candidate = a_candidate_diff(WIN_FILES + [DWMAPI, RETAIL_MUN, PYTHON_LIB], dict(WIN_KINDS, gpu=1))
+    document = a_retail_capture(files=[DWMAPI, "d:\\other\\work\\ab-host\\engine\\systemresources\\firefox.exe.mun"], kinds=dict(WIN_KINDS, gpu=1))
+    rows, undeclared = retail.derive(report, document, CAPTURE)
+    assert sorted(r["id"] for r in rows) == sorted(["file-c-windows-system32-dwmapi-dll", "file-engine-systemresources-firefox-exe-mun", "proc-gpu"])
+    by_name = {r["name"]: r for r in rows}
+    assert by_name[DWMAPI]["published"] == "absent" and by_name[DWMAPI]["candidate"] == "present" and by_name[DWMAPI]["os"] == "windows"
+    assert "<engine>\\systemresources\\firefox.exe.mun" in by_name and by_name["gpu"]["category"] == "proc"
+    for row in rows:
+        assert row["reason"] == "real window, decided 01/12"
+        assert row["source"] == {"capture": CAPTURE, "run_id": "123456", "xul_sha256": "a" * 64, "installer_sha256": "c" * 64, "build_id": "20261022150525"}
+    assert [u["leaf"] for u in undeclared] == ["file." + PYTHON_LIB] and "does not have it" in undeclared[0]["why"] and undeclared[0]["retail_launches_with_it"] == "0/3"
+
+
+def test_the_derived_rows_cover_exactly_their_differences_in_the_judge():
+    report, published, candidate = a_candidate_diff(WIN_FILES + [DWMAPI, RETAIL_MUN, PYTHON_LIB], dict(WIN_KINDS, gpu=1))
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[DWMAPI, RETAIL_MUN], kinds=dict(WIN_KINDS, gpu=1)), CAPTURE)
+    again = judge(published, candidate, expected=rows)
+    assert again["stale"] == [] and {d["leaf"] for d in again["differences"]} == {u["leaf"] for u in undeclared} == {"file." + PYTHON_LIB}
+    assert {d["leaf"] for d in again["declared"]} == {"file." + DWMAPI, "file." + RETAIL_MUN, "proc.gpu"}
+
+
+def test_a_path_only_the_published_engine_reads_is_a_row_only_when_retail_windowed_does_not_read_it_either():
+    only_published = "c:\\windows\\system32\\winhttp.dll"
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [only_published])
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[]), CAPTURE)
+    assert [(r["name"], r["published"], r["candidate"]) for r in rows] == [(only_published, "present", "absent")] and undeclared == []
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[only_published]), CAPTURE)
+    assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + only_published] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"]
+
+
+JUMP_LIST = TEST_ROOT + "\\runneradmin\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations"
+HIDDEN_MODE = "hidden desktop: invisible_core._headless.make_virtual_display() of the published core"
+MSCTFMONITOR = "c:\\windows\\system32\\msctfmonitor.dll"
+MSUTB = "c:\\windows\\system32\\msutb.dll"
+
+
+def test_the_fonts_folder_the_candidate_lacks_is_undeclared_by_the_rule_of_every_path_where_retail_has_it_on_either_desktop():
+    """c:\\windows\\fonts was refused by name as "the sandbox level" (content level 4 did not open it). The core now gives content level 9 and GPU level 2 (core e72/hidden-desktop-label, 69a185796d), and run
+    46929884829 shows the parent opening the folder again, as retail does 3/3 on the hidden desktop (run 46903007316): no desktop and no sandbox level explains a miss any more, so the path has no rule of its own."""
+    assert not hasattr(retail, "HIDDEN_DESKTOP")
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [FONTS])
+    for mode, hidden in ((None, False), (HIDDEN_MODE, True)):
+        rows, undeclared = retail.derive(report, a_retail_capture(files=[FONTS], mode=mode), CAPTURE, hidden_desktop=hidden)
+        assert rows == [] and [u["leaf"] for u in undeclared] == ["file." + FONTS]
+        assert "retail windowed has it, the candidate does not have it" in undeclared[0]["why"] and "cost" not in undeclared[0] and "sandbox" not in undeclared[0]["why"]
+
+
+def test_what_retail_shows_on_the_hidden_desktop_is_a_row_with_the_reason_hidden_desktop_in_both_directions_for_a_file():
+    report, published, candidate = a_candidate_diff(WIN_FILES + [MSCTFMONITOR, MSUTB], published_files=WIN_FILES + [JUMP_LIST])
+    document = a_retail_capture(files=[MSCTFMONITOR, MSUTB], mode=HIDDEN_MODE)
+    rows, undeclared = retail.derive(report, document, CAPTURE, hidden_desktop=True)
+    assert undeclared == [] and {r["reason"] for r in rows} == {"hidden desktop"}
+    assert {(r["name"], r["published"], r["candidate"]) for r in rows} == {
+        (MSCTFMONITOR, "absent", "present"), (MSUTB, "absent", "present"),
+        ("<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations", "present", "absent")}
+    again = judge(published, candidate, expected=rows)
+    assert again["stale"] == [] and again["differences"] == [] and len({d["leaf"] for d in again["declared"]}) == 3
+
+
+def test_the_jump_list_the_candidate_lacks_stays_undeclared_where_retail_has_it_whichever_the_desktop():
+    report, _p, _c = a_candidate_diff(WIN_FILES, published_files=WIN_FILES + [JUMP_LIST])
+    for mode, hidden in ((None, False), (HIDDEN_MODE, True)):
+        rows, undeclared = retail.derive(report, a_retail_capture(files=[JUMP_LIST], mode=mode), CAPTURE, hidden_desktop=hidden)
+        assert rows == [] and "retail windowed has it, the candidate does not have it" in undeclared[0]["why"] and undeclared[0]["retail_launches_with_it"] == "3/3"
+
+
+def test_the_reason_of_a_row_is_the_captures_own_a_hidden_desktop_capture_is_never_a_real_window_and_the_other_way_round():
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    with pytest.raises(ValueError, match="hidden-desktop capture"):
+        retail.derive(report, a_retail_capture(files=[DWMAPI], mode=HIDDEN_MODE), CAPTURE)
+    with pytest.raises(ValueError, match="hidden-desktop capture"):
+        retail.derive(report, a_retail_capture(files=[DWMAPI]), CAPTURE, hidden_desktop=True)
+
+
+def test_a_path_retail_windowed_has_in_some_launches_only_is_left_undeclared_whichever_way_it_goes():
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    rows, undeclared = retail.derive(report, a_retail_capture(files=[DWMAPI], partial=[DWMAPI]), CAPTURE)
+    assert rows == [] and undeclared[0]["retail_launches_with_it"] == "1/3" and "1 of 3 launches" in undeclared[0]["why"]
+
+
+def test_a_leaf_that_differs_the_other_way_in_one_seed_is_undeclared_and_a_capture_without_launches_is_refused():
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    mixed = {"differences": [dict(report["differences"][0]), dict(report["differences"][1], a=1, b=host.MISSING)]}
+    mixed["differences"][1]["leaf"] = mixed["differences"][0]["leaf"]
+    rows, undeclared = retail.derive(mixed, a_retail_capture(files=[DWMAPI]), CAPTURE)
+    assert rows == [] and "not the same in every seed" in undeclared[0]["why"]
+    with pytest.raises(ValueError, match="no measured launch"):
+        retail.derive(report, a_retail_capture(launches=0), CAPTURE)
+
+
+def test_derive_writes_the_rows_into_the_expected_file_and_replaces_a_row_of_the_same_id(tmp_path):
+    report, _p, _c = a_candidate_diff(WIN_FILES + [DWMAPI])
+    paths = {"diff": tmp_path / "diff.json", "retail": tmp_path / "retail.json", "expected": tmp_path / "expected.json"}
+    paths["diff"].write_text(json.dumps(report), encoding="utf-8")
+    paths["retail"].write_text(json.dumps(a_retail_capture(files=[DWMAPI])), encoding="utf-8")
+    paths["expected"].write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": [{"id": "file-c-windows-system32-dwmapi-dll", "old": True}]}), encoding="utf-8")
+    argv = ["derive", "--diff", str(paths["diff"]), "--retail", str(paths["retail"]), "--capture", CAPTURE, "--expected", str(paths["expected"]), "--write"]
+    assert retail.main(argv) == 0
+    written = host.load_expected(paths["expected"])
+    assert [r["id"] for r in written] == ["file-c-windows-system32-dwmapi-dll"] and "old" not in written[0] and written[0]["source"]["capture"] == CAPTURE
+
+
+def test_derive_with_hidden_desktop_writes_rows_with_that_reason_and_refuses_a_capture_that_is_not_one(tmp_path):
+    report, _p, _c = a_candidate_diff(WIN_FILES + [MSUTB])
+    paths = {"diff": tmp_path / "diff.json", "retail": tmp_path / "retail.json", "expected": tmp_path / "expected.json"}
+    paths["diff"].write_text(json.dumps(report), encoding="utf-8")
+    paths["retail"].write_text(json.dumps(a_retail_capture(files=[MSUTB], mode=HIDDEN_MODE)), encoding="utf-8")
+    paths["expected"].write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    argv = ["derive", "--diff", str(paths["diff"]), "--retail", str(paths["retail"]), "--capture", CAPTURE, "--expected", str(paths["expected"]), "--write"]
+    with pytest.raises(ValueError, match="hidden-desktop capture"):
+        retail.main(argv)
+    assert retail.main(argv + ["--hidden-desktop"]) == 0
+    assert [(r["name"], r["reason"]) for r in host.load_expected(paths["expected"])] == [(MSUTB, "hidden desktop")]
+
+
+def test_the_capture_runs_a_warm_up_and_the_measured_launches_and_names_what_it_ran(tmp_path, monkeypatch):
+    made = []
+
+    def fake_seed(binary, index, work, name, audit_dir=None):
+        made.append((index, name))
+        return {"seed": index, "kinds": dict(WIN_KINDS), "files": list(WIN_FILES), "problems": ["it did not close"] if name == "warmup" else []}
+
+    monkeypatch.setattr(retail, "run_retail_seed", fake_seed)
+    document = retail.run_retail("C:\\stage\\firefox.exe", "windows-x86_64", 2, "retail windowed")
+    assert made == [(0, "warmup"), (0, "measured0"), (1, "measured1")] and [s["seed"] for s in document["seeds"]] == [0, 1]
+    assert document["problems"] == ["warm-up: it did not close"] and document["platform"] == sys.platform and document["prefs"] == retail.RETAIL_PREFS
+
+
+def test_the_capture_is_refused_off_windows_and_without_a_binary(tmp_path, monkeypatch):
+    args = types.SimpleNamespace(binary=str(tmp_path / "none" / "firefox.exe"), leg="windows-x86_64", out=tmp_path / "o.json", build=None, launches=1, label="retail")
+    if sys.platform == "win32":
+        assert retail.capture(args) == 2
+    monkeypatch.setattr(retail.sys, "platform", "linux")
+    assert retail.capture(args) == 3
+
+
+# -
+# The host only rows of the A/B of Linux (scripts/ci_ab_retail.py host-only).
+
+LINUX_DIFF = Path(__file__).resolve().parent / "data" / "ab_host_linux" / "diff-47107160488.json"
+LINUX_RUN = "47107160488"
+
+
+def linux_rows():
+    return [r for r in host.load_expected() if r["os"] == "linux"]
+
+
+def linux_diff():
+    return json.loads(LINUX_DIFF.read_text(encoding="utf-8"))
+
+
+def test_the_host_only_rows_are_pinned_per_cause_and_each_names_its_run_and_its_diff():
+    rows = linux_rows()
+    causes = {}
+    for r in rows:
+        causes[r["note"]] = causes.get(r["note"], 0) + 1
+    assert causes == {retail.NOTE_GTK_SETTINGS: 2, retail.NOTE_FONTCONFIG: 91, retail.NOTE_XDG: 1, retail.NOTE_NOT_TRACED: 10}, "2 + 91 + 1 + 10 = 104: the count of each cause is pinned"
+    assert len(rows) == HOST_ONLY_LINUX_ROWS == sum(causes.values())
+    assert {r["reason"] for r in rows} == {"host only"} and {r["category"] for r in rows} == {"file"}
+    assert len({r["id"] for r in rows}) == len({r["name"] for r in rows}) == len(rows), "one row per normalised leaf"
+    assert {r["source"]["run_id"] for r in rows} == {LINUX_RUN} and {r["source"]["diff"] for r in rows} == {"diff.json"}
+    assert {r["source"]["diff_sha256"] for r in rows} == {retail.sha256_file(LINUX_DIFF)}, "the rows come from the bytes of the diff the repository holds"
+    assert {r["note"] for r in rows if r["name"].endswith("settings.ini")} == {retail.NOTE_GTK_SETTINGS} and "nsXPLookAndFeel.cpp:1024/:1035/:1087" in retail.NOTE_GTK_SETTINGS
+    assert "bddc7de757" in retail.NOTE_FONTCONFIG and "#384" in retail.NOTE_XDG
+    assert {(r["published"], r["candidate"]) for r in rows if r["note"] == retail.NOTE_GTK_SETTINGS} == {("absent", "present")}
+    assert {(r["published"], r["candidate"]) for r in rows if r["note"] in (retail.NOTE_FONTCONFIG, retail.NOTE_XDG)} == {("present", "absent")}
+    by_name = {r["name"]: r["note"] for r in rows}
+    assert by_name["<profile>\\.config\\mozilla\\firefox\\Crash Reports"] == by_name["<profile>\\.config\\mozilla\\firefox\\Pending Pings"] == by_name["\\proc\\self"] == retail.NOTE_NOT_TRACED
+    assert by_name["<profile>\\.config"] == by_name["<profile>\\.fonts.conf.d"] == by_name["\\usr\\share\\fontconfig\\conf.avail"] == retail.NOTE_FONTCONFIG
+
+
+def test_the_host_only_rows_are_what_the_script_writes_from_the_diff_not_typed(tmp_path):
+    derived, refused = retail.derive_host_only(linux_diff(), LINUX_RUN, retail.sha256_file(LINUX_DIFF))
+    assert refused == [] and derived == linux_rows(), "the rows of ci/ab-host-expected.json are the script's output on the diff: rerun `ci_ab_retail.py host-only --write`"
+    expected_file = tmp_path / "expected.json"
+    expected_file.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": [{"id": "windows-row", "os": "windows"}]}), encoding="utf-8")
+    assert retail.main(["host-only", "--diff", str(LINUX_DIFF), "--run-id", LINUX_RUN, "--expected", str(expected_file), "--write"]) == 0
+    written = host.load_expected(expected_file)
+    assert written[0]["id"] == "windows-row" and written[1:] == linux_rows(), "the Windows rows stay, the host only rows follow"
+    assert retail.main(["host-only", "--diff", str(LINUX_DIFF), "--run-id", LINUX_RUN, "--expected", str(expected_file), "--write"]) == 0
+    assert host.load_expected(expected_file) == written, "a second run replaces the rows of the same id"
+
+
+def test_a_leaf_no_rule_names_refuses_the_whole_run_and_writes_nothing(tmp_path, capsys):
+    diff = linux_diff()
+    diff["differences"] += [{"seed": seed, "category": "file", "leaf": "file./etc/passwd", "a": 1, "b": host.MISSING, "by": {"A": ["parent"], "B": []}, "calls": {"A": ["access"], "B": []}}
+                            for seed in sorted({d["seed"] for d in diff["differences"]})]
+    rows, refused = retail.derive_host_only(diff, LINUX_RUN, "0" * 64)
+    assert [(e["leaf"], e["why"]) for e in refused] == [("file./etc/passwd", "no rule names it")] and len(rows) == HOST_ONLY_LINUX_ROWS, "no blanket row: the others are derived, that one is refused"
+    diff_path, expected_file = tmp_path / "diff.json", tmp_path / "expected.json"
+    diff_path.write_text(json.dumps(diff), encoding="utf-8")
+    before = json.dumps({"format": host.EXPECTED_FORMAT, "differences": []})
+    expected_file.write_text(before, encoding="utf-8")
+    assert retail.main(["host-only", "--diff", str(diff_path), "--run-id", LINUX_RUN, "--expected", str(expected_file), "--write"]) == 2
+    assert expected_file.read_text(encoding="utf-8") == before, "a refused run writes nothing"
+    out = capsys.readouterr().out
+    assert "REFUSED file./etc/passwd" in out and "no rule names it" in out and "nothing written" in out
+
+
+def test_a_leaf_a_rule_names_in_the_other_direction_or_in_some_seeds_only_or_that_is_not_a_path_is_refused():
+    diff = linux_diff()
+    seeds = sorted({d["seed"] for d in diff["differences"]})
+    fonts = [d for d in diff["differences"] if d["leaf"] == "file./etc/fonts/fonts.conf"]
+    flipped = [dict(d, a=d["b"], b=d["a"]) if d["leaf"] == "file./etc/fonts/fonts.conf" else d for d in diff["differences"]]
+    rows, refused = retail.derive_host_only(dict(diff, differences=flipped), LINUX_RUN, "0" * 64)
+    assert [e["leaf"] for e in refused] == ["file./etc/fonts/fonts.conf"] and "not as published absent, candidate present" in refused[0]["why"] and len(rows) == HOST_ONLY_LINUX_ROWS - 1
+    some = [d for d in diff["differences"] if not (d["leaf"] == "file./etc/fonts/fonts.conf" and d["seed"] == seeds[-1])]
+    rows, refused = retail.derive_host_only(dict(diff, differences=some), LINUX_RUN, "0" * 64)
+    assert [e["leaf"] for e in refused] == ["file./etc/fonts/fonts.conf"] and "not the same in every seed" in refused[0]["why"] and len(fonts) == len(seeds)
+    proc = diff["differences"] + [dict(d, category="proc", leaf="proc.gfxtest") for d in fonts]
+    rows, refused = retail.derive_host_only(dict(diff, differences=proc), LINUX_RUN, "0" * 64)
+    assert [e["leaf"] for e in refused] == ["proc.gfxtest"] and "not a path" in refused[0]["why"]
+    with pytest.raises(ValueError, match="not an A/B verdict"):
+        retail.derive_host_only(dict(diff, mode="a-a"), LINUX_RUN, "0" * 64)
+
+
+def test_a_path_under_the_home_folder_is_named_only_when_the_run_says_its_user_root():
+    diff = linux_diff()
+    # The fixture names the runner's /home/ as /var/ (the reduction in tests/data/ab_host_linux/SOURCES.md): the user root of the run is that folder.
+    assert diff["user_root"] == "\\var", "the A/B of Linux says where the profile folders are: that is what turns the runner's home into <profile>"
+    rows, refused = retail.derive_host_only(dict(diff, user_root=None), LINUX_RUN, "0" * 64)
+    assert {e["leaf"].split("/")[1] for e in refused} == {"var"} and len(refused) == 11 and len(rows) == HOST_ONLY_LINUX_ROWS - 11
+
+
+def test_the_host_only_rows_cover_every_difference_of_the_diff_and_none_is_stale():
+    diff = linux_diff()
+    rows = linux_rows()
+    covered = {r["id"]: [d for d in diff["differences"] if host._declared_covers(r, d, (), diff["user_root"])] for r in rows}
+    assert all(len(hits) == len({d["seed"] for d in diff["differences"]}) for hits in covered.values()), "each row shows in every seed: none is stale"
+    left = [d for d in diff["differences"] if not any(d in hits for hits in covered.values())]
+    assert left == [] and sum(len(h) for h in covered.values()) == len(diff["differences"]) == 520, "0 undeclared: 104 leaves, 5 seeds, 520 differences, each covered by one row"
 

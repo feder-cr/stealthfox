@@ -47,7 +47,7 @@ from invisible_core.juggler import PageActs, popup_number
 from invisible_core.juggler import connection as juggler
 from invisible_core.juggler.actions import Actions
 from invisible_core.juggler.deadline import Deadline
-from . import _bindings, dialogs
+from . import _bindings, dialogs, perimeter
 from ._reaped import SessionRemoval
 from ._threads import ThreadStarterLease
 from .pointer import Pointer
@@ -77,7 +77,7 @@ from ._marshal import (_js_number, _as_script, _button, _caller_timeout,
 # the same duplication that produced the defect, one layer down.
 from invisible_core import SessionLocale, parse_proxy
 from invisible_core._proxy import UDP_EXIT_VALUES
-from invisible_core._udp_exit import context_proxy_command, launch_proxy_command, stun_servers
+from invisible_core._udp_exit import UdpExitCache, context_proxy_command, launch_proxy_command, stun_servers
 
 from invisible_core import write_user_js
 from invisible_core.juggler import (SessionFiles, domain_matches, host_of,
@@ -676,6 +676,37 @@ def _run_callers_code(injected: InjectedScript, frame_id: str, params: Dict,
         argument.release()
 
 
+def _refuse_parameter(operation: str, parameter: str):
+    """Refuse one parameter of a served operation with the sentence `perimeter.REFUSED_PARAMETERS` holds for it.
+
+    ⛔ THE ONLY WAY A PARAMETER IS REFUSED, so that the inventory and the code cannot drift: the test of the refusals reads
+    every call of this function in the file and holds it to that table, both ways."""
+    raise ProtocolException(perimeter.parameter_refusal(operation, parameter))
+
+
+def _refuse_unserved_screenshot_parameters(params: Dict) -> None:
+    """⛔ WHAT STOCK DOES BY MODIFYING THE PAGE IS REFUSED, NOT IGNORED, AND BEFORE THE PAGE IS TOUCHED. `mask`, `style` and
+    `animations="disabled"` change the page before the picture in Playwright; this server took them without reading them, and the
+    picture came back as if they had not been written. `caret="initial"` asks for the text caret to be drawn, which the engine never
+    does. `omitBackground` with png is Firefox's own `Not implemented` (stock reaches it only for png). The sentences are
+    `perimeter.REFUSED_PARAMETERS`'.
+
+    ⛔ THE ONE CHECK, CALLED FIRST BY THE PAGE'S SCREENSHOT AND BY THE ELEMENT'S (a locator's is the element's): the element's call
+    scrolls the element into view and measures it, and a call that is going to be refused must not have done either. It reads
+    `params` and nothing else, so calling it again with the same parameters, as the element's call does through the page's, answers
+    the same."""
+    if params.get("mask"):
+        _refuse_parameter("screenshot", "mask")
+    if params.get("style"):
+        _refuse_parameter("screenshot", "style")
+    if params.get("animations") == "disabled":
+        _refuse_parameter("screenshot", "animations")
+    if params.get("caret") == "initial":
+        _refuse_parameter("screenshot", "caret")
+    if params.get("omitBackground") and params.get("type") != "jpeg":
+        _refuse_parameter("screenshot", "omitBackground")
+
+
 def _round_px(value: float) -> int:
     """To the nearest whole pixel, halves up (Python's `round` goes to even: 0.5 -> 0, 1.5 -> 2)."""
     import math
@@ -1071,6 +1102,8 @@ class ElementHandleDispatcher(Dispatcher):
         Playwright's screenshotter does: the left and top edges to the nearest
         pixel, the size from the rounded right and bottom edges.
         """
+        # ⛔ THE REFUSAL COMES BEFORE THE SCROLL AND THE MEASURE: a call that is refused must not have moved the page.
+        _refuse_unserved_screenshot_parameters(params)
         # An element with no layout object (display: none, detached) cannot be scrolled to: the engine says so
         # with an exception of its own. For the caller that is the same answer as an empty box.
         try:
@@ -1123,17 +1156,24 @@ class ElementHandleDispatcher(Dispatcher):
     # `page.query_selector(...).click()` is ordinary code - and the rest keep
     # reporting themselves as missing rather than being filled in for symmetry.
     #
-    # ⛔ THEY GO THROUGH THE SAME `actions` AS THE SELECTOR VERSIONS, and that is
-    # the whole design. `click` here is the humanised pointer: approach, hover,
-    # press, release, with the hit-target check and the actionability retry. A
-    # second, simpler path would be quicker to write and would give this package
-    # two click behaviours with two fingerprints, which is the one thing it
-    # exists not to have.
+    # ⛔ THEY GO THROUGH THE SAME `actions` AND THE SAME HAND AS THE SELECTOR
+    # VERSIONS, and that is the whole design. The pointer actions (click,
+    # dblclick, hover, tap, check, uncheck) are drawn by `FrameDispatcher._by_hand`
+    # (`Pointer.act`): a path onto the element, a landing point of the session's
+    # own, and then the core's action with the hit-target check and the
+    # actionability retry. They used to call `actions` directly, and the core's
+    # approach with no client cursor is ONE `mousemove` onto the exact centre of the
+    # element's box and a press there: a handle click was a jump to the centre where
+    # the selector's was a walk, two click behaviours with two fingerprints, which
+    # is the one thing this package exists not to have.
     #
     # What differs from a selector click is exactly what SHOULD differ: the node
     # is not looked up again, because a handle names one node and re-querying
-    # would find a different element with the same description; and the node is
-    # not disposed afterwards, because the caller still holds it.
+    # would find a different element with the same description (the hand aims at
+    # the handle's own object, `element=`); and the node is not disposed
+    # afterwards, because the caller still holds it. The keyboard and text
+    # actions (fill, type, press, focus, selectText, setInputFiles) have no hand to
+    # draw: their rhythm lives in the core's action, which both doors call.
     #
     # The parameter helpers are the frame's. `self.frame._timeout` rather than a
     # copy: the rules for reading a timeout, a position and the pointer flags out
@@ -1151,29 +1191,37 @@ class ElementHandleDispatcher(Dispatcher):
                 "element_id": self.object_id,
                 **self.frame._act_opts(params)}
 
+    def _by_hand(self, params: Dict, run: Callable[[Any, Any], Any]) -> Any:
+        """A pointer action of THIS node with the session's hand in front of it: the Frame's own (`FrameDispatcher._by_hand`, the one
+        walk), aimed at the handle's object and not at a selector. `run(position, timeout)` is the plain action; it takes the position
+        and the timeout the hand chose, and everything else from `_act_args`."""
+        return self.frame._by_hand(params, self.frame.frame_id, _HANDLE, run, element=self.object_id)
+
     def op_click(self, params: Dict) -> Any:
-        self.frame._waiting_after(params, lambda: self.frame.actions.click(
-            _HANDLE, position=self.frame._position(params),
-            **self.frame._pointer(params), **self._act_args(params)))
+        pointer = self.frame._pointer(params)
+        self.frame._waiting_after(params, lambda: self._by_hand(
+            params, lambda position, timeout: self.frame.actions.click(
+                _HANDLE, **{**self._act_args(params), "timeout": timeout},
+                position=position, **pointer)))
         return None
 
     def op_hover(self, params: Dict) -> Any:
-        self.frame.actions.hover(_HANDLE, position=self.frame._position(params),
-                                 **self._act_args(params))
+        self._by_hand(params, lambda position, timeout: self.frame.actions.hover(
+            _HANDLE, **{**self._act_args(params), "timeout": timeout}, position=position))
         return None
 
     def op_dblclick(self, params: Dict) -> Any:
         pointer = self.frame._pointer(params)
         # dblclick sets its own clickCount; the caller's is not a second one.
         pointer.pop("clicks", None)
-        self.frame.actions.dblclick(
-            _HANDLE, position=self.frame._position(params), **pointer,
-            **self._act_args(params))
+        self._by_hand(params, lambda position, timeout: self.frame.actions.dblclick(
+            _HANDLE, **{**self._act_args(params), "timeout": timeout},
+            position=position, **pointer))
         return None
 
     def op_tap(self, params: Dict) -> Any:
-        self.frame.actions.tap(_HANDLE, position=self.frame._position(params),
-                               **self._act_args(params))
+        self._by_hand(params, lambda position, timeout: self.frame.actions.tap(
+            _HANDLE, **{**self._act_args(params), "timeout": timeout}, position=position))
         return None
 
     def op_select_text(self, params: Dict) -> Any:
@@ -1187,13 +1235,13 @@ class ElementHandleDispatcher(Dispatcher):
         return None
 
     def op_check(self, params: Dict) -> Any:
-        self.frame.actions.check(_HANDLE, position=self.frame._position(params),
-                                 **self._act_args(params))
+        self._by_hand(params, lambda position, timeout: self.frame.actions.check(
+            _HANDLE, **{**self._act_args(params), "timeout": timeout}, position=position))
         return None
 
     def op_uncheck(self, params: Dict) -> Any:
-        self.frame.actions.uncheck(_HANDLE, position=self.frame._position(params),
-                                   **self._act_args(params))
+        self._by_hand(params, lambda position, timeout: self.frame.actions.uncheck(
+            _HANDLE, **{**self._act_args(params), "timeout": timeout}, position=position))
         return None
 
     def op_fill(self, params: Dict) -> Any:
@@ -1807,7 +1855,7 @@ class FrameDispatcher(Dispatcher):
         return result
 
     def _by_hand(self, params: Dict, frame_id: str, selector: str,
-                 run: Callable[[Any, Any], Any]) -> Any:
+                 run: Callable[[Any, Any], Any], *, element: Optional[str] = None) -> Any:
         """Run a pointer action with the hand of the session in front of it.
 
         ⛔ THE WALK ONTO THE ELEMENT IS DRAWN HERE, once, for every client: it
@@ -1816,13 +1864,17 @@ class FrameDispatcher(Dispatcher):
         `run(position, timeout)` is the plain action; with no hand (humanising
         off, the engine's own expansion) it is all that happens, with the
         caller's own arguments.
+
+        ⛔ ONE WALK FOR EVERY DOOR. An ElementHandle's pointer actions come through
+        here too, with `element` the object id of the node they name: the hand then
+        aims at THAT node (`selector` is not looked up) and leaves it undisposed.
         """
         hand = self.page.pointer
         if hand is None or not hand.active:
             return run(self._position(params), self._timeout(params))
         return hand.act(frame_id, selector, self._position(params),
                         self._timeout(params), run,
-                        trial=self._act_opts(params)["trial"])
+                        trial=self._act_opts(params)["trial"], element=element)
 
     def op_click(self, params: Dict) -> Any:
         frame_id, selector = self.enter_frames(params["selector"])
@@ -3102,6 +3154,55 @@ def _with_trace(failure: BaseException, trace: str) -> BaseException:
         return RuntimeError("%s [%s]" % (failure, trace))
 
 
+#: The key of a context's `viewport` that says the size is only the one the core declares for the main window (`context_geometry`), not one
+#: the user chose. The session puts it on its default context options (`_default_context_kwargs`); a viewport the user passes has no such
+#: key, so it replaces the declared one whole. It travels to the engine as `isDeclaredDefault` of `Browser.setDefaultViewport`, where a popup
+#: that names no size is then left to its own window; it never reaches the client (`_viewport_as_told`).
+DECLARED_VIEWPORT_KEY = "isDeclaredDefault"
+
+
+def declared_viewport(viewport: Dict[str, Any]) -> Dict[str, Any]:
+    """`viewport` (the core's `{"width", "height"}`) marked as the declared default of the session."""
+    return dict(viewport, **{DECLARED_VIEWPORT_KEY: True})
+
+
+def _viewport_is_declared(viewport: Optional[Dict[str, Any]]) -> bool:
+    return bool(viewport and viewport.get(DECLARED_VIEWPORT_KEY))
+
+
+#: The keys of a context's declared geometry that a context with NO viewport emulation does not get: in Playwright `no_viewport=True` means no pin, so the
+#: window keeps its own size (the engine gives the real window the declared frame and maximizes it). The ONE list of the three paths that merge the
+#: declared defaults into a context: the in-process launchers (`merged_context_kwargs`), the served browser (`remote.py`) and the engine commands
+#: (`_apply_context_options`).
+NO_VIEWPORT_DROPS = ("viewport", "screen")
+
+
+def context_defaults_for(defaults: Dict[str, Any], no_viewport: Any) -> Dict[str, Any]:
+    """The session's declared context defaults for a context that asks for `no_viewport` (Playwright's `noViewport` / `noDefaultViewport`) or not."""
+    if not no_viewport:
+        return dict(defaults)
+    return {key: value for key, value in defaults.items() if key not in NO_VIEWPORT_DROPS}
+
+
+def merged_context_kwargs(defaults: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """The keywords a `new_context` / `new_page` is made with: the declared defaults (none of the pinned geometry under `no_viewport=True`), then the user's."""
+    merged = context_defaults_for(defaults, user.get("no_viewport"))
+    merged.update(user)
+    return merged
+
+
+def _context_has_no_viewport(options: Dict[str, Any]) -> bool:
+    """Whether the context was made with `no_viewport=True` (the client says it as `noDefaultViewport`): its pages are not pinned."""
+    return bool(options.get("noDefaultViewport"))
+
+
+def _viewport_as_told(viewport: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The size the client is told: the width and the height, never the mark."""
+    if not viewport:
+        return None
+    return {"width": viewport["width"], "height": viewport["height"]}
+
+
 def _target_is_gone(error: BaseException) -> bool:
     """Whether a failed command failed because the target or its session no longer exists (the engine closed the tab under it)."""
     if isinstance(error, juggler.TargetClosedError):
@@ -3370,16 +3471,22 @@ class PageDispatcher(Dispatcher):
         self.actions = context.browser.actions_for_page(
             session, self.lifecycle, self.injected, self.number)
         #: The viewport as the client was told it (the initializer's, then
-        #: `setViewportSize`): the hand plans inside it.
-        self.viewport_size = context.options.get("viewport") or {
+        #: `setViewportSize`): the hand plans inside it, unless the page is not pinned (`planning_viewport`).
+        self.viewport_size = _viewport_as_told(context.options.get("viewport")) or {
             "width": 1280, "height": 720}
+        #: ⛔ A POPUP THE ENGINE DID NOT PIN has no viewport of its own: its size is its window's, which can still change after its first
+        #: script, so the client is told none (`viewport_size` None, Playwright's meaning of a page whose viewport is not emulated) and
+        #: the wrapper reads the size when it needs it (`planning_viewport`). True from birth for a popup under the declared default;
+        #: `setViewportSize` pins the page and ends it.
+        self.viewport_unpinned = self._is_unpinned(context, opener)
+        self._last_window_size: Optional[Dict[str, int]] = None
         #: ⛔ THE HAND, built where the page's number and the session's seed
         #: meet: one stream per page, the seed the client's cursor drew from
         #: (`_cursor.page_motion_seed`). See `pointer.py`.
         self.pointer = Pointer(
             self.actions, self.injected, self.number,
             context.browser.session_seed, context.browser.motion_budget_s,
-            lambda: self.viewport_size,
+            self.planning_viewport,
             draws=context.browser.pointer_draws)
         self._frames: Dict[str, Any] = {}
         #: The child frames the client was told of (`frameAttached`), to tell it of the ones born before the hook was in.
@@ -3429,14 +3536,15 @@ class PageDispatcher(Dispatcher):
             name=getattr(known, "name", "") or "",
             load_states=sorted(getattr(known, "states", []) or []) or None,
             told_commit=self._last_commit(known))
-        viewport = self.viewport_size
+        viewport = self.told_viewport()
         # `pageNumber` is ours, not Playwright's: the number the page's
         # rhythms are drawn under (`pointer.py` and the actions' nonce read it
         # from `self.number`), told to the client so that it can name the page
         # the way the server does.
-        initializer = {"mainFrame": self.frame.channel,
-                       "viewportSize": viewport, "isClosed": False,
+        initializer = {"mainFrame": self.frame.channel, "isClosed": False,
                        "pageNumber": self.number}
+        if viewport is not None:
+            initializer["viewportSize"] = viewport
         if opener is not None:
             # ⛔ THE OPENER TRAVELS IN THE INITIALIZER, and nowhere else. The
             # client resolves `page.opener()` from it and emits `popup` on the
@@ -4385,11 +4493,46 @@ class PageDispatcher(Dispatcher):
         return None
 
     # ── viewport, media, capture ────────────────────────────────────────────
+    @staticmethod
+    def _is_unpinned(context: "BrowserContextDispatcher", opener: Optional["PageDispatcher"]) -> bool:
+        """Whether the engine did not pin this page: any page of a context made with `no_viewport=True`, or a popup whose context viewport is only the
+        declared default."""
+        return _context_has_no_viewport(context.options) or (opener is not None and _viewport_is_declared(context.options.get("viewport")))
+
+    def told_viewport(self) -> Optional[Dict[str, int]]:
+        """The viewport the client is told (`page.viewport_size`): none for a popup the engine did not pin."""
+        return None if self.viewport_unpinned else self.viewport_size
+
+    def planning_viewport(self) -> Dict[str, int]:
+        """The size the hand plans inside and the bounds checks use, at the time of use: the window's own for a popup the engine did not
+        pin (the last one read when the window cannot be read now), else the viewport the client was told."""
+        if not self.viewport_unpinned:
+            return self.viewport_size
+        size = self._window_size()
+        if size is not None:
+            self._last_window_size = size
+        return self._last_window_size or self.viewport_size
+
+    def _window_size(self) -> Optional[Dict[str, int]]:
+        """The content size of this page's window, as the page reads it (`innerWidth`, `innerHeight`), or None when it cannot be read."""
+        try:
+            box = self.injected.evaluate(
+                self.main_frame_id,
+                "({width: window.innerWidth, height: window.innerHeight})")
+        except Exception:
+            return None
+        if (isinstance(box, dict) and isinstance(box.get("width"), (int, float))
+                and isinstance(box.get("height"), (int, float))
+                and box["width"] > 0 and box["height"] > 0):
+            return {"width": int(box["width"]), "height": int(box["height"])}
+        return None
+
     def op_set_viewport_size(self, params: Dict) -> Any:
         self.send("Page.setViewportSize", only_set(
             {"viewportSize": params.get("viewportSize")}))
         if params.get("viewportSize"):
             self.viewport_size = params["viewportSize"]
+            self.viewport_unpinned = False          # a size the client set pins the page
         return None
 
     def op_emulate_media(self, params: Dict) -> Any:
@@ -4458,6 +4601,10 @@ class PageDispatcher(Dispatcher):
         # A clip the CALLER supplied is passed through untouched. Playwright
         # documents it in page coordinates, which is what the engine wants, so
         # there is nothing to translate.
+        # ⛔ THE REFUSALS ARE `_refuse_unserved_screenshot_parameters`, THE FIRST THING HERE AND THE FIRST THING IN THE ELEMENT'S SCREENSHOT.
+        # It is idempotent, so the element's call, which hands its rectangle and the caller's parameters to this one, passes it twice
+        # and the second pass is the same answer.
+        _refuse_unserved_screenshot_parameters(params)
         clip = params.get("clip")
         if not clip:
             box = self.injected.evaluate(
@@ -5557,6 +5704,18 @@ class BrowserDispatcher(Dispatcher):
     METHODS = {"newContext": "op_new_context", "close": "op_close",
                "newPage": "op_new_page"}
 
+    def answers_later(self, method: str, params: Dict) -> bool:
+        """A context given a SOCKS5 proxy waits for the final UDP verdict of that endpoint (the core measures it before the proxy is
+        declared: ~11 s for a first endpoint), so `newContext` and `newPage` with one are answered from a thread of their own (`Deferred`),
+        never by the transport worker that took them. The context's guid reaches the client in the reply, so nothing can name it before
+        its proxy is applied."""
+        if method not in ("newContext", "newPage"):
+            return False
+        try:
+            return UdpExitCache.key(params.get("proxy")) is not None
+        except ValueError:
+            return False              # a proxy that cannot be read is refused at once, by the command itself
+
     #: How long the engine's reader waits for the gate of the events before it delivers the event anyway (see `events_gate`).
     GATE_WAIT_S = 5.0
     #: How long a page that is being built waits for the gate before it is built without it.
@@ -5624,6 +5783,10 @@ class BrowserDispatcher(Dispatcher):
         #: Where this session measures a proxy's UDP exit from (the launch's `udp_stun_servers`, "ip:port"
         #: strings; None = the two public defaults): the launch and every context proxy use the same list.
         self.udp_stun_servers = udp_stun_servers
+        #: The final UDP verdicts this served browser has measured, per proxy endpoint (the core's `UdpExitCache`, kept the way
+        #: the core's own `Browser` keeps one): the first context given an endpoint waits for its measurement, the later ones
+        #: reuse it. ONE per browser, never shared with another one, and it dies with it.
+        self.udp_exit_cache = UdpExitCache()
         #: Chosen for this browser: the prefix of the native names of its exposed functions (see `_bindings`), and the
         #: directory of its engine (set by `launch`), which says whether the engine has what they need.
         self.binding_token = secrets.token_hex(6)
@@ -6410,8 +6573,10 @@ class BrowserDispatcher(Dispatcher):
                 # proxy. The core discovers the TCP exit through the proxy and measures the UDP beside it, once per
                 # proxy (cached by endpoint, a hash of the credentials and the servers), from the STUN servers the
                 # SESSION was launched with: this is the ONE place a context's proxy is applied, for the sync and
-                # async clients and for a remote one alike. A `udp` key in what the caller wrote is not read.
-                proxy = context_proxy_command(params["proxy"], self.udp_stun_servers)
+                # async clients and for a remote one alike. A `udp` key in what the caller wrote is not read. The core WAITS for
+                # the final verdict before it returns, and this browser's cache keeps it: only the first context given an
+                # endpoint pays the wait.
+                proxy = context_proxy_command(params["proxy"], self.udp_stun_servers, self.udp_exit_cache)
             except ValueError as exc:
                 raise ProtocolException(
                     "new_context(proxy=...) cannot be applied: %s" % exc)
@@ -6466,7 +6631,7 @@ class BrowserDispatcher(Dispatcher):
             self._context_send("Browser.grantPermissions",
                            {"browserContextId": context_id, "origin": "*",
                             "permissions": _engine_permissions(permissions)})
-        viewport = params.get("viewport")
+        viewport = None if _context_has_no_viewport(params) else params.get("viewport")
         if viewport:
             # ⛔ `screen` is a SEPARATE option from `viewport` and rides in
             # the same command. Without it the page reports a screen the size
@@ -6474,6 +6639,10 @@ class BrowserDispatcher(Dispatcher):
             # this project spends a pref on getting right.
             wanted: Dict[str, Any] = {"viewportSize": {
                 "width": viewport["width"], "height": viewport["height"]}}
+            # ⛔ ONE BIT: the size is the core's declaration for the main window, not the user's. The engine pins a tab to it either way;
+            # a popup that names no size is pinned only to a size the user chose, as upstream does.
+            if _viewport_is_declared(viewport):
+                wanted["isDeclaredDefault"] = True
             screen = params.get("screen")
             if screen:
                 wanted["screenSize"] = {"width": screen["width"],
@@ -6846,6 +7015,10 @@ class BrowserTypeDispatcher(Dispatcher):
         except BaseException:
             conn.close()
             raise
+        # The verdict the launch's geo step measured for the session's proxy is the browser's first one, as the core's `launch`
+        # keeps it: a context given the same endpoint does not measure it again.
+        if params.get("proxy"):
+            browser.udp_exit_cache.remember(params["proxy"], udp_exit)
         browser.engine_dir = os.path.dirname(str(executable))
         return {"browser": browser.channel}
 

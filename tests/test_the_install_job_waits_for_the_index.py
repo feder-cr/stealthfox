@@ -14,13 +14,15 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
 
 import pytest
 
-pytestmark = pytest.mark.unit
+# `timeout` is only the bound on a hang (44 starts of a shim at 4 s each, what a machine under a hundred busy processes took, are 3 minutes of real time): the verdict on a wait that ignores its deadline is the fake clock's, in fake seconds (see _FAKE_CLOCK).
+pytestmark = [pytest.mark.unit, pytest.mark.timeout(600, method="thread")]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "user-install.yml"
@@ -35,7 +37,8 @@ def _wait_script() -> str:
     return textwrap.dedent(m.group(1)) + "\n"
 
 
-# How a fake installer counts its calls. ATOMIC: the wait kills a call that does not answer and reads the count while calls run, and
+# How a fake installer COUNTED its calls before the shims were not Python any more (the shims below append one line to their count file, which
+# never truncates; this snippet stays as the case the kill test at the end of the first block of tests holds). ATOMIC: the wait kills a call that does not answer and reads the count while calls run, and
 # `write_text` truncates the file before it writes, so a call killed or read in between left an empty counter (`int('')`, a ValueError
 # in the release gate of 14/11). The new count goes to a file of its own and replaces the old one in one step.
 _COUNT_CALL = """
@@ -52,72 +55,134 @@ os.replace(tmp, p)
 # the clock moves only by what the script sleeps and by what a call is said to cost, never by the real time a call took. How many rounds the
 # wait makes is then decided by the answers of the installers and by its own arithmetic, whatever the load of the machine running the test.
 # A call is free in fake time; one that hangs (exit code HUNG) costs the whole limit it was given, as a real one would. `subprocess` is imported
-# before the clock is replaced, so its own timeouts stay on the real one.
+# before the clock is replaced, so its own timeouts stay on the real one - but not its `time.sleep`: on POSIX `Popen.wait(timeout)` (which `run` ends
+# with) polls `waitpid` in a loop that sleeps through the MODULE attribute `time.sleep`, up to 0.05 s a turn. A child that has closed its pipes and is not
+# yet reaped (an interpreter shutting down on a busy machine) made that loop spin with the fake sleep, each turn adding up to 0.05 s of fake time at no
+# real cost: 60 turns passed the 3 s of INDEX_WAIT_SECONDS after one all-yes round ("1 of 3 rounds in a row ()" on the Linux job of #612). So the real
+# `run` executes with the real clock back in place, and the fake one is put back when it returns. The fake clock is also the judge of a wait that
+# ignores its deadline: once fake time passes `_LIMIT` (set by the test to 10 times INDEX_WAIT_SECONDS) the fake sleep raises AssertionError, in fake seconds.
 _HUNG = 99
 _FAKE_CLOCK = """
 import subprocess, time
 _now = [1000.0]
 _run = subprocess.run
+_real_monotonic = time.monotonic
+_real_sleep = time.sleep
+
+
+_LIMIT = [None]
+
+
+def _fake_sleep(seconds):
+    _now[0] += seconds
+    if _LIMIT[0] is not None and _now[0] > _LIMIT[0]:
+        raise AssertionError("it does not read its deadline")
 
 
 def _run_in_fake_time(*args, **kwargs):
-    done = _run(*args, **dict(kwargs, timeout=60))
+    time.monotonic, time.sleep = _real_monotonic, _real_sleep
+    try:
+        done = _run(*args, **dict(kwargs, timeout=None))
+    finally:
+        time.monotonic, time.sleep = lambda: _now[0], _fake_sleep
     if done.returncode == %d:
         _now[0] += kwargs["timeout"]
         raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
     return done
 
 
-def _sleep(seconds):
-    _now[0] += seconds
-
-
 subprocess.run = _run_in_fake_time
 time.monotonic = lambda: _now[0]
-time.sleep = _sleep
+time.sleep = _fake_sleep
 """ % _HUNG
 
 
-def _tool(tmp_path, name, plan, load=0.0):
-    """A regular package `name` on the shim path whose `__main__` answers call number i as plan[i] says (the last letter repeats):
+_WINDOWS = os.name == "nt"
+
+
+def _tool(tmp_path, name, plan, load=0.0, linger=0.0):
+    """A `pip` or `uv` that is NOT a Python process (a start of one costs seconds on a busy machine, and the wait starts two for each of its 22 rounds):
+    a .cmd on Windows, an sh script on Linux, named as the tool, in `<tmp_path>/shim`. It answers call number i as plan[i] says (the last letter repeats):
     y = resolves it, n = no such version, h = does not answer (exits with HUNG, which the fake clock below turns into a call that outlived its limit).
-    It counts its calls in `<name>-calls`. `load` is real time every call spends before it answers: what a machine busy with other work takes."""
-    shim = tmp_path / "shim" / name
-    shim.mkdir(parents=True)
-    (shim / "__init__.py").write_text("", encoding="utf-8")   # a REGULAR package: a namespace one loses to the real one of the environment
-    (shim / "__main__.py").write_text(_COUNT_CALL % str(tmp_path / (name + "-calls")) + textwrap.dedent("""
-        import sys, time
-        sys.stdin.read() if %r == "uv" else None
-        plan = %r
-        what = plan[min(n, len(plan) - 1)]
-        time.sleep(%r)
-        if what == "h":
-            sys.exit(%d)
-        if what == "y":
-            sys.exit(0)
-        sys.stderr.write("ERROR: No matching distribution found for invisible-playwright==9.9.9" + chr(10))
-        sys.exit(1)
-    """) % (name, plan, load, _HUNG), encoding="utf-8")
+    Each call appends one line to `<name>-calls`, which the test counts. `load` is real time every call spends before it answers: what a machine busy
+    with other work takes. `linger` is real time it spends AFTER it answered, before it exits (on POSIX with its pipes closed first: a child that is not
+    yet reaped, the window a busy machine opens). On Windows a delay is `ping`, whole seconds (cmd has no shorter sleep that needs no new process).
+    On Windows the uv shim leaves its stdin unread (reading it would be one more process a round); the 29 bytes of `input` fit in the pipe, and a pipe closed early is ignored by `communicate`."""
+    shim = tmp_path / "shim"
+    shim.mkdir(exist_ok=True)
+    count = str(tmp_path / (name + "-calls"))
+    stderr_line = "ERROR: No matching distribution found for invisible-playwright==9.9.9"
+    last = plan[-1]
+    if _WINDOWS:
+        lines = ["@echo off", "setlocal"]
+        if len(plan) > 1:
+            lines += ['set "n=0"', 'if exist "%s" for /f "usebackq delims=" %%%%a in ("%s") do set /a n+=1' % (count, count)]
+        lines.append('>>"%s" echo x' % count)
+        lines.append('set "what=%s"' % last)
+        lines += ['if "%%n%%"=="%d" set "what=%s"' % (i, c) for i, c in enumerate(plan[:-1])]
+        if load:
+            lines.append("ping -n %d 127.0.0.1 >nul" % (int(-(-load // 1)) + 1))
+        lines.append('if "%what%"=="n" >&2 echo ' + stderr_line)
+        if linger:
+            lines.append("ping -n %d 127.0.0.1 >nul" % (int(-(-linger // 1)) + 1))
+        lines += ['if "%%what%%"=="h" exit /b %d' % _HUNG, 'if "%what%"=="n" exit /b 1', "exit /b 0"]
+        path = shim / (name + ".cmd")
+        path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", newline="")
+    else:
+        q = shlex.quote(count)
+        lines = ["#!/bin/sh", "n=0", 'if [ -f %s ]; then while read -r _l; do n=$((n + 1)); done < %s; fi' % (q, q), "echo x >> " + q]
+        if name == "uv":
+            lines.append("while read -r _l; do :; done")
+        lines.append("case $n in")
+        lines += ["  %d) what=%s;;" % (i, c) for i, c in enumerate(plan[:-1])]
+        lines += ["  *) what=%s;;" % last, "esac"]
+        if load:
+            lines.append("sleep %r" % load)
+        lines.append('if [ "$what" = n ]; then echo %s >&2; fi' % shlex.quote(stderr_line))
+        if linger:
+            lines += ['exec 1>&- 2>&-', "sleep %r" % linger]
+        lines += ['case $what in h) exit %d;; n) exit 1;; esac' % _HUNG, "exit 0"]
+        path = shim / name
+        path.write_text("\n".join(lines) + "\n", encoding="ascii", newline="")
+        path.chmod(0o755)
 
 
-def _run_the_wait(tmp_path, pip="y", uv="y", *, seconds=3.0, poll=0.05, call_seconds=None, load=0.0):
+# The wait asks `sys.executable -m pip ...` and `sys.executable -m uv ...` (the script of the step, unchanged); in this test the two commands start the shims of
+# the folder instead, whatever else is on the machine. A command of any other form is an error here: the test must not run the real pip.
+_THROUGH_THE_SHIMS = """
+_clocked_run = subprocess.run
+
+
+def _through_the_shims(command, *args, **kwargs):
+    if len(command) < 3 or command[0] != sys.executable or command[1] != "-m" or command[2] not in ("pip", "uv"):
+        raise AssertionError("the wait runs a command this test has no shim for: %%r" %% (command,))
+    return _clocked_run([os.path.join(%r, command[2] + %r)] + list(command[3:]), *args, **kwargs)
+
+
+subprocess.run = _through_the_shims
+"""
+
+
+def _run_the_wait(tmp_path, pip="y", uv="y", *, seconds=3.0, poll=0.05, call_seconds=None, load=0.0, linger=0.0):
     """Run the script of the step in a project named ``invisible-playwright`` 9.9.9, with a ``pip`` and a ``uv`` that answer as their plans say.
+    Its fake clock is the judge of the deadline: past 10 times INDEX_WAIT_SECONDS of fake time the next sleep raises "it does not read its deadline"
+    (the child exits nonzero and its message is the failure here); no real time limit decides, `pytest.mark.timeout` only bounds a hang.
     Returns (completed process, pip calls, uv calls)."""
     # The tree declares 0.99.0 and the ledger pull request records 9.9.9 (what the step before the wait computes): the wait is about the latter.
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "invisible-playwright"\nversion = "0.99.0"\n', encoding="utf-8")
-    _tool(tmp_path, "pip", pip, load)
-    _tool(tmp_path, "uv", uv, load)
-    env = dict(os.environ, PYTHONPATH=str(tmp_path / "shim"), INDEX_WAIT_SECONDS=str(seconds), INDEX_WAIT_POLL=str(poll), INVPW_E2E_VERSION="9.9.9")
+    _tool(tmp_path, "pip", pip, load, linger)
+    _tool(tmp_path, "uv", uv, load, linger)
+    env = dict(os.environ, INDEX_WAIT_SECONDS=str(seconds), INDEX_WAIT_POLL=str(poll), INVPW_E2E_VERSION="9.9.9")
     if call_seconds is not None:
         env["INDEX_WAIT_CALL_SECONDS"] = str(call_seconds)
-    try:
-        r = subprocess.run([sys.executable, "-c", _FAKE_CLOCK + _wait_script()], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired:
-        pytest.fail("the wait did not end within 60 s with INDEX_WAIT_SECONDS=%s: it does not read its deadline" % seconds)
+    prefix = _FAKE_CLOCK + "_LIMIT[0] = _now[0] + 10 * %r\n" % seconds + _THROUGH_THE_SHIMS % (str(tmp_path / "shim"), ".cmd" if _WINDOWS else "")
+    r = subprocess.run([sys.executable, "-c", prefix + _wait_script()], cwd=tmp_path, env=env, capture_output=True, text=True)
+    if "it does not read its deadline" in r.stderr:
+        pytest.fail("the wait did not end within 10 times INDEX_WAIT_SECONDS=%s of fake time: %s" % (seconds, r.stderr.strip().splitlines()[-1]))
 
     def calls(name):
         f = tmp_path / (name + "-calls")
-        return int(f.read_text()) if f.exists() else 0
+        return len(f.read_text().splitlines()) if f.exists() else 0
     return r, calls("pip"), calls("uv")
 
 
@@ -148,18 +213,55 @@ def test_calls_that_take_long_on_a_busy_machine_do_not_cut_the_rounds_short(tmp_
     assert (pip_calls, uv_calls) == (4, 4), "pip %d, uv %d" % (pip_calls, uv_calls)
 
 
+def test_a_call_that_is_slow_to_exit_after_it_answered_does_not_move_the_fake_clock(tmp_path):
+    """The red of #612 (1 of 3 rounds, empty reason, 3 s of fake time gone after one all-yes round): the fake clock moved while the REAL `subprocess.run`
+    ran, because on POSIX `Popen.wait(timeout)` sleeps through `time.sleep` (0.05 s a turn, a busy loop) while a child that closed its pipes is not yet
+    reaped. Here `communicate` does what that loop does (a thousand turns of 0.05 s) on every OS; a sleep of the script itself, outside the call, still counts."""
+    script = textwrap.dedent("""
+        import subprocess, sys, time
+        _communicate = subprocess.Popen.communicate
+
+
+        def _then_the_turns_of_the_wait_loop(self, *args, **kwargs):
+            out = _communicate(self, *args, **kwargs)
+            for _ in range(1000):
+                time.sleep(0.05)
+            return out
+
+
+        subprocess.Popen.communicate = _then_the_turns_of_the_wait_loop
+        before = _now[0]
+        subprocess.run([sys.executable, "-c", "pass"], capture_output=True, text=True)
+        inside = _now[0] - before
+        time.sleep(1.0)
+        print("inside=%r after_own_sleep=%r" % (inside, _now[0] - before))
+    """)
+    r = subprocess.run([sys.executable, "-c", _FAKE_CLOCK + script], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == "inside=0.0 after_own_sleep=1.0", r.stdout + r.stderr
+
+
+def test_children_not_yet_reaped_when_their_pipes_close_do_not_cut_the_rounds_short(tmp_path):
+    """The same cause through the real `Popen._wait` (POSIX): each call closes its pipes and exits 0.3 s later, 6 calls against 3 s of fake time."""
+    r, pip_calls, uv_calls = _run_the_wait(tmp_path, linger=0.3)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (pip_calls, uv_calls) == (3, 3), "pip %d, uv %d" % (pip_calls, uv_calls)
+
+
 def test_the_wait_ends_in_an_error_that_names_the_missing_version_when_the_index_never_has_it(tmp_path):
-    r, pip_calls, _ = _run_the_wait(tmp_path, pip="n", uv="n", seconds=1.0)
+    r, pip_calls, uv_calls = _run_the_wait(tmp_path, pip="n", uv="n", seconds=1.0)
     assert r.returncode == 1, "a forgotten publish must fail the job here: " + r.stdout + r.stderr
     assert "::error::the index does not have invisible-playwright 9.9.9 yet" in r.stdout
     assert "minutes" in r.stdout and "pip said: ERROR: No matching distribution" in r.stdout and "0 of 3 rounds" in r.stdout
     assert pip_calls >= 2
+    assert (pip_calls, uv_calls) == (22, 0), "the fake clock fixes the rounds (1.0 s at 0.05 s a poll) and pip alone is asked: pip %d, uv %d" % (pip_calls, uv_calls)
 
 
 def test_pip_yes_and_uv_never_is_an_error_naming_uv(tmp_path):
-    r, _, uv_calls = _run_the_wait(tmp_path, pip="y", uv="n", seconds=1.0)
+    r, pip_calls, uv_calls = _run_the_wait(tmp_path, pip="y", uv="n", seconds=1.0)
     assert r.returncode == 1 and "uv said:" in r.stdout, r.stdout + r.stderr
     assert uv_calls >= 2
+    assert (pip_calls, uv_calls) == (22, 22), "the fake clock fixes the rounds (1.0 s at 0.05 s a poll): pip %d, uv %d" % (pip_calls, uv_calls)
 
 
 def test_a_call_that_does_not_answer_is_a_no_and_does_not_stop_the_wait(tmp_path):
@@ -205,10 +307,13 @@ def test_a_call_killed_while_it_counts_leaves_the_count_it_found(tmp_path):
 
 
 def test_the_harness_has_uv_for_the_wait_to_ask():
-    """Read as text: PyYAML is not a dependency of this package (nor of [dev]), as tests/test_ci_runs_once_per_commit.py says."""
+    """The harness is the wrapper's hashed lock (tests/test_the_install_job_has_every_module_its_tests_import.py holds the step to it), so `uv` is there when the lock holds it.
+    Read as text: PyYAML is not a dependency of this package (nor of [dev]), as tests/test_ci_runs_once_per_commit.py says."""
     found = re.search(r"^[ \t]*-[ \t]*name:[ \t]*Test harness only[ \t]*\n[ \t]*run:[ \t]*(?P<run>.+)$", WORKFLOW.read_text(encoding="utf-8"), re.M)
     assert found, "the harness step is gone"
-    assert "pip" in found.group("run") and found.group("run").split()[-1] == "uv", found.group("run")
+    assert found.group("run").split()[-2:] == ["-r", "ci/py-lock/gate.txt"], found.group("run")
+    held = re.findall(r"^uv==", (ROOT / "ci" / "py-lock" / "gate.txt").read_text(encoding="utf-8"), re.M)
+    assert held, "the lock the harness installs does not hold uv, which the wait asks (python -m uv)"
 
 
 def test_the_wait_step_still_passes_the_gate_of_the_core():

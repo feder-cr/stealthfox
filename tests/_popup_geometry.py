@@ -20,11 +20,12 @@ from _waits import wait_until
 #: position 4 (device pixels, and CSS pixels at 1.0). The screen is the one the other surface tests pin.
 PIN = {"screen.width": 1920, "screen.height": 1080, "screen.dpr": 1.0}
 
-#: A second declared window frame that no runner has: a border of 6, a popup UI of 53 above the content, a default position of 9. The declared frame at scale 1.0
-#: (8, 72, 4) is the frame of a retail Windows window, so a Windows runner's own popup has it too (outer - inner = 16 x 80) and a launch with the engine off
-#: cannot tell the declaration from the host there; a launch declared with ANOTHER frame can (the prefs are applied last, over the core's declaration).
-OTHER_FRAME = {"zoom.stealth.screen.frame_border": 6, "zoom.stealth.screen.popup_ui": 53, "zoom.stealth.screen.popup_position": 9}
-OTHER_BORDER, OTHER_POPUP_UI, OTHER_POSITION = 6, 53, 9
+#: A second declared window frame that no runner has: a border of 6 and a popup UI of 53 above the content. The declared frame at scale 1.0 (8, 72) is the frame
+#: of a retail Windows window, so a Windows runner's own popup has it too (outer - inner = 16 x 80) and a launch with the engine off cannot tell the declaration from
+#: the host there; a launch declared with ANOTHER frame can (the prefs are applied last, over the core's declaration). The position of an unpositioned popup is not
+#: declared: it is Firefox's own rule (browser.xhtml screenX/screenY = 4, the stagger, the clamp), the same under every frame.
+OTHER_FRAME = {"zoom.stealth.screen.frame_border": 6, "zoom.stealth.screen.popup_ui": 53}
+OTHER_BORDER, OTHER_POPUP_UI = 6, 53
 
 READ = """() => ({iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight,
                  sx: screenX, sy: screenY, mx: mozInnerScreenX, my: mozInnerScreenY})"""

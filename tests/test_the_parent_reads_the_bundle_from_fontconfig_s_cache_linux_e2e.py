@@ -1,68 +1,33 @@
-"""The parent reads the bundle of fonts from fontconfig's cache and does not scan it again (e2e, Linux, from firefox-66).
+"""The engine writes and reads no fontconfig cache (e2e, Linux, from firefox-72; the file keeps the name and the test ids of the warm-cache test it was).
 
-Why Linux only: fontconfig exists only there. On Windows the parent rebuilds a font from the path a text run carries with DirectWrite,
-which opens the file by its path and keeps no index of a folder; there is nothing to scan and nothing to cache, and this test has no
-Windows form (the row of ``ci/required-suites.json`` says so: ``linux_only``).
+Retired after the release of the 72: ``tests/test_the_host_fontconfig_rules_do_not_reach_the_text_pixels_linux_e2e.py`` (the rules of a user do not reach the pixels
+of the text) and ``tests/test_no_fontconfig_file_of_the_host_is_opened_and_the_screenshot_draws_the_bundle_linux_e2e.py`` (no fontconfig file of the host is opened, the screenshot draws the bundle with the caches poisoned) replace it, and
+its entry in ``ci/retired-tests.json`` goes to main then. Until then it asserts the same principle on the simplest case, two launches with the same cache folder.
 
-What the engine does. A screenshot sends each font of a text run to the parent as a path and a face index, and the parent turns it into
-a font again with fontconfig (``UnscaledFontFontconfig::CreateFromFontDescriptor``). For fontconfig to know the files of the bundle the
-parent gives it the folder ``<GRE>/fonts`` with ``FcConfigAppFontAddDir`` (``gfxFcPlatformFontList::ActivateBundledFonts``, which the
-shared font list of the parent calls first). On a COLD cache fontconfig opens and scans every file of the folder (about 121) and writes a
-cache under ``$XDG_CACHE_HOME/fontconfig``. On a WARM cache it must read that cache (a ``*.cache-*`` file) and NOT open the files again for
-the scan: it is the difference between a start that reads 121 fonts and a start that reads one file.
+Why Linux only: fontconfig exists only there. On Windows the parent rebuilds a font from the path a text run carries with DirectWrite, which opens the file by
+its path and keeps no index of a folder; there is nothing to scan and nothing to cache, and this test has no Windows form (the row of
+``ci/required-suites.json`` says so: ``linux_only``).
 
-The measurement. Two launches of the same binary with the same ``XDG_CACHE_HOME``, a new folder of the test: the first is cold, the second
-warm. Each runs under ``strace -f -ttt`` (the stand-in of ``tests/_strace_stand_in.py``) that traces the opens of the browser. The environment reaches the browser as it does for a user: the test sets
-``XDG_CACHE_HOME`` in its own environment, and the core composes the engine's environment from it (``build_launch_env``: it removes the
-host's ``MOZ_*``, ``LANG``, ``TZ`` and the toolkit families, and nothing else); that the variable did arrive is shown by the cache that is
-written under it.
+What the engine does. It runs fontconfig on its own empty configuration: no ``fonts.conf``, no rule, no cache folder. It does not show ``<GRE>/fonts`` to
+fontconfig (the core declares ``gfx.bundled-fonts.activate=0`` on Linux), so nothing scans the folder and nothing writes a cache of it, and a screenshot takes the
+file and the face of each text run from the bundle's manifest. The engine neither writes nor reads a fontconfig cache, on a cold folder or a warm one.
 
-Scan or drawing: the criterion. FreeType also opens a file of the bundle (``FT_New_Face`` from the path) when a text run is DRAWN, in the
-parent for the screenshot and in the content process for the page: those opens are not a scan and they happen in the warm launch too. The
-scan is made by the parent while it builds the font list, before there is a page. So the test counts only what the PARENT process opens
-between the start of the browser and the moment the wrapper has returned the launched browser, before any page is opened (``new_page``
-is not yet called). The point is a position in the strace log (its size when the launch returns), not a time: the log is written line by
-line, and everything the parent did to build its font list is before it. The opens after it (the page with every family of the
-screenshot test, and the screenshot) are measured as well and written to the evidence, as ``after_startup``, but the assertion does not
-read them.
+The measurement. Two launches of the same binary with the same ``XDG_CACHE_HOME`` and the same ``HOME``, both new folders of the test (the test sets them in
+its own environment, and the core composes the engine's environment from it; that they arrived is read from ``/proc/<pid>/environ`` of the parent). Each runs
+under ``strace -f`` (the stand-in of ``tests/_strace_stand_in.py``) and draws a page with every family of the screenshot test and takes a screenshot. The test asserts,
+for each launch:
 
-Why "all or none" and not "none that the cold one opened". Even on a warm cache the parent opens a few files of the bundle before the
-first page, to USE them (the face blob of a font of its own interface is opened and mapped); those files are also in the cold set, so a
-test that asks for an empty intersection would be red for a good engine. What a scan is, is different: fontconfig scans a folder as a
-whole (``FcDirCacheScan`` opens every file of it) or reads the cache of the folder and opens none for the scan. So the test asks about
-the whole folder, as the disk lists it (no number written by hand):
+  * no fontconfig cache file (``<md5>-<arch>.cache-<n>``, and the ``.NEW`` and ``.TMP-*`` it is written through) is under ``XDG_CACHE_HOME`` or ``HOME`` when the
+    launch has ended: nothing was written, so the second launch finds nothing the first left;
+  * no process of the browser OPENED such a file, in any folder, whatever the result of the open (an open of ``<md5>-le64.cache-9`` that is refused is a look for a
+    cache all the same).
 
-  * the validity of the measurement: the cold parent opened EVERY font file of ``<GRE>/fonts`` in the window, and fontconfig wrote its
-    cache under ``$XDG_CACHE_HOME/fontconfig``; otherwise the window does not see the scan and the test says it cannot judge;
-  * the assertion, the only one that judges: in the same window the warm parent does NOT open every font file of the folder, and it
-    opens a ``*.cache-*`` file under ``$XDG_CACHE_HOME/fontconfig``.
+The launch is valid only when the strace log has lines and the parent's environment carries the two folders: otherwise a clean result would say nothing. An open is
+counted whatever its result (strace splits a call that another thread interrupts in "PID openat(... <unfinished ...>" and "PID <... openat resumed>) = -1 ENOENT";
+an unfinished line with no resumed line is counted too, since the look happened).
 
-The files of the folder that are not fonts (a ``.list``, a README) are left out of the list, explicitly: a font is a file whose name ends
-in one of ``FONT_EXTENSIONS`` (what fontconfig reads through FreeType); the evidence names the files that were left out. The files the
-warm parent opened are in the evidence, by name. No threshold: a set that is not the whole folder, and a file that is read.
-
-Evidence, whatever the verdict: when ``RUNNER_TEMP`` is set the test writes ``result.json`` and, for each launch, the opens of the bundle
-by the parent with their time, under ``$RUNNER_TEMP/invpw-evidence/fontconfig-cache/``. For the cold and the warm launch (and for a
-third, "before", see below): the interval in seconds between the first and the last open of a file of ``<GRE>/fonts`` by the parent, how
-many opens, how many distinct files, the name and size of each file of fontconfig's cache, the ``VmRSS`` of the parent after
-``about:blank`` and after a page with every family of the screenshot test (drawn and screenshotted).
-
-The third launch, "before", is evidence only: the engine with ``gfx.bundled-fonts.activate`` = 0 never shows the folder to fontconfig (the
-pref is Mozilla's, ``mirror: once``, read at start; ``ActivateBundledFonts`` is under ``!= 0``), which is what the parent did before the
-correction. The core does not declare that pref anywhere, so the caller's ``extra_prefs`` (applied last, ``_apply_caller_overlay``) is
-the only place that says it. If that launch fails, its error is in the evidence and nothing else changes.
-
-What is a cache "of the bundle", and what is an open that happened. fontconfig names the cache of a folder by the md5 of the folder's
-path (``<md5>-le64.cache-9``), so the cache of the bundle is the file whose name starts with the md5 of ``<GRE>/fonts`` (and, in the same
-launch, with the name fontconfig itself prints for that folder, ``FC_DEBUG=16``); a ``*.cache-*`` file of a system folder
-(``/usr/share/fonts``...) is a different cache and proves nothing about the bundle. An open counts only when its result is on the log:
-strace splits a call that another thread interrupts in "PID openat(... <unfinished ...>" and "PID <... openat resumed>) = -1 ENOENT", the
-result is on the second line, and an unfinished line with no resumed line has no result and is not counted either way.
-
-The evidence of a launch (when ``RUNNER_TEMP`` is set) also holds what fontconfig says: the browser runs with ``FC_DEBUG=16`` (what it
-does with caches: the folders it examines, the caches it finds valid, the writes), strace saves the writes to the descriptors 1 and 2
-(``fc-debug-<launch>.txt``), and ``trace-<launch>.tsv`` has every open of a ``*.cache-*`` file or of a ``CACHEDIR.TAG`` by any process, in any
-folder, and every line that names the bundle's folder or the cache folder: where fontconfig found a valid cache is on it.
+Evidence, whatever the verdict: when ``RUNNER_TEMP`` is set the test writes ``result.json`` under ``$RUNNER_TEMP/invpw-evidence/fontconfig-cache/``: for each launch, the
+environment of the parent, what is under the two folders, and every open of a cache file with the role of its process.
 
 Run: pytest tests/test_the_parent_reads_the_bundle_from_fontconfig_s_cache_linux_e2e.py -m e2e -v
 """
@@ -83,6 +48,7 @@ import pytest
 
 from _waits import wait_until
 from test_a_screenshot_draws_the_text_of_the_bundled_fonts_as_the_content_does_e2e import EVIDENCE_FOLDER, FAMILIES
+from test_no_fontconfig_file_of_the_host_is_opened_and_the_screenshot_draws_the_bundle_linux_e2e import _CACHE_FILE, OPEN_CALLS, paths_of_calls
 from _strace_stand_in import (
     _detached, _group_members, _group_of, _kill_group, _LINE, _require_strace_can_trace, _RESUMED, _roles, _stand_in, _wait_for_exit)
 
@@ -91,20 +57,10 @@ pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fontconfig is the Linux font system"),
 ]
 
-#: Opens, and what is needed to tell the parent from a content process (``_roles`` reads the execve and the clones).
-TRACE = "execve,clone,clone3,fork,vfork,openat,openat2,write"
-
-#: What fontconfig prints with ``FC_DEBUG=16`` goes to the descriptor 1 (the core reads it as the browser's output, and keeps 200 lines): the
-#: strace log also holds the ``write`` calls, and ``_fc_debug_text`` keeps those to the descriptors 1 and 2. NOT ``--trace-fds=1,2``: it
-#: filters EVERY traced call by descriptor, so the execve, clone and openat lines (which the parent's identity and the opens are read
-#: from) are gone and the test saw no parent (candidate run 44749623531).
-FC_DEBUG = "16"
+#: What is traced: the opens (what the test judges), the writes (``_fc_debug_text`` reads the descriptors 1 and 2), and the execve and clones (the role of a process).
+TRACE = "execve,clone,clone3,fork,vfork,open,openat,openat2,write"
 
 SEED = 21
-
-#: What counts as a font of the bundle in the folder ``<GRE>/fonts``: the extensions of the files fontconfig reads through FreeType. Any
-#: other file of the folder (a ``.list``, a README) is not a font and is left out of the list, and the evidence says which ones.
-FONT_EXTENSIONS = (".ttf", ".ttc", ".otf", ".otc", ".pfb", ".pfa", ".pcf", ".pcf.gz", ".bdf", ".woff", ".woff2", ".pfr", ".fon", ".fnt")
 
 #: ``strace -f -ttt``: "PID EPOCH call(...". ``_LINE`` and ``_roles`` read "PID call(...", so the epoch is taken off first and kept apart.
 _STAMPED = re.compile(r"^(\d+)\s+(\d+\.\d+)\s+(.*)$")
@@ -130,13 +86,6 @@ def _page_with_every_family() -> str:
 def _evidence_dir():
     base = os.environ.get("RUNNER_TEMP")
     return Path(base) / EVIDENCE_FOLDER / "fontconfig-cache" if base else None
-
-
-def _vmrss_kb(pid: int) -> int:
-    for line in Path("/proc/%d/status" % pid).read_text().splitlines():
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1])
-    raise AssertionError("no VmRSS in /proc/%d/status" % pid)
 
 
 def _read(log: Path, real: str, boundary: int = None):
@@ -242,17 +191,6 @@ def _fc_debug_text(lines, role) -> str:
     return "\n".join(out)
 
 
-def _summary(opens):
-    made = [o for o in opens if o["ok"]]
-    stamps = [o["t"] for o in made if o["t"] is not None]
-    return {
-        "opens": len(made),
-        "distinct_files": len({o["path"] for o in made}),
-        "refused_opens": len(opens) - len(made),
-        "first_to_last_s": round(max(stamps) - min(stamps), 6) if stamps else None,
-    }
-
-
 def _environ_of(pid: int, name: str):
     """The value of ``name`` in the environment the process ``pid`` was started with (``/proc/<pid>/environ``); None when it has none or
     the file cannot be read."""
@@ -266,114 +204,46 @@ def _environ_of(pid: int, name: str):
     return None
 
 
-def _fontconfig_cache(xdg: Path):
-    folder = xdg / "fontconfig"
-    if not folder.is_dir():
-        return []
-    return sorted(({"name": f.name, "bytes": f.stat().st_size} for f in folder.iterdir() if f.is_file()), key=lambda f: f["name"])
+def _cache_files_under(*folders: Path) -> list:
+    """The fontconfig cache files (``*.cache-<n>``, ``.NEW``, ``.TMP-*``) anywhere under the folders, as the disk lists them."""
+    found = []
+    for folder in folders:
+        for root, _dirs, files in os.walk(folder):
+            found.extend(os.path.join(root, name) for name in files if _CACHE_FILE.search(name))
+    return sorted(found)
 
 
-def _the_folder(gre_fonts: str):
-    """``(fonts, left_out)``: the names of the files of the folder as the DISK lists them, split by ``FONT_EXTENSIONS``."""
-    names = sorted(e.name for e in os.scandir(gre_fonts) if e.is_file()) if os.path.isdir(gre_fonts) else []
-    fonts = [n for n in names if n.lower().endswith(FONT_EXTENSIONS)]
-    return fonts, [n for n in names if n not in fonts]
-
-
-def _launch(firefox_binary, work: Path, xdg: Path, extra_prefs=None):
-    """One launch of the binary under strace, with ``XDG_CACHE_HOME`` = ``xdg`` in the environment of the test. Returns what the log and
-    /proc say; the browser is gone when it returns."""
+def _launch(firefox_binary, work: Path, xdg: Path, home: Path):
+    """One launch of the binary under strace, with ``XDG_CACHE_HOME`` = ``xdg`` and ``HOME`` = ``home`` in the environment of the test. Returns what the log, /proc and the
+    disk say; the browser is gone when it returns."""
     from invisible_playwright import InvisiblePlaywright
 
     work.mkdir(parents=True)
     log, pidfile = work / "strace.log", work / "stand-in.pid"
-    stand_in = _stand_in(firefox_binary, work / "engine", log, pidfile, syscalls=TRACE, timestamps=True)
+    stand_in = _stand_in(firefox_binary, work / "engine", log, pidfile, syscalls=TRACE)
     real = os.path.realpath(firefox_binary)
-    gre_fonts = os.path.join(os.path.dirname(real), "fonts")
-    rss, boundary, pid, environ_xdg = {}, None, None, None
+    pid, environ = None, {}
     try:
-        with InvisiblePlaywright(seed=SEED, binary_path=stand_in, headless=True, extra_prefs=extra_prefs) as browser:
-            # The launch has returned: the parent has built its font list. No page has been opened yet.
-            boundary = log.stat().st_size
-            _lines, _times, _role, argv_of, _start = _read(log, real, boundary)
+        with InvisiblePlaywright(seed=SEED, binary_path=stand_in, headless=True) as browser:
+            _lines, _times, _role, argv_of, _start = _read(log, real)
             pid = _parent_pid(argv_of, real)
-            environ_xdg = _environ_of(pid, "XDG_CACHE_HOME")
+            environ = {name: _environ_of(pid, name) for name in ("XDG_CACHE_HOME", "HOME")}
             page = browser.new_page()
-            rss["after_about_blank_kb"] = _vmrss_kb(pid)
             page.set_content(_page_with_every_family())
             assert page.evaluate("() => document.body.getBoundingClientRect().width") > 0
             page.screenshot()
-            rss["after_every_family_kb"] = _vmrss_kb(pid)
     finally:
         _kill_group(pidfile)
 
-    lines, times, role, _argv_of, start = _read(log, real, boundary)
-    under = sorted({gre_fonts, os.path.realpath(gre_fonts)})
-    results = _results_of_unfinished(lines)
-    scan = _opens_of_the_parent(lines, times, role, 0, start, under, results)
-    later = _opens_of_the_parent(lines, times, role, start, len(lines), under, results)
-    fc_debug = _fc_debug_text(lines, role)
-    prefixes = _bundle_cache_prefixes(under, fc_debug)
-    fonts, left_out = _the_folder(gre_fonts)
-    opened = sorted({os.path.basename(o["path"]) for o in scan if o["ok"]})
-    cache_dir = str(xdg / "fontconfig")
-    # Evidence for a launch whose cache is missing: every line of the log, by ANY process, that names the bundle's folder, the cache
-    # folder or a ``.uuid``, with the role of the process and the window it is in (the opens above count only the parent's, and only
-    # in the window). The raw lines say who scanned (or did not), and where fontconfig wrote.
-    trace = []
-    for i, line in enumerate(lines):
-        if any(u in line for u in under) or cache_dir in line or "/.uuid" in line:
-            m = _LINE.match(line) or re.match(r"^(\d+)\s", line)
-            who = role(int(m.group(1))) if m else "?"
-            trace.append("%s\t%s\t%s\t%s" % (times[i], "startup" if i < start else "later", who, line[:400]))
-    # The reads of the cache of the BUNDLE (not of a system folder), by the parent in the window: under the cache folder, and anywhere.
-    cache_reads = [o for o in _opens_of_the_parent(lines, times, role, 0, start, [cache_dir], results)
-                   if o["ok"] and _is_a_cache_of(o["path"], prefixes)]
-    anywhere = []
-    for i, line in enumerate(lines[:start]):
-        m = _LINE.match(line)
-        if m and m.group(2) in ("openat", "openat2") and role(int(m.group(1))) == "parent":
-            quoted = _QUOTED.findall(m.group(3))
-            if quoted and _is_a_cache_of(quoted[0], prefixes) and (_open_result(lines, i, results) or -1) >= 0:
-                anywhere.append(quoted[0])
-    # Every open of a cache file or of a CACHEDIR.TAG by any process, in any folder, with its result: where fontconfig found a valid cache.
-    cache_opens = []
-    for i, line in enumerate(lines):
-        m = _LINE.match(line)
-        if m and m.group(2) in ("openat", "openat2"):
-            quoted = _QUOTED.findall(m.group(3))
-            if quoted and (".cache-" in quoted[0] or "CACHEDIR.TAG" in quoted[0]):
-                result = _open_result(lines, i, results)
-                cache_opens.append("%s\t%s\t%s\t%s\t%s" % (
-                    times[i], "startup" if i < start else "later", role(int(m.group(1))),
-                    "no-result" if result is None else ("ok" if result >= 0 else "refused"), quoted[0]))
-    trace = cache_opens + trace
+    lines, _times, role, _argv_of, _start = _read(log, real)
+    opened = [dict(call, role=role(call["pid"])) for call in paths_of_calls(lines, OPEN_CALLS) if _CACHE_FILE.search(os.path.basename(call["path"]))]
     return {
         "parent_pid": pid,
-        "parent_environ_xdg_cache_home": environ_xdg,
-        "startup": _summary(scan),
-        "after_startup": _summary(later),
-        "cache_files_read_at_startup": sorted({o["path"] for o in cache_reads}),
-        "bundle_cache_read_anywhere_at_startup": sorted(set(anywhere)),
-        "bundle_cache_names": sorted(prefixes),
-        "bundle_cache_written": [f for f in _fontconfig_cache(xdg) if _is_a_cache_of(f["name"], prefixes)],
-        "fc_debug_about_the_bundle": [l for l in fc_debug.splitlines() if any(u in l for u in under)],
-        "_fc_debug": fc_debug,
-        "fontconfig_cache": _fontconfig_cache(xdg),
-        "vmrss_kb": rss,
-        "bundle_font_files": len(fonts),
-        "files_left_out_as_not_fonts": left_out,
-        "font_files_opened_at_startup": len([n for n in opened if n in fonts]),
-        "font_files_not_opened_at_startup": [n for n in fonts if n not in opened],
-        "files_opened_at_startup": opened,
-        "_scan_opens": scan,
-        "_later_opens": later,
-        "_trace": trace,
+        "parent_environ": environ,
+        "log_lines": len(lines),
+        "cache_files_under_the_two_folders": _cache_files_under(xdg, home),
+        "cache_file_opens": opened,
     }
-
-
-def _public(measure: dict) -> dict:
-    return {k: v for k, v in measure.items() if not k.startswith("_")}
 
 
 @pytest.mark.timeout(120, method="thread")
@@ -421,71 +291,46 @@ def test_the_stand_in_stays_in_the_engine_s_place_and_its_group_is_killed_whole(
 
 
 @pytest.mark.timeout(900, method="thread")
-def test_the_warm_parent_reads_the_bundle_from_fontconfig_cache_and_does_not_scan_it(firefox_binary, engine_at_least, tmp_path, monkeypatch):
-    engine_at_least("firefox-66")
+def test_the_warm_parent_reads_the_bundle_from_fontconfig_cache_and_does_not_scan_it(firefox_binary, tmp_path, monkeypatch):
+    """The id is the one of the warm-cache test this file was; what it asserts is the 72's behaviour (see the docstring of the module)."""
     if shutil.which("strace") is None:
         pytest.fail("needs strace (apt install strace): without it nothing is measured", pytrace=False)
     _require_strace_can_trace(tmp_path)
 
-    xdg = tmp_path / "xdg-cache"
+    xdg, home = tmp_path / "xdg-cache", tmp_path / "home"
     xdg.mkdir()
+    home.mkdir()
     monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
-    monkeypatch.setenv("FC_DEBUG", FC_DEBUG)  # it only prints; the core passes it to the browser as it passes XDG_CACHE_HOME
+    monkeypatch.setenv("HOME", str(home))
+    for variable in ("FONTCONFIG_FILE", "FONTCONFIG_PATH"):
+        monkeypatch.delenv(variable, raising=False)
 
-    cold = _launch(firefox_binary, tmp_path / "cold", xdg)
-    cold_cache = cold["fontconfig_cache"]
-    warm = _launch(firefox_binary, tmp_path / "warm", xdg)
+    first = _launch(firefox_binary, tmp_path / "first", xdg, home)
+    second = _launch(firefox_binary, tmp_path / "second", xdg, home)
+    launches = {"first": first, "second": second}
 
-    # "Before": the folder is never shown to fontconfig. Its own cache folder, so that it is not warmed by the others.
-    before_xdg = tmp_path / "xdg-cache-before"
-    before_xdg.mkdir()
-    monkeypatch.setenv("XDG_CACHE_HOME", str(before_xdg))
-    try:
-        before = _launch(firefox_binary, tmp_path / "before", before_xdg, extra_prefs={"gfx.bundled-fonts.activate": 0})
-    except Exception as err:  # evidence only: a launch that fails is written down, it does not change the verdict
-        before = {"error": "%s: %s" % (type(err).__name__, str(err)[:600])}
-
-    result = {
-        "test": "the-parent-reads-the-bundle-from-fontconfig-cache",
-        "platform": sys.platform,
-        "seed": SEED,
-        "xdg_cache_home": str(xdg),
-        "criterion": ("window = what the PARENT opens before any page is opened (the strace log up to its size when the launch returned; "
-                      "the opens after it are drawing and are in after_startup). Valid: the cold parent opened every font file of "
-                      "<GRE>/fonts and fontconfig wrote its cache. Verdict: the warm parent does not open every font file of the folder "
-                      "and opens a *.cache-* file. Font files = the folder as the disk lists it, by FONT_EXTENSIONS"),
-        "cold": _public(cold),
-        "warm": _public(warm),
-        "before_gfx_bundled_fonts_activate_0": _public(before) if "error" not in before else before,
-    }
     where = _evidence_dir()
     if where is not None:
-        where.mkdir(parents=True, exist_ok=True)
-        (where / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        for name, measure in (("cold", cold), ("warm", warm), ("before", before)):
-            if "_scan_opens" in measure:
-                rows = ["%s\t%s\t%s" % (o["t"], "ok" if o["ok"] else "refused", o["path"])
-                        for o in measure["_scan_opens"] + measure["_later_opens"]]
-                (where / ("bundle-opens-%s.tsv" % name)).write_text("\n".join(rows) + "\n", encoding="utf-8")
-                (where / ("trace-%s.tsv" % name)).write_text("\n".join(measure["_trace"]) + "\n", encoding="utf-8")
-                (where / ("fc-debug-%s.txt" % name)).write_text(measure["_fc_debug"] + "\n", encoding="utf-8")
+        try:
+            where.mkdir(parents=True, exist_ok=True)
+            (where / "result.json").write_text(json.dumps(
+                {"test": "the-engine-writes-and-reads-no-fontconfig-cache", "platform": sys.platform, "seed": SEED,
+                 "xdg_cache_home": str(xdg), "home": str(home), "launches": launches}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        except Exception as exc:  # a record never changes the outcome
+            print("the record could not be written:", repr(exc))
 
-    # The measurement is valid or the test says it cannot judge.
-    assert cold["bundle_cache_written"], (
-        "the cold launch wrote no cache of the bundle under XDG_CACHE_HOME=%s (there: %s; the names of a cache of the bundle: %s). "
-        "XDG_CACHE_HOME in the parent's environment: %s. Cache of the bundle opened by the parent before a page, in any folder: %s. "
-        "What fontconfig printed about the folder of the bundle (FC_DEBUG=16): %s. The window: %s. Nothing for a warm launch to read."
-        % (xdg, [f["name"] for f in cold_cache] or "nothing", cold["bundle_cache_names"], cold["parent_environ_xdg_cache_home"],
-           cold["bundle_cache_read_anywhere_at_startup"] or "none", cold["fc_debug_about_the_bundle"] or "nothing (or FC_DEBUG not saved)",
-           cold["startup"]))
-    assert not cold["font_files_not_opened_at_startup"] and cold["bundle_font_files"], (
-        "the parent of the cold launch did not open every font file of <GRE>/fonts (%d of %d) before a page was opened: the window does "
-        "not see the scan; the test cannot judge. Not opened: %s"
-        % (cold["font_files_opened_at_startup"], cold["bundle_font_files"], cold["font_files_not_opened_at_startup"][:5]))
-
-    scanned_again = not warm["font_files_not_opened_at_startup"]
-    assert not scanned_again and warm["cache_files_read_at_startup"], (
-        "the warm parent %s. Cold: %s. Warm: %s. Cache under %s: cold %s, warm %s."
-        % ("opened every one of the %d font files of <GRE>/fonts before a page: it scanned the folder again"
-           % warm["bundle_font_files"] if scanned_again else "read no *.cache-* file of fontconfig at its start",
-           result["cold"]["startup"], result["warm"]["startup"], xdg / "fontconfig", cold_cache, warm["fontconfig_cache"]))
+    # The measurement is valid or the test says it cannot judge: the browser was traced, and the two folders reached its parent.
+    for name, launch in launches.items():
+        assert launch["log_lines"] > 0, "%s launch: strace wrote nothing, the browser was not traced" % name
+        assert launch["parent_environ"] == {"XDG_CACHE_HOME": str(xdg), "HOME": str(home)}, (
+            "%s launch: the parent's environment carries %r, not the folders of the test (XDG_CACHE_HOME=%s, HOME=%s): a clean result would say nothing"
+            % (name, launch["parent_environ"], xdg, home))
+    # The assertions: nothing written, nothing opened, on either launch.
+    for name, launch in launches.items():
+        assert not launch["cache_files_under_the_two_folders"], (
+            "%s launch: fontconfig cache files were written under XDG_CACHE_HOME or HOME: %s"
+            % (name, launch["cache_files_under_the_two_folders"][:6]))
+        assert not launch["cache_file_opens"], (
+            "%s launch: %d open(s) of a fontconfig cache file by the browser, by role %s: %s"
+            % (name, len(launch["cache_file_opens"]), sorted({o["role"] for o in launch["cache_file_opens"]}),
+               [(o["role"], o["call"], o["path"], o["result"]) for o in launch["cache_file_opens"][:6]]))
