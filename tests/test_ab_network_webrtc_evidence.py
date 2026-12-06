@@ -464,7 +464,7 @@ def test_ab_with_the_hunt_variable_runs_only_the_walk_n_times_for_each_engine_of
     monkeypatch.setattr(ab, "run_engine", never)
     monkeypatch.setattr(ab, "compare_files", never)
     monkeypatch.setenv(ab.HUNT_ENV, "webrtc:4:3")
-    assert ab.main(["ab", "--a-a", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox"]) == 0
+    assert ab.main(["ab", "--a-a", "--engine-tag", "firefox-68", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox"]) == 0
     binary = str(Path("/e/firefox"))
     assert calls == [(binary, None, "firefox-68", 4, 3), (binary, None, "firefox-68-again", 4, 3)]
     hunt = tmp_path / "network" / "hunt"
@@ -480,14 +480,14 @@ def test_ab_with_the_hunt_variable_runs_only_the_walk_n_times_for_each_engine_of
 def test_a_hunt_decides_nothing_even_when_an_engine_run_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "hunt_engine", lambda *a, **k: 1)
     monkeypatch.setenv(ab.HUNT_ENV, "webrtc:4:2")
-    assert ab.main(["ab", "--a-a", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox"]) == 0
+    assert ab.main(["ab", "--a-a", "--engine-tag", "firefox-68", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox"]) == 0
     assert json.loads((tmp_path / "network" / "hunt" / "summary.json").read_text(encoding="utf-8"))["repetitions"] == []
 
 
 def test_a_hunt_variable_that_does_not_read_is_refused_and_runs_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ab, "hunt_engine", lambda *a, **k: pytest.fail("a spec that does not read runs nothing"))
     monkeypatch.setenv(ab.HUNT_ENV, "webrtc:4")
-    assert ab.main(["ab", "--a-a", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox"]) == 2
+    assert ab.main(["ab", "--a-a", "--engine-tag", "firefox-68", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox"]) == 2
     assert "FAIL AB_NETWORK_HUNT" in capsys.readouterr().out
 
 
@@ -496,7 +496,7 @@ def test_without_the_hunt_variable_ab_is_the_a_a_it_was(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "hunt_engine", lambda *a, **k: pytest.fail("no hunt without the variable"))
     ran = []
     monkeypatch.setattr(ab, "run_engine", lambda binary, seal, label, seeds, out: ran.append(label) or 1)
-    assert ab.main(["ab", "--a-a", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox", "--seeds", "4"]) == 2
+    assert ab.main(["ab", "--a-a", "--engine-tag", "firefox-68", "--out", str(tmp_path / "network"), "--published-binary", "/e/firefox", "--seeds", "4"]) == 2
     assert ran == ["firefox-68", "firefox-68-again"], "the A/A runs the engine twice and says so when neither made a transcript: its own red, as before"
 
 

@@ -516,26 +516,27 @@ def test_the_summary_groups_by_family_and_is_a_finding_not_a_failure():
 def test_without_a_clean_dump_the_summary_says_it_and_no_file_is_written(tmp_path):
     (tmp_path / "dump-68.json").write_text(json.dumps(packed((1.0, 0, {"a": 1}))), encoding="utf-8")
     summary = tmp_path / "summary.md"
-    assert poison.write_dependence(tmp_path, summary) is None
+    assert poison.write_dependence(tmp_path, summary, "firefox-68") is None
     assert "No dump of the published engine on the clean runner" in summary.read_text(encoding="utf-8")
-    assert not (tmp_path / poison.DEPENDENCE_FILE).exists()
+    assert not (tmp_path / poison.dependence_file("firefox-68")).exists()
 
 
 def test_the_dependence_is_written_to_its_own_file_and_to_the_summary(tmp_path):
-    (tmp_path / poison.CLEAN_FILE).write_text(json.dumps(packed((1.0, 0, {"a": 1}))), encoding="utf-8")
+    (tmp_path / poison.clean_file("firefox-68")).write_text(json.dumps(packed((1.0, 0, {"a": 1}))), encoding="utf-8")
     (tmp_path / "dump-68.json").write_text(json.dumps(packed((1.0, 0, {"a": 2}))), encoding="utf-8")
     summary = tmp_path / "summary.md"
-    report = poison.write_dependence(tmp_path, summary)
-    assert json.loads((tmp_path / poison.DEPENDENCE_FILE).read_text(encoding="utf-8")) == report
+    report = poison.write_dependence(tmp_path, summary, "firefox-68")
+    assert json.loads((tmp_path / poison.dependence_file("firefox-68")).read_text(encoding="utf-8")) == report
     assert report["differences"] == [{"seed": 0, "dpr": 1.0, "leaf": "a", "clean": 1, "poisoned": 2}]
     assert "1 of 1 leaves differ" in summary.read_text(encoding="utf-8")
 
 
 def test_the_files_of_the_by_product_are_poison_files_which_the_oracle_s_listing_ignores():
-    assert poison.CLEAN_FILE.startswith("poison-") and poison.DEPENDENCE_FILE.startswith("poison-")
+    assert poison.clean_file("firefox-70").startswith("poison-") and poison.dependence_file("firefox-70").startswith("poison-")
     import ci_ab_oracle as oracle
 
-    assert oracle.clean_name("firefox-68") == poison.CLEAN_FILE
+    for tag in ("firefox-68", "firefox-70"):
+        assert oracle.clean_name(tag) == poison.clean_file(tag), "the clean dump of the oracle and the file the dependence reads are named by one tag"
 
 
 def test_the_clean_dump_is_the_published_engine_dumped_on_this_machine_and_judges_nothing(tmp_path, monkeypatch):

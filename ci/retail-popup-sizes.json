@@ -1,0 +1,541 @@
+{
+  "about": "What retail Firefox reads in a popup opened from a maximized main window, per display case and feature string, extracted by scripts/extract_retail_popup_sizes.py. Never edited by hand.",
+  "capture": {
+    "round": "2026-12-01-window-geometry-r12",
+    "run": "https://github.com/oss-invisible/core/actions/runs/46545487209",
+    "retail_captures_commit": "ef2250dee8704d3023c36661e39ea9525fe41a04",
+    "browser": {
+      "firefox_version": "159.0",
+      "build_id": "20261022150525",
+      "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790"
+    }
+  },
+  "files": [
+    {
+      "path": "dpr1/1920x1080/a/raw.json",
+      "sha256": "1e4413e6e06ff1a8fc49eba8d87cd2c1e3642550bd67242fcd8ebd03777baf6a"
+    },
+    {
+      "path": "dpr1/1920x1080/b/raw.json",
+      "sha256": "ee2d4d2b60dea8e56450fca62446a5c3135e358b6f47ead030b55eea174a35a8"
+    },
+    {
+      "path": "dpr1.25/1920x1080/a/raw.json",
+      "sha256": "440d03adc9782905764e34e983c202f816d79059e81f298316e7a0d9d19f29ab"
+    },
+    {
+      "path": "dpr1.25/1920x1080/b/raw.json",
+      "sha256": "4110bbc9b49f5f5c47b340b4a3e6f91328fe14f10247f888fbb301f9f3ff6f80"
+    },
+    {
+      "path": "dpr1.5/1920x1080/a/raw.json",
+      "sha256": "69ba9333f235aab0cf6ef86ddf14f076d67e23aec22616b5a95dabd67680a19f"
+    },
+    {
+      "path": "dpr1.5/1920x1080/b/raw.json",
+      "sha256": "ac9200c9ed122b35ba448149f08e2a560b868e80e20fa92fc2864a3b3856a1f3"
+    },
+    {
+      "path": "dpr2/1600x1200/a/raw.json",
+      "sha256": "947921aac122dd18dab3227b83b47146a9016ac5591adaa956a6bd11d9c3aa64"
+    },
+    {
+      "path": "dpr2/1600x1200/b/raw.json",
+      "sha256": "7566628ff7822d7de6d9233cb4d2e94e3d129fd79df6920dd39cee3c96c07dac"
+    }
+  ],
+  "csv_checked": {
+    "path": "WINDOW_GEOMETRY_POPUP_FRAME.csv",
+    "sha256": "205b2f62aa4d721967a011738fefb505e6a09bfc79e014d2479010756ed2ea77"
+  },
+  "cases": {
+    "1920x1080-dpr1.0": {
+      "width=500,height=400": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          516,
+          480
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "vv_height": 400
+      },
+      "popup": {
+        "inner": [
+          1920,
+          968
+        ],
+        "outer": [
+          1936,
+          1048
+        ],
+        "screen": [
+          -8,
+          -8
+        ],
+        "vv_height": 968
+      },
+      "width=500": {
+        "inner": [
+          500,
+          856
+        ],
+        "outer": [
+          516,
+          936
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "vv_height": 856
+      },
+      "height=400": {
+        "inner": [
+          1280,
+          400
+        ],
+        "outer": [
+          1296,
+          480
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "vv_height": 400
+      },
+      "width=300,height=200": {
+        "inner": [
+          300,
+          200
+        ],
+        "outer": [
+          316,
+          280
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "vv_height": 200
+      },
+      "width=800,height=600": {
+        "inner": [
+          800,
+          600
+        ],
+        "outer": [
+          816,
+          680
+        ],
+        "screen": [
+          4,
+          4
+        ],
+        "vv_height": 600
+      },
+      "left=100,top=100": {
+        "inner": [
+          1280,
+          856
+        ],
+        "outer": [
+          1296,
+          936
+        ],
+        "screen": [
+          100,
+          96
+        ],
+        "vv_height": 856
+      },
+      "left=5000,top=5000": {
+        "inner": [
+          1280,
+          856
+        ],
+        "outer": [
+          1296,
+          936
+        ],
+        "screen": [
+          624,
+          96
+        ],
+        "vv_height": 856
+      }
+    },
+    "1920x1080-dpr1.25": {
+      "width=500,height=400": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          514,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 400
+      },
+      "popup": {
+        "inner": [
+          1536,
+          752
+        ],
+        "outer": [
+          1550,
+          830
+        ],
+        "screen": [
+          -7,
+          -7
+        ],
+        "vv_height": 752
+      },
+      "width=500": {
+        "inner": [
+          500,
+          662
+        ],
+        "outer": [
+          514,
+          741
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 662.4000244140625
+      },
+      "height=400": {
+        "inner": [
+          1280,
+          401
+        ],
+        "outer": [
+          1294,
+          479
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 400.79998779296875
+      },
+      "width=300,height=200": {
+        "inner": [
+          300,
+          200
+        ],
+        "outer": [
+          314,
+          278
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 200
+      },
+      "width=800,height=600": {
+        "inner": [
+          800,
+          600
+        ],
+        "outer": [
+          814,
+          678
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 600
+      },
+      "left=100,top=100": {
+        "inner": [
+          1280,
+          662
+        ],
+        "outer": [
+          1294,
+          741
+        ],
+        "screen": [
+          100,
+          75
+        ],
+        "vv_height": 662.4000244140625
+      },
+      "left=5000,top=5000": {
+        "inner": [
+          1280,
+          662
+        ],
+        "outer": [
+          1294,
+          741
+        ],
+        "screen": [
+          242,
+          75
+        ],
+        "vv_height": 662.4000244140625
+      }
+    },
+    "1920x1080-dpr1.5": {
+      "width=500,height=400": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          515,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 400
+      },
+      "popup": {
+        "inner": [
+          1280,
+          609
+        ],
+        "outer": [
+          1295,
+          687
+        ],
+        "screen": [
+          -7,
+          -7
+        ],
+        "vv_height": 608.6666870117188
+      },
+      "width=500": {
+        "inner": [
+          501,
+          533
+        ],
+        "outer": [
+          515,
+          611
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 533.3333129882812
+      },
+      "height=400": {
+        "inner": [
+          1153,
+          400
+        ],
+        "outer": [
+          1168,
+          478
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 400
+      },
+      "width=300,height=200": {
+        "inner": [
+          300,
+          200
+        ],
+        "outer": [
+          315,
+          278
+        ],
+        "screen": [
+          3,
+          3
+        ],
+        "vv_height": 200
+      },
+      "width=800,height=600": {
+        "inner": [
+          800,
+          594
+        ],
+        "outer": [
+          815,
+          672
+        ],
+        "screen": [
+          3,
+          0
+        ],
+        "vv_height": 594
+      },
+      "left=100,top=100": {
+        "inner": [
+          1153,
+          533
+        ],
+        "outer": [
+          1168,
+          611
+        ],
+        "screen": [
+          100,
+          61
+        ],
+        "vv_height": 533.3333129882812
+      },
+      "left=5000,top=5000": {
+        "inner": [
+          1153,
+          533
+        ],
+        "outer": [
+          1168,
+          611
+        ],
+        "screen": [
+          112,
+          61
+        ],
+        "vv_height": 533.3333129882812
+      }
+    },
+    "1600x1200-dpr2.0": {
+      "width=500,height=400": {
+        "inner": [
+          500,
+          400
+        ],
+        "outer": [
+          513,
+          476
+        ],
+        "screen": [
+          2,
+          2
+        ],
+        "vv_height": 399.5
+      },
+      "popup": {
+        "inner": [
+          800,
+          489
+        ],
+        "outer": [
+          813,
+          565
+        ],
+        "screen": [
+          -6,
+          -6
+        ],
+        "vv_height": 488.5
+      },
+      "width=500": {
+        "inner": [
+          500,
+          428
+        ],
+        "outer": [
+          513,
+          504
+        ],
+        "screen": [
+          2,
+          2
+        ],
+        "vv_height": 427.5
+      },
+      "height=400": {
+        "inner": [
+          720,
+          400
+        ],
+        "outer": [
+          733,
+          476
+        ],
+        "screen": [
+          2,
+          2
+        ],
+        "vv_height": 399.5
+      },
+      "width=300,height=200": {
+        "inner": [
+          300,
+          200
+        ],
+        "outer": [
+          313,
+          276
+        ],
+        "screen": [
+          2,
+          2
+        ],
+        "vv_height": 199.5
+      },
+      "width=800,height=600": {
+        "inner": [
+          787,
+          476
+        ],
+        "outer": [
+          800,
+          552
+        ],
+        "screen": [
+          0,
+          0
+        ],
+        "vv_height": 475.5
+      },
+      "left=100,top=100": {
+        "inner": [
+          720,
+          428
+        ],
+        "outer": [
+          733,
+          504
+        ],
+        "screen": [
+          67,
+          48
+        ],
+        "vv_height": 427.5
+      },
+      "left=5000,top=5000": {
+        "inner": [
+          720,
+          428
+        ],
+        "outer": [
+          733,
+          504
+        ],
+        "screen": [
+          67,
+          48
+        ],
+        "vv_height": 427.5
+      }
+    }
+  }
+}

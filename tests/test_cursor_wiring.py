@@ -846,6 +846,7 @@ def test_a_landing_that_is_not_actionable_retries_the_caller_s_own_call(stub_mot
     def run(position, timeout):
         calls.append((position, timeout))
         if position is not None:
+            page.hits = False      # the point stopped belonging to the element: asked again, it no longer lands
             raise TimeoutError("hit target check failed")
         return "clicked"
 
@@ -856,6 +857,30 @@ def test_a_landing_that_is_not_actionable_retries_the_caller_s_own_call(stub_mot
     assert calls[0][0] is not None and calls[0][1] == 5.0
     # the caller's own call, with what is left of the caller's time
     assert calls[1][0] is None and 24.0 < calls[1][1] <= 30.0
+
+
+@pytest.mark.unit
+def test_a_slow_landing_keeps_its_point_for_the_rest_of_the_caller_s_time(stub_motion):
+    """Run 47561309148: on a loaded runner the bounded first attempt ran out on a point that still landed on the element, and the click went to
+    the exact centre. Slowness never moves the click: the same point gets what is left of the caller's time, with no warning."""
+    page, pointer = make_pointer(seed=17, max_seconds=1.0)
+    calls = []
+
+    def run(position, timeout):
+        calls.append((position, timeout))
+        if len(calls) == 1:
+            raise TimeoutError("not stable in 5s")
+        return "clicked"
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = pointer.act("main", "#buy", None, 30.0, run)
+    assert result == "clicked"
+    assert len(calls) == 2
+    assert calls[0][0] is not None and calls[0][1] == 5.0
+    assert calls[1][0] == calls[0][0], "the second attempt went to another point: %r" % (calls,)
+    assert 24.0 < calls[1][1] <= 30.0
+    assert page.disposed[-1] == "el", "the probe's handle must be released"
 
 
 @pytest.mark.unit
@@ -1020,7 +1045,7 @@ def test_neither_entry_point_decides_the_cursor_default(cls):
     What the value IS gets asserted where it lives, in the core's own suite,
     and end to end by `test_the_show_cursor_kwarg_reaches_the_prefs`.
 
-    (Owner decision 2026-08-28: on. Camoufox ships it on too. The argument for
+    (Owner decision 2026-08-28: on. The studied system ships it on too. The argument for
     off has not gone away and is recorded next to the constant: a pointer
     gliding across a window with nobody touching the mouse reads as "this is a
     bot" to any person glancing at the monitor.)
