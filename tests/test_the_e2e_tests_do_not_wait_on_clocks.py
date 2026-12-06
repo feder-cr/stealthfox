@@ -269,6 +269,9 @@ def test_a_lab_server_given_a_delay_needs_the_serial_lane_and_one_given_none_doe
     assert [v.scope for v in clocks.analyze(fake(fixture + "def test_x(through):\n    pass\n\ndef test_y(page):\n    pass\n"), "test_fake_e2e.py")] == ["test_x"], \
         "a test is as delayed as the fixture it takes, through the fixtures that take that one"
     assert rules_of(fake(fixture + "@pytest.mark.usefixtures('gateway')\ndef test_x():\n    pass\n")) == ["lab-delay"]
+    loaded = "def test_x(binary):\n    loader = HERE / 'fakeweb' / 'loader.py'\n    subprocess.Popen([sys.executable, str(loader), binary])\n"
+    assert rules_of(fake(loaded)) == ["lab-delay"], "a test that starts the fake web's background load judges under a declared load"
+    assert rules_of(fake("@pytest.mark.wall_clock\n" + loaded)) == []
 
     # green: the same test in the serial lane, whichever way the lane is declared
     assert rules_of(fake("@pytest.mark.wall_clock\n" + gateway)) == []
@@ -406,3 +409,15 @@ def test_every_rule_has_a_known_bad_case_in_this_file():
     this = Path(__file__).read_text(encoding="utf-8")
     for rule in clocks.RULES:
         assert ('"%s"' % rule) in this or ("== ['%s']" % rule) in this or ('["%s"]' % rule) in this, "no known-bad input for the rule %s" % rule
+
+
+def test_the_networkidle_case_under_a_declared_load_runs_in_the_serial_lane():
+    """Run 47553195163: in the parallel pass, beside three other workers' browsers, the case under its three loaders waited 8 s for a cross-site content process
+    and one round of 20 passed its 10 s networkidle deadline; alone with its loaders it idled 80 rounds of 80 within 2.75 s (run 47559070931)."""
+    import ast
+
+    tree = ast.parse((ROOT / "tests" / "test_fakeweb_p2_e2e.py").read_text(encoding="utf-8"))
+    name = "test_the_page_that_leaves_with_beacons_reaches_networkidle_every_time_under_a_load_of_other_browsers"
+    found = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
+    assert len(found) == 1
+    assert any("wall_clock" in clocks._marks(d) for d in found[0].decorator_list)

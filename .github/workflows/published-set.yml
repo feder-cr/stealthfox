@@ -1,0 +1,44 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# published-set.yml - the control side of the A/B oracles is the last PUBLISHED SET, and this keeps its lock equal to the index.
+#
+# An A/B oracle holds a candidate against the engine published before it, and that engine is launched by the core it was built for (it refuses a launch whose
+# declarations that core does not emit). So the control is a set: the last `invisible-playwright` on the index, the `invisible-core` it pins exactly, and the engine
+# that core's seal pins, in a venv of their own, installed by hash (ci-03): ci/py-lock/published.txt, made by scripts/ci_published_set.py. Nothing in it is chosen
+# by hand; a new release is the new baseline.
+#
+# The lock is a committed file so that a run installs it offline (the wheelhouse of the run holds the files it names). What can go stale is the lock, the day a
+# release is published: this reads the index (the JSON of the two packages, nothing is installed or run) and is RED when the committed lock is not the index's last
+# release. The fix is one command, `python scripts/ci_published_set.py resolve --write`, in the pull request that records the release.
+# ─────────────────────────────────────────────────────────────────────────────
+name: published-set
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  pull_request:
+    paths:
+      - ci/py-lock/published.txt
+      - scripts/ci_published_set.py
+      - .github/workflows/published-set.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lock-is-the-index:
+    name: the committed published set is the index's last release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the lock and the script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5 (v5.6.0)
+        with:
+          python-version: "3.12"
+      - name: The lock against the index (reads the index, installs nothing)
+        run: python scripts/ci_published_set.py check

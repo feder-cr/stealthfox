@@ -109,6 +109,57 @@ class ExpectNotMet(ProtocolException):
         self.log = list(log or [])
 
 
+class Deferred:
+    """An answer that comes LATER: what a command returns when it has to wait for something long and must not hold the worker that
+    took it.
+
+    ⛔ THE TRANSPORT'S WORKERS ARE FEW (`InProcessTransport.WORKERS` is 4, the remote server's 8) and shared by every command of a
+    client. A command that waits (a proxied `newContext` waits for the final UDP verdict of its proxy: ~11 s for a first endpoint)
+    held one for the whole wait, and four of them left no worker for a `page.evaluate`. A command that answers LATER hands its work to a
+    thread of its own (started by the server's one starter, like the engine reader's adoptions) and returns this object at once; the
+    worker is free, and the transport posts the reply when the work ends, the way a worker posts it (`begin`). Nothing else changes:
+    the object that answers is still the one the client addressed, and the reply is still the one with the client's id.
+
+    The work runs in the context the call had (`contextvars`: the call's log, the remote server's client), and the thread ends with
+    the work. It is counted by the server, and `Server.shutdown` waits for it (bounded) after the engine's connection is closed, so
+    a session that ends leaves none behind."""
+
+    def __init__(self, server: "Server", work: Callable[[], Any]) -> None:
+        self._server = server
+        self._work = work
+        self._context = contextvars.copy_context()
+        #: Set when the work has ended and its answer has been handed over (or when it could never begin).
+        self.finished = threading.Event()
+
+    def begin(self, done: Callable[[Any, Optional[BaseException]], None]) -> None:
+        """Run the work on its own thread and hand `done(result, failure)` its end. Called by the worker that took the command: it
+        returns at once (the thread is only queued to the starter)."""
+        server = self._server
+
+        def run() -> None:
+            try:
+                try:
+                    result = self._context.run(self._work)
+                except Exception as failure:  # noqa: BLE001 - the client is told, as for a command answered at once
+                    done(None, failure)
+                else:
+                    done(result, None)
+            finally:
+                server._deferred_ended(self)
+
+        def could_not_begin(why: str) -> None:
+            try:
+                done(None, ProtocolException("the answer could not be started: %s" % why))
+            finally:
+                server._deferred_ended(self)
+
+        if not server._deferred_begun(self):
+            self.finished.set()        # the session is ending: there is nobody to answer
+            return
+        server.thread_starter.start_built(
+            threading.Thread(target=run, name="invpw-answer-later", daemon=True), could_not_begin)
+
+
 class CallLog:
     """What one call did, line by line: the log Playwright's server keeps per
     call (its progress, `metadata.log`) and sends with a failure, where the
@@ -229,6 +280,8 @@ class Dispatcher:
     # ── routing ─────────────────────────────────────────────────────────────
     def call(self, method: str, params: Dict) -> Any:
         name = self.METHODS.get(method)
+        if name is not None and self.answers_later(method, params):
+            return self.server.later(lambda: getattr(self, name)(params))
         if name is None:
             # ⛔ NAME THE FEATURE, not just the missing method. "Page has no
             # method X" reads like a bug in this package; "X is part of HAR,
@@ -243,6 +296,12 @@ class Dispatcher:
                  "32-stacco-da-playwright.md section 6.5."
                  % (self.TYPE, method, method)))
         return getattr(self, name)(params)
+
+
+    def answers_later(self, method: str, params: Dict) -> bool:
+        """Whether this call waits for something long and must be answered from a thread of its own (`Deferred`), not by the worker
+        that took it. Nothing does, unless an object says so."""
+        return False
 
 
 class Server:
@@ -281,6 +340,8 @@ class Server:
         self._starter: Optional[ThreadStarter] = None
         self._starter_lock = threading.Lock()
         self._is_shut_down = False
+        #: The answers that are being worked out on a thread of their own (`later`), until each ends.
+        self._deferred: set = set()
         #: Why a thread the starter was handed could not be started (the last few).
         self.start_errors: list = []
 
@@ -301,6 +362,35 @@ class Server:
     def _start_failed(self, why: str) -> None:
         if len(self.start_errors) < 32:
             self.start_errors.append(why)
+
+    #: How long `shutdown` waits for the answers still being worked out (`later`) once the engine's connection is closed: the longest wait of
+    #: a command (a proxy's UDP verdict ends at nICEr's schedule, ~11 s after the TCP exit is known) with a margin. Their threads are daemons:
+    #: past this the process is not held.
+    DEFERRED_WAIT_S = 15.0
+
+    def later(self, work: Callable[[], Any]) -> Deferred:
+        """The answer of a command whose `work` takes long: a call returns this instead of its result and the transport posts the reply
+        when `work` ends (see `Deferred`). Called from the worker that took the command."""
+        return Deferred(self, work)
+
+    def _deferred_begun(self, deferred: Deferred) -> bool:
+        with self._starter_lock:
+            if self._is_shut_down:
+                return False
+            self._deferred.add(deferred)
+            return True
+
+    def _deferred_ended(self, deferred: Deferred) -> None:
+        with self._starter_lock:
+            self._deferred.discard(deferred)
+        deferred.finished.set()
+
+    def _wait_for_deferred(self) -> None:
+        deadline = time.monotonic() + self.DEFERRED_WAIT_S
+        with self._starter_lock:
+            pending = list(self._deferred)
+        for deferred in pending:
+            deferred.finished.wait(max(0.0, deadline - time.monotonic()))
 
     def attach(self, transport: Any) -> None:
         self._transport = transport
@@ -477,6 +567,9 @@ class Server:
             except Exception:
                 pass
         self._after_shutdown.clear()
+        # The engine's connection is closed (the hooks above): an answer still being worked out fails at its next command, and the wait
+        # of its own (a measurement) is the only thing left to wait for.
+        self._wait_for_deferred()
         with self._starter_lock:
             self._is_shut_down = True
             starter = self._starter

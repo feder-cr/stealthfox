@@ -147,6 +147,9 @@ def test_the_other_origin_of_the_fake_web_is_another_site_in_another_process(fir
 LOADERS = 3
 
 
+# wall_clock: the verdict is "networkidle within the deadline under the DECLARED load" (three loaders). In the parallel pass the other workers' browsers load the
+# runner too, and a cross-site frame waited 8 s for its content process (run 47553195163); the e2e run gives a wall_clock test the machine alone.
+@pytest.mark.wall_clock
 def test_the_page_that_leaves_with_beacons_reaches_networkidle_every_time_under_a_load_of_other_browsers(firefox_binary, engine_reaches):
     """MANDATORY CASE. `leaving_beacons_subframe` sends beacons from a frame of another site while it is sent to about:blank. With the
     context route holding them and other browsers loading pages in the background (the declared load: three loaders of ours, each a
