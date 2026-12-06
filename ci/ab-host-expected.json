@@ -2,13 +2,1755 @@
   "format": "ab-host-expected/1",
   "differences": [
     {
-      "id": "gfxtest-69",
-      "os": "linux",
+      "id": "file-c-windows-system32-coremessaging-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\coremessaging.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-directmanipulation-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\directmanipulation.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-dwmapi-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\dwmapi.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-textinputframework-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\textinputframework.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-winsta-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\winsta.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-systemresources-user32-dll-mun",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\systemresources\\user32.dll.mun",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "proc-gpu",
+      "os": "windows",
       "category": "proc",
-      "name": "gfxtest",
+      "name": "gpu",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "real window, decided 01/12",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+        "run_id": "46900013043",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-profile-appdata-roaming-microsoft-windows-recent-customdestinations",
+      "os": "windows",
+      "category": "file",
+      "name": "<profile>\\appdata\\roaming\\microsoft\\windows\\recent\\customdestinations",
       "published": "present",
       "candidate": "absent",
-      "reason": "the 69 no longer spawns the graphics probe gfxtest (GFX_PROBE_BINARY, widget/gtk/GfxInfo.cpp:55; commit 0e896e4ee1, the probe never reads the host); the paths only that process touched go with it"
+      "reason": "hidden desktop",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+        "run_id": "46903007316",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-msctfmonitor-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\msctfmonitor.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "hidden desktop",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+        "run_id": "46903007316",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-c-windows-system32-msutb-dll",
+      "os": "windows",
+      "category": "file",
+      "name": "c:\\windows\\system32\\msutb.dll",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "hidden desktop",
+      "source": {
+        "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+        "run_id": "46903007316",
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "file-engine-systemresources-firefox-exe-mun",
+      "os": "windows",
+      "category": "file",
+      "name": "<engine>\\systemresources\\firefox.exe.mun",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only: our firefox.exe differs from retail's in its resources (Nightly branding); no page reads them",
+      "source": {
+        "declared": "by hand: not derived by scripts/ci_ab_retail.py, which refuses a path retail windowed does not read",
+        "ours": {
+          "run_id": "46941424205",
+          "what": "the ab_host footprint of the r6c candidate: the loader opens <engine>\\systemresources\\firefox.exe.mun"
+        },
+        "retail": [
+          {
+            "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed/2026-12-02/footprint-retail.json",
+            "run_id": "46900013043",
+            "launches_with_it": "0/3"
+          },
+          {
+            "capture": "captures/firefox-159.0/windows-server-2025/footprint-windowed-hidden-desktop/2026-12-02/footprint-retail.json",
+            "run_id": "46903007316",
+            "launches_with_it": "0/3"
+          }
+        ],
+        "xul_sha256": "fec21f3e7c281c836ff4fb9658bf321857e101750bc4a6280d1b419996ce7e29",
+        "installer_sha256": "8776887b79925abbdd407fcdfe257d8382b54e24be52a6466426b95a804d6790",
+        "build_id": "20261022150525"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-70-no-bitmaps-except-emoji-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\70-no-bitmaps-except-emoji.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-10-hinting-slight-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\10-hinting-slight.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-10-scale-bitmap-fonts-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\10-scale-bitmap-fonts.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-10-sub-pixel-rgb-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\10-sub-pixel-rgb.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-10-yes-antialias-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\10-yes-antialias.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-11-lcdfilter-default-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\11-lcdfilter-default.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-dejavu-lgc-sans-mono-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-dejavu-lgc-sans-mono.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-dejavu-lgc-sans-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-dejavu-lgc-sans.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-dejavu-lgc-serif-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-dejavu-lgc-serif.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-dejavu-sans-mono-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-dejavu-sans-mono.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-dejavu-sans-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-dejavu-sans.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-dejavu-serif-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-dejavu-serif.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-20-unhint-small-vera-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\20-unhint-small-vera.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-25-wqy-zenhei-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\25-wqy-zenhei.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-30-metric-aliases-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\30-metric-aliases.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-40-nonlatin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\40-nonlatin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-45-generic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\45-generic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-45-latin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\45-latin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-48-spacing-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\48-spacing.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-49-sansserif-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\49-sansserif.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-50-user-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\50-user.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-51-local-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\51-local.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-57-dejavu-sans-mono-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\57-dejavu-sans-mono.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-57-dejavu-sans-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\57-dejavu-sans.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-57-dejavu-serif-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\57-dejavu-serif.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-58-dejavu-lgc-sans-mono-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\58-dejavu-lgc-sans-mono.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-58-dejavu-lgc-sans-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\58-dejavu-lgc-sans.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-58-dejavu-lgc-serif-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\58-dejavu-lgc-serif.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-60-generic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\60-generic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-60-latin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\60-latin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-64-wqy-zenhei-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\64-wqy-zenhei.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-65-fonts-ipafont-gothic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\65-fonts-ipafont-gothic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-65-fonts-persian-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\65-fonts-persian.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-65-nonlatin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\65-nonlatin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-69-unifont-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\69-unifont.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-70-no-bitmaps-except-emoji-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\70-no-bitmaps-except-emoji.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-80-delicious-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\80-delicious.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-conf-d-90-synthetic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\conf.d\\90-synthetic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-fonts-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\fonts.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-fonts-local-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\fonts\\local.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-gtk-3-0-settings-ini",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\gtk-3.0\\settings.ini",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only",
+      "note": "a real window initialises GtkSettings; every page-visible key is the core's pref (nsXPLookAndFeel.cpp:1024/:1035/:1087)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-etc-xdg",
+      "os": "linux",
+      "category": "file",
+      "name": "\\etc\\xdg",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "cause core #384 (the GTK environment)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-proc",
+      "os": "linux",
+      "category": "file",
+      "name": "\\proc",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-proc-n",
+      "os": "linux",
+      "category": "file",
+      "name": "\\proc\\N",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-proc-self",
+      "os": "linux",
+      "category": "file",
+      "name": "\\proc\\self",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-05-reset-dirs-sample-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\05-reset-dirs-sample.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-09-autohint-if-no-hinting-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\09-autohint-if-no-hinting.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-autohint-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-autohint.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-hinting-full-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-hinting-full.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-hinting-medium-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-hinting-medium.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-hinting-none-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-hinting-none.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-hinting-slight-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-hinting-slight.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-no-antialias-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-no-antialias.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-scale-bitmap-fonts-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-scale-bitmap-fonts.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-sub-pixel-bgr-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-sub-pixel-bgr.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-sub-pixel-none-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-sub-pixel-none.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-sub-pixel-rgb-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-sub-pixel-rgb.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-sub-pixel-vbgr-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-sub-pixel-vbgr.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-sub-pixel-vrgb-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-sub-pixel-vrgb.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-unhinted-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-unhinted.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-10-yes-antialias-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\10-yes-antialias.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-11-lcdfilter-default-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\11-lcdfilter-default.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-11-lcdfilter-legacy-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\11-lcdfilter-legacy.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-11-lcdfilter-light-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\11-lcdfilter-light.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-11-lcdfilter-none-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\11-lcdfilter-none.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-20-unhint-small-vera-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\20-unhint-small-vera.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-25-unhint-nonlatin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\25-unhint-nonlatin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-30-metric-aliases-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\30-metric-aliases.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-35-lang-normalize-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\35-lang-normalize.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-40-nonlatin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\40-nonlatin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-45-generic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\45-generic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-45-latin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\45-latin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-48-spacing-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\48-spacing.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-49-sansserif-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\49-sansserif.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-50-user-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\50-user.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-51-local-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\51-local.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-53-monospace-lcd-filter-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\53-monospace-lcd-filter.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-60-generic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\60-generic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-60-latin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\60-latin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-65-fonts-persian-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\65-fonts-persian.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-65-khmer-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\65-khmer.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-65-nonlatin-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\65-nonlatin.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-69-unifont-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\69-unifont.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-70-force-bitmaps-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\70-force-bitmaps.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-70-no-bitmaps-and-emoji-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\70-no-bitmaps-and-emoji.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-70-no-bitmaps-except-emoji-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\70-no-bitmaps-except-emoji.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-70-no-bitmaps-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\70-no-bitmaps.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-70-yes-bitmaps-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\70-yes-bitmaps.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-80-delicious-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\80-delicious.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-fontconfig-conf-avail-90-synthetic-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\fontconfig\\conf.avail\\90-synthetic.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-usr-share-gtk-3-0-settings-ini",
+      "os": "linux",
+      "category": "file",
+      "name": "\\usr\\share\\gtk-3.0\\settings.ini",
+      "published": "absent",
+      "candidate": "present",
+      "reason": "host only",
+      "note": "a real window initialises GtkSettings; every page-visible key is the core's pref (nsXPLookAndFeel.cpp:1024/:1035/:1087)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-fontconfig-conf-d",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\fontconfig\\conf.d",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-fontconfig-fonts-conf",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\fontconfig\\fonts.conf",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-crash-reports",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\Crash Reports",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-crash-reports-lastcrash",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\Crash Reports\\LastCrash",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-crash-reports-compatibility-ini",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\Crash Reports\\compatibility.ini",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-crash-reports-pending",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\Crash Reports\\pending",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-pending-pings",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\Pending Pings",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-pending-pings-compatibility-ini",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\Pending Pings\\compatibility.ini",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-config-mozilla-firefox-profiles-ini",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.config\\mozilla\\firefox\\profiles.ini",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "not traced",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
+    },
+    {
+      "id": "linux-file-profile-fonts-conf-d",
+      "os": "linux",
+      "category": "file",
+      "name": "<profile>\\.fonts.conf.d",
+      "published": "present",
+      "candidate": "absent",
+      "reason": "host only",
+      "note": "the published engine reads the host's fontconfig tree and the candidate never does: cause commit bddc7de757 (engine, the empty fontconfig)",
+      "source": {
+        "run_id": "47107160488",
+        "diff": "diff.json",
+        "diff_sha256": "286cd6c74c5d8c56776aa8ae3614b6617dc4bab913979af40a98daf5aa709ea5"
+      }
     }
   ]
 }

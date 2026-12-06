@@ -301,7 +301,9 @@ def test_windows_virtual_display_with_socks_proxy(monkeypatch):
     )
 
     assert pw_proxy is not None      # a single path, here too
-    assert prefs["security.sandbox.gpu.level"] == 0  # virtual_display branch
+    # virtual_display writes no security.sandbox.* pref: the levels are Firefox 159's own defaults (content 9, browser/app/profile/firefox.js:1701; GPU 2 on Windows,
+    # modules/libpref/init/StaticPrefList.yaml:18839-18847), which the core does not write.
+    assert [k for k in prefs if k.startswith("security.sandbox.")] == []
     assert pw_proxy is not None                      # a single path
     assert "network.proxy.type" not in prefs
     # Windows exposes a validated persona renderer (calibrated clean bucket),

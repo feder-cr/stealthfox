@@ -49,6 +49,11 @@ under ``exits``, outside the leaves that are compared, and a parent that did not
 the side, the seed, the launch and the code. What a launch that died left is kept beside the transcript (``transcript-68.json`` -> ``transcript-68.crash/``): the core through gdb with
 the build ids, the ``.extra`` and the minidump names, ``said.txt`` for what the collectors did not find. This oracle runs no strace (a trace would change the outcome it observes).
 
+THE WEBRTC EVIDENCE AND THE HUNT. The WebRTC walk keeps, under ``transcript["evidence"]["seeds"][<seed>]["webrtc"]`` (never compared: the comparison reads ``seeds`` and nothing else), every datagram the gateway
+routed in it (when, target, message, STUN transaction id), the moments of its stages and of the page's call, and the page's own ``performance.now()`` at each step of the gather. With
+``AB_NETWORK_HUNT=webrtc:<seed>:<n>`` the command ``ab`` runs ONLY that walk of that seed, ``n`` times for each engine of the A/A, and writes ``<out>/hunt/<engine>-<i>.json`` and ``<out>/hunt/summary.json``;
+it decides nothing and exits 0 (e2e-hunt.yml: the input ``ab_network_webrtc_seed``).
+
 Exit codes: 0 green, 1 red (a finding), 2 broken control (the A/A is red) or a run that could not run.
 """
 from __future__ import annotations
@@ -79,13 +84,24 @@ import ci_crash_evidence as crash  # noqa: E402  (how each launch's parent ended
 FORMAT = "ab-network/1"
 DIFF_FORMAT = "ab-network-diff/1"
 EVIDENCE_FORMAT = "ab-network-evidence/1"
+HUNT_FORMAT = "ab-network-hunt/1"
+HUNT_SUMMARY_FORMAT = "ab-network-hunt-summary/1"
+#: The environment variable that makes ``ab`` repeat one walk of one seed and nothing else (``cmd_hunt``): ``webrtc:<seed>:<n>``.
+HUNT_ENV = "AB_NETWORK_HUNT"
+#: The engine's own log in a hunt (the launch's environment, in hunt mode only): nICEr's reasons for accepting or rejecting an answer or ending a transaction, and the signaling.
+#: ``sync`` makes each line reach the file as it is written, so a process that ends (or is killed) loses none.
+HUNT_MOZ_LOG = "sync,timestamp,nicer:5,signaling:5"
 VOLATILE_FORMAT = "ab-network-volatile/1"
 VOLATILE_FILE = ROOT / "ci" / "ab-network-volatile.json"
 SEEDS_FILE = ROOT / "ci" / "persona-seeds.json"
 #: The seeds the A/B oracle of the page uses today (scripts/ci_host_gate.py: SEEDS), when ci/persona-seeds.json has no "candidate" key.
 FALLBACK_SEEDS = (11, 12, 13)
-ENGINE_TAG = "firefox-68"
 CANDIDATE = "candidate"
+#: The most times the engine sends one STUN request (a transmit and its retransmissions) before it gives the transaction up: the pref
+#: ``media.peerconnection.ice.stun_client_maximum_transmits`` (modules/libpref/init/all.js), 7. The first RTO is 100 ms and doubles, so how
+#: MANY transactions a walk has is the engine's and is compared, and how many datagrams each took is the network's timing and is not: a
+#: transaction over this number is a problem of the run (``udp_summary``'s ``over_limit``, ``_udp_overruns``), never a compared leaf.
+STUN_MAX_TRANSMITS = 7
 #: What a leaf that one side does not have reads as.
 MISSING = "<missing>"
 #: A value longer than this in diff.json is replaced by its length and its sha256.
@@ -267,6 +283,68 @@ def _udp_attribution(la: Dict[str, Any], lb: Dict[str, Any]) -> Tuple[set, List[
     return paths, differences, unattributed
 
 
+_UDP_OVER_LIMIT = re.compile(r"^(?P<where>.*/udp)/over_limit/(?P<target>[^/]+)/\d+$")
+
+
+def _udp_overruns(la: Dict[str, Any], lb: Dict[str, Any], label_a: str, label_b: str) -> Tuple[set, List[str]]:
+    """The STUN transactions that were sent more times than the engine's maximum (``udp_summary``'s ``over_limit``: per destination, the number of transmits of each such
+    transaction). They are not compared leaf by leaf: how many datagrams a transaction took is the network's timing, but more than the engine's own maximum is not
+    timing, it is a client that does not stop. Returns the paths that take part and one problem line for each."""
+    paths: set = set()
+    problems: List[str] = []
+    for label, leaves in ((label_a, la), (label_b, lb)):
+        for path, value in sorted(leaves.items()):
+            m = _UDP_OVER_LIMIT.match(path)
+            if m:
+                paths.add(path)
+                problems.append("%s: a STUN transaction to %s was sent %s times, more than the engine's maximum of %d transmits (%s)"
+                                % (label, m.group("target"), value, STUN_MAX_TRANSMITS, m.group("where")))
+    return paths, problems
+
+
+def turn_path_problems(transcript: Dict[str, Any], label: str) -> List[str]:
+    """Whether the TURN path of the lab WORKED in each WebRTC walk of a transcript: a relay candidate was made, no error names the lab's TURN server (701 is what a browser reports when
+    every answer it got was thrown away as invalid, as with a wrong credential), and the server refused no request (``webrtc/turn/refused``, written by ``walk_webrtc``). An A/A that
+    compared two runs in which the TURN path failed the same way would pass; this is the line that says it did not work. A transcript with no WebRTC walk says nothing."""
+    out: List[str] = []
+    for seed, body in sorted((transcript.get("seeds") or {}).items()):
+        walk = body.get("webrtc")
+        if not isinstance(walk, dict):
+            continue
+        errors = [e for e in walk.get("errors") or [] if TURN_TARGET in str(e)]
+        refused = (walk.get("turn") or {}).get("refused") or 0
+        if "relay" in (walk.get("candidate_types") or []) and not errors and not refused:
+            continue
+        seen = (errors + ["the lab TURN refused %d request(s)" % refused] * bool(refused)) or ["no error"]
+        out.append("seeds/%s/webrtc: %s made no relay candidate through the lab TURN (%s). Fix: the probe's credential must be the lab TURN's (tests/_turn_chain.py PASSWORD) "
+                   "and the lab's answers must reach the browser. Rule: the A/A proves the TURN path it compares" % (seed, label, "; ".join(seen)))
+    return out
+
+
+def turn_deallocation_problems(transcript: Dict[str, Any], label: str) -> List[str]:
+    """What the lab's TURN server heard of deallocations (``webrtc/turn/deallocation``, written by ``walk_webrtc`` with :func:`deallocation_facts`) that a walk must not have: an allocation ended
+    by more than one deallocation, a deallocation from an address that has no allocation. One deallocation, or none, is the engine's best effort at teardown and is evidence, not a leaf; so is
+    ``early`` (see the comment below)."""
+    out: List[str] = []
+    for seed, body in sorted((transcript.get("seeds") or {}).items()):
+        walk = body.get("webrtc")
+        facts = ((walk or {}).get("turn") or {}).get("deallocation") if isinstance(walk, dict) else None
+        if not isinstance(facts, dict):
+            continue
+        for key, what, fix in (("repeated", "%d allocation(s) of the lab TURN were ended by more than one deallocation (a Refresh with LIFETIME 0)",
+                                "find what sends the teardown twice; the engine sends it once"),
+                               ("unallocated", "the lab TURN heard %d deallocation(s) (a Refresh with LIFETIME 0) from an address that has no allocation",
+                                "find what deallocates an allocation it never made; the lab's record is TurnServer.deallocations in tests/_turn_chain.py")):
+            # ``early`` (a deallocation before the page began closing) is evidence, never a problem: the bound maps the page's performance.now() onto the recorder's clock,
+            # and the page's clock is the engine's reduced-precision timer, not the recorder's. On Windows the published engine against itself was "early" on seeds 63 and 6
+            # (wrapper #612's round, e2e (network, windows)), so the two events cannot be ordered on that mapping. Ordering them on one clock would take a marker the page
+            # sends through the gateway before pc.close(), and that request would itself become a compared leaf of the walk.
+            if facts.get(key):
+                out.append("seeds/%s/webrtc: %s: %s. Fix: %s. Rule: the TURN deallocation is one best-effort send at teardown (nICEr nr_turn_client_deallocate)"
+                           % (seed, label, what % facts[key], fix))
+    return out
+
+
 def exit_lines(transcript: Dict[str, Any], label: str, side: str) -> List[str]:
     """The red lines of the launches of one side that did not end with 0 (``exits``, which ``run`` writes: scripts/ci_crash_evidence.py). A transcript that has no ``exits``
     was not made by ``run`` and says nothing about it; one that has it and no launch in it is a run whose probe saw no browser, which is red."""
@@ -286,7 +364,11 @@ def compare_transcripts(a: Dict[str, Any], b: Dict[str, Any], volatile: List[Dic
     run the same seeds, when fewer than ``floor`` leaves were compared, or when an entry of the volatile list matches no leaf of either transcript (``stale``)."""
     la, lb = flatten(a.get("seeds") or {}), flatten(b.get("seeds") or {})
     attribution, attribution_differences, unattributed = _udp_attribution(la, lb)
-    paths = sorted((set(la) | set(lb)) - attribution)
+    overrun_paths, overruns = _udp_overruns(la, lb, label_a, label_b)
+    turn_problems = (turn_path_problems(a, label_a) + turn_path_problems(b, label_b) +
+                     turn_deallocation_problems(a, label_a) + turn_deallocation_problems(b, label_b))
+    refused_paths = {p for p in set(la) | set(lb) if re.match(r"^seeds/[^/]+/webrtc/turn/(refused|deallocation/(repeated|unallocated|early))$", p)}
+    paths = sorted((set(la) | set(lb)) - attribution - overrun_paths - refused_paths)
     problems: List[str] = []
     if set(a.get("seeds") or {}) != set(b.get("seeds") or {}):
         problems.append("the sides ran different seeds: %s and %s" % (sorted(a.get("seeds") or {}), sorted(b.get("seeds") or {})))
@@ -324,6 +406,8 @@ def compare_transcripts(a: Dict[str, Any], b: Dict[str, Any], volatile: List[Dic
     problems += ["a direct connection: " + d for d in direct]
     problems += exit_lines(a, label_a, "A") + exit_lines(b, label_b, "B")
     problems += invariants
+    problems += overruns
+    problems += turn_problems
     problems += ["the volatile entry %r matches no leaf of either transcript: it is stale, drop it" % p for p in stale]
     problems += ["%s: %s %s | %s %s" % (d["path"], label_a, json.dumps(d["a"], sort_keys=True)[:160], label_b, json.dumps(d["b"], sort_keys=True)[:160])
                  for d in differences]
@@ -468,17 +552,31 @@ def dns_summary(queries: List[Tuple[str, int, str]], openers: Optional[List[Opti
 
 
 def udp_summary(events: List[Dict[str, Any]], norm: Normalizer) -> Dict[str, Any]:
-    """The datagrams the relay carried in one phase: per destination, the kinds of message and how many."""
+    """The datagrams the relay carried in one phase: per destination, the kinds of message and how many.
+
+    ``counts`` is the number of STUN TRANSACTIONS (distinct transaction ids) per destination, plus one for each datagram that is not STUN: a retransmission carries the
+    transaction id of the request it repeats, and how many times a request is repeated is the timing of the network (the first RTO is 100 ms and doubles; a late answer
+    on a loaded host adds one), so it is not what the engine decides. ``over_limit`` (only when there is one) lists, per destination, the transmits of each transaction
+    that has more than ``STUN_MAX_TRANSMITS``: ``compare_transcripts`` reports it as a problem and never compares it."""
     kinds: Dict[str, set] = collections.defaultdict(set)
-    counts: collections.Counter = collections.Counter()
+    transmits: Dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    plain: collections.Counter = collections.Counter()
     order: List[str] = []
     for e in events:
         target = norm.text(e["target"])
         if target not in kinds:
             order.append(target)
         kinds[target].add(e["message"])
-        counts[target] += 1
-    out: Dict[str, Any] = {"order": order, "messages": {t: sorted(kinds[t]) for t in sorted(kinds)}, "counts": dict(sorted(counts.items()))}
+        if e.get("tid") is None:
+            plain[target] += 1
+        else:
+            transmits[target][e["tid"]] += 1
+    counts = {t: plain[t] + len(transmits[t]) for t in sorted(kinds)}
+    out: Dict[str, Any] = {"order": order, "messages": {t: sorted(kinds[t]) for t in sorted(kinds)}, "counts": counts}
+    over = {t: sorted((n for n in transmits[t].values() if n > STUN_MAX_TRANSMITS), reverse=True) for t in sorted(kinds)}
+    over = {t: v for t, v in over.items() if v}
+    if over:
+        out["over_limit"] = over
     who = _openers([norm.text(e["target"]) for e in events], [e.get("opener") for e in events])
     if who:
         out["openers"] = who
@@ -544,6 +642,93 @@ def message_kind(payload: bytes) -> str:
     return "other"
 
 
+def stun_tid(payload: bytes) -> Optional[str]:
+    """The transaction id of a STUN message (bytes 8 to 20 of the datagram) in hex: what ties a retransmission to the request it repeats. None when the datagram is not STUN
+    (the same test as :func:`message_kind`: the magic cookie at bytes 4 to 8). Written in the evidence of the WebRTC walk, never compared."""
+    if len(payload) >= 20 and payload[4:8] == b"\x21\x12\xa4\x42":
+        return payload[8:20].hex()
+    return None
+
+
+def stun_attributes(data: bytes) -> Dict[int, bytes]:
+    """The attributes of a STUN message by type (RFC 8489: type, length, value padded to 4 bytes); what a truncated tail says is left out."""
+    out: Dict[int, bytes] = {}
+    i = 20
+    while i + 4 <= len(data):
+        kind, length = int.from_bytes(data[i:i + 2], "big"), int.from_bytes(data[i + 2:i + 4], "big")
+        if i + 4 + length > len(data):
+            break
+        out[kind] = data[i + 4:i + 4 + length]
+        i += 4 + ((length + 3) & ~3)
+    return out
+
+
+def xor_address(value: Optional[bytes]) -> Optional[str]:
+    """An XOR-MAPPED-ADDRESS or XOR-RELAYED-ADDRESS value (IPv4) as ``ip:port``; None for a missing value or another family."""
+    if value is None or len(value) < 8 or value[1] != 1:
+        return None
+    cookie = b"\x21\x12\xa4\x42"
+    port = int.from_bytes(value[2:4], "big") ^ int.from_bytes(cookie[:2], "big")
+    return "%s:%d" % (socket.inet_ntoa(bytes(a ^ b for a, b in zip(value[4:8], cookie))), port)
+
+
+def turn_request_record(data: bytes, source: Tuple[str, int], t: float) -> Optional[Dict[str, Any]]:
+    """What the lab's TURN server writes down of a datagram it receives (None when it is not STUN): when, from where, the transaction id, the message type, whether it carried
+    USERNAME and MESSAGE-INTEGRITY, and (``responses``, filled by :func:`turn_response_record`) what the server answered."""
+    if stun_tid(data) is None:
+        return None
+    attrs = stun_attributes(data)
+    return {"t": t, "src": "%s:%d" % (source[0], source[1]), "tid": stun_tid(data), "type": "0x%04x" % int.from_bytes(data[:2], "big"),
+            "username": 0x0006 in attrs, "integrity": 0x0008 in attrs, "responses": []}
+
+
+def turn_response_record(data: bytes, destination: Tuple[str, int], t: float) -> Optional[Dict[str, Any]]:
+    """What the lab's TURN server sends: when, the type (0x0113 an Allocate error, 0x0103 its success), the address it is sent to and, of a success, the XOR-RELAYED-ADDRESS and the
+    XOR-MAPPED-ADDRESS it carries (of an error, its code)."""
+    if stun_tid(data) is None:
+        return None
+    attrs = stun_attributes(data)
+    error = attrs.get(0x0009)
+    return {"t": t, "tid": stun_tid(data), "type": "0x%04x" % int.from_bytes(data[:2], "big"), "to": "%s:%d" % (destination[0], destination[1]),
+            "relayed": xor_address(attrs.get(0x0016)), "mapped": xor_address(attrs.get(0x0020)),
+            "error": (error[2] * 100 + error[3]) if error is not None and len(error) >= 4 else None}
+
+
+class ExchangeSocket:
+    """The UDP socket of the lab's TURN server with a record of what it receives and sends (``owner.exchanges``): the server's own code runs on it unchanged, and a failure of the record
+    is never a failure of the server. ``owner.clock`` is the moment (the recorder's)."""
+
+    def __init__(self, sock: socket.socket, owner: Any) -> None:
+        self._sock, self._owner = sock, owner
+
+    def recvfrom(self, size: int) -> Tuple[bytes, Any]:
+        data, source = self._sock.recvfrom(size)
+        try:
+            record = turn_request_record(data, source, self._owner.clock())
+            if record is not None:
+                self._owner.exchanges.append(record)
+        except Exception:  # noqa: BLE001 - evidence, never the road
+            pass
+        return data, source
+
+    def sendto(self, data: bytes, address: Any) -> int:
+        try:
+            record = turn_response_record(data, address, self._owner.clock())
+            if record is not None:
+                for exchange in reversed(self._owner.exchanges):
+                    if exchange.get("tid") == record["tid"]:
+                        exchange["responses"].append(record)
+                        break
+                else:
+                    self._owner.exchanges.append({"t": record["t"], "src": None, "tid": record["tid"], "type": None, "username": None, "integrity": None, "responses": [record]})
+        except Exception:  # noqa: BLE001 - evidence, never the road
+            pass
+        return self._sock.sendto(data, address)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
 # ---------------------------------------------------------------------------------------------------------------------------------
 #  The seeds, the transcript and its files
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -591,6 +776,12 @@ class Recorder:
         self._t0 = time.monotonic()
         self._sources: Dict[str, list] = {}
         self._marks: List[Tuple[str, Dict[str, int]]] = []
+        #: The moment (``t``, as an event's) at which each stage began: the evidence of the WebRTC walk says where its stages sit among the datagrams.
+        self.phase_t: Dict[str, float] = {}
+
+    def now(self) -> float:
+        """The recorder's clock, the ``t`` of an event: seconds since the recorder started."""
+        return round(time.monotonic() - self._t0, 3)
 
     def attach(self, name: str, items: list) -> None:
         self._sources[name] = items
@@ -600,6 +791,7 @@ class Recorder:
         with self._lock:
             self._marks.append((name, {k: len(v) for k, v in self._sources.items()}))
             self.phase = name
+            self.phase_t[name] = self.now()
 
     def event(self, kind: str, **fields: Any) -> None:
         with self._lock:
@@ -707,7 +899,7 @@ def make_lab_classes() -> Tuple[type, type, type]:
 
     import _doh_servers as ds
     from _socks_servers import MEASURE_NUMBER, STUN_NAME, STUN_NUMBER, STUN_PORT, WHOAMI4, WHOAMI6, WEB_NAME
-    from _turn_chain import TURN_IP, TURN_PORT, TurnServer
+    from _turn_chain import TURN_IP, TURN_PORT, TurnServer, is_deallocation
 
     class LabGateway(ds.DohGateway):
         """A coherent SOCKS5 gateway with the DoH road. Past loopback it carries only what the lab names: the CONNECTs to the servers of the lab that stand at the
@@ -726,6 +918,17 @@ def make_lab_classes() -> Tuple[type, type, type]:
             self._association_openers: Dict[int, str] = {}
             self.opener_lookup: Callable[..., str] = self._look_up_opener
             super().__init__("lab", doh, udp="relay", tcp_exit=exit_ip, udp_exit=exit_ip, relay_host=host, exit_host=host)
+
+        def _deliver(self, relay: socket.socket, to: Any, host: str, port: int, payload: bytes) -> None:
+            """Every datagram the relay sends BACK to the browser is written down (``udp_back``: the address it claims in the SOCKS UDP header, where it is sent, from which relay
+            socket, the STUN type and transaction id), then sent as it always was."""
+            try:
+                local = relay.getsockname()
+                self.rec.event("udp_back", claimed="%s:%d" % (host, port), to="%s:%d" % (to[0], to[1]), relay="%s:%d" % (local[0], local[1]),
+                               message=message_kind(payload), tid=stun_tid(payload))
+            except Exception:  # noqa: BLE001 - evidence, never the road
+                pass
+            super()._deliver(relay, to, host, port, payload)
 
         def _attributing(self) -> bool:
             phase = self.rec.phase
@@ -782,7 +985,9 @@ def make_lab_classes() -> Tuple[type, type, type]:
 
         def _route(self, host: str, dport: int, atyp: int, payload: bytes, out_port: int, answer: Any) -> Any:
             association = getattr(self._dgram, "index", None)
-            self.rec.event("udp", target="%s:%d" % (host, dport), message=message_kind(payload), opener=self._association_openers.get(association) if association is not None else None)
+            # ``deallocation``: the datagram is a TURN deallocation by what it means (``_turn_chain.is_deallocation``, the reading the lab's TURN server uses): marked here, where the payload is.
+            self.rec.event("udp", target="%s:%d" % (host, dport), message=message_kind(payload), tid=stun_tid(payload), deallocation=is_deallocation(payload),
+                           opener=self._association_openers.get(association) if association is not None else None)
             if atyp == 1 and (host, dport) == (TURN_IP, TURN_PORT):
                 return self.turn.address, (host, dport)
             if (host, dport) in ((STUN_NAME, STUN_PORT), (STUN_NUMBER, STUN_PORT), (MEASURE_NUMBER, STUN_PORT)):
@@ -796,12 +1001,18 @@ def make_lab_classes() -> Tuple[type, type, type]:
         from an address of the host to loopback."""
 
         def __init__(self, address: str) -> None:
-            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sock.bind((address, 0))
-            self.address = self.sock.getsockname()
+            raw = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            raw.bind((address, 0))
+            self.address = raw.getsockname()
+            #: Every STUN datagram it received with the answers it sent (``turn_request_record``), by the clock the lab sets (``Lab``): evidence of the WebRTC walk, never compared.
+            self.exchanges: list = []
+            self.clock: Callable[[], float] = time.monotonic
+            self.sock = ExchangeSocket(raw, self)
             self.seen: list = []
             self.allocations: list = []
             self.requests: list = []
+            self.deallocations: list = []
+            self.refused: list = []
             self._closed = False
             threading.Thread(target=self._serve, daemon=True).start()
 
@@ -852,25 +1063,42 @@ JOURNEY_A, JOURNEY_O = "journey-a.test", "journey-o.test"
 PAGE_NAME, H1_NAME, H2_NAME, H3_NAME = "page.lab.test", "h1.lab.test", "h2.lab.test", "h3.lab.test"
 STUN_URL = "stun:198.51.100.5:19302"
 TURN_URL = "turn:198.51.100.7:3478?transport=udp"
-#: The probe of the WebRTC page: one STUN and one TURN server by address (the relay answers both), a data channel, and the page waits for the end of the gather (the
+#: The TURN server of ``TURN_URL`` as the gateway names the target of a datagram (a test holds it equal to ``tests/_turn_chain.py``).
+TURN_TARGET = "198.51.100.7:3478"
+#: The user name the probe gives the TURN server (the lab's server takes any: the key is made from it and the password of ``tests/_turn_chain.py``, which the walk passes as the credential).
+TURN_USERNAME = "lab"
+#: The probe of the WebRTC page: one STUN and one TURN server by address (the relay answers both; the TURN's user name and credential are its arguments, never written here), a data channel, and the page waits for the end of the gather (the
 #: timer is the safety net of a gather that never ends, not a measure of it).
-RTC_JS = r"""async (urls) => {
-  const pc = new RTCPeerConnection({iceServers: [{urls: [urls[0]]}, {urls: [urls[1]], username: 'lab', credential: 'lab'}]});
+RTC_JS = r"""async (args) => {
+  const [stunUrl, turnUrl, username, credential] = args;
+  const T = {start: performance.now(), offer: null, local: null, candidates: [], errors: [], gathered: null, closing: null, closed: null};
+  const pc = new RTCPeerConnection({iceServers: [{urls: [stunUrl]}, {urls: [turnUrl], username, credential}]});
   pc.createDataChannel('');
   const cands = [], errors = [];
-  pc.addEventListener('icecandidate', e => { if (e.candidate && e.candidate.candidate) cands.push(e.candidate.candidate); });
-  pc.addEventListener('icecandidateerror', e => { errors.push({code: e.errorCode, url: e.url}); });
-  await pc.setLocalDescription(await pc.createOffer());
+  pc.addEventListener('icecandidate', e => {
+    if (e.candidate && e.candidate.candidate) cands.push(e.candidate.candidate);
+    T.candidates.push({t: performance.now(), type: e.candidate ? (e.candidate.type || null) : 'end'});
+  });
+  pc.addEventListener('icecandidateerror', e => {
+    errors.push({code: e.errorCode, url: e.url});
+    T.errors.push({t: performance.now(), code: e.errorCode, url: e.url});
+  });
+  const offer = await pc.createOffer();
+  T.offer = performance.now();
+  await pc.setLocalDescription(offer);
+  T.local = performance.now();
   await new Promise(resolve => {
     const timer = setTimeout(resolve, 30000);
-    const done = () => { clearTimeout(timer); resolve(); };
+    const done = () => { clearTimeout(timer); if (T.gathered === null) T.gathered = performance.now(); resolve(); };
     if (pc.iceGatheringState === 'complete') done();
     pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') done(); });
   });
   const sdp = (pc.localDescription && pc.localDescription.sdp) || '';
   const gathering = pc.iceGatheringState;
+  T.closing = performance.now();
   try { pc.close(); } catch (e) {}
-  return {candidates: cands, errors, sdp, gathering};
+  T.closed = performance.now();
+  return {candidates: cands, errors, sdp, gathering, times: T};
 }"""
 FETCH_JS = r"""async () => {
   await (await fetch('/api?x=1', {cache: 'no-store'})).text();
@@ -975,6 +1203,8 @@ class Lab:
         self.roles: Dict[int, str] = {}
         self.collisions: List[Tuple[int, str, str]] = []
         self.norm = Normalizer(self.roles)
+        #: What the WebRTC walk measured about itself (``walk_webrtc``), for ``webrtc_evidence``: never a leaf.
+        self.webrtc: Dict[str, Any] = {}
         self._closers: List[Callable[[], None]] = []
         self.h1 = self.h2 = self.h3 = None
         self.origin_a = self.origin_o = ""
@@ -991,6 +1221,7 @@ class Lab:
         self._closers.append(self.witness.close)
         self._claim(self.witness.port, "witness")
         self.turn = turn_class(self.host)
+        self.turn.clock = self.rec.now
         self._closers.append(self.turn.close)
         self.gateway = gateway_class(self.rec, self.doh, self.turn, self.host, self.exit_ip)
         self.gateway.attribute_in = attribute_in
@@ -1078,9 +1309,10 @@ def guarded(fn: Callable[[], Any]) -> Any:
         return {"error": _first_line(exc)}
 
 
-def phase_data(lab: Lab, phase: str, skip_connects: Callable[[str], bool] = lambda target: False) -> Dict[str, Any]:
+def phase_data(lab: Lab, phase: str, skip_connects: Callable[[str], bool] = lambda target: False,
+               skip_udp: Callable[[Dict[str, Any]], bool] = lambda event: False) -> Dict[str, Any]:
     """What the lab saw in a stage and the stages under it: the CONNECTs, the DoH questions, the datagrams, the HTTP requests of the tees. Where the lab looked who opened an entry
-    (``Lab(attribute_in=...)``), each summary says so: ``openers``. ``skip_connects`` leaves out the CONNECTs it is true of."""
+    (``Lab(attribute_in=...)``), each summary says so: ``openers``. ``skip_connects`` leaves out the CONNECTs it is true of, ``skip_udp`` the datagrams (events) it is true of."""
     queries = [(q.name, q.qtype, q.via) for q in lab.rec.slice("doh", phase)]
     gateway = getattr(lab, "gateway", None)
     attributing = bool(gateway is not None and gateway.attribute_in)
@@ -1088,7 +1320,7 @@ def phase_data(lab: Lab, phase: str, skip_connects: Callable[[str], bool] = lamb
     connects = [e for e in lab.rec.of(phase, "connect") if not skip_connects(e["target"])]
     return {"connects": connect_summary([e["target"] for e in connects], lab.norm, [e.get("opener") for e in connects]),
             "dns": dns_summary(queries, [gateway.opener_of_connection(i) for i in asked_on] if attributing else None),
-            "udp": udp_summary(lab.rec.of(phase, "udp"), lab.norm), "requests": request_summary(lab.rec.of(phase, "http"), lab.norm)}
+            "udp": udp_summary([e for e in lab.rec.of(phase, "udp") if not skip_udp(e)], lab.norm), "requests": request_summary(lab.rec.of(phase, "http"), lab.norm)}
 
 
 def launch_data(lab: Lab) -> Dict[str, Any]:
@@ -1403,20 +1635,87 @@ def walk_h3(browser: Any, lab: Lab, guard_ms: int = LEAVE_GUARD_MS) -> Dict[str,
 
 
 def walk_webrtc(browser: Any, lab: Lab) -> Dict[str, Any]:
+    from _turn_chain import PASSWORD as TURN_PASSWORD      # the one the lab's TURN server signs its answers with: a browser with another finds every success invalid and makes no relay
+
     lab.rec.set_phase("webrtc")
     context = browser.new_context(ignore_https_errors=True)
     try:
         page = context.new_page()
         page.goto("http://%s:%d/rtc" % (PAGE_NAME, lab.site.port), wait_until="load", timeout=60000)
-        result = page.evaluate(RTC_JS, [STUN_URL, TURN_URL])
+        lab.webrtc["evaluate"] = {"called": lab.rec.now()}
+        result = page.evaluate(RTC_JS, [STUN_URL, TURN_URL, TURN_USERNAME, TURN_PASSWORD])
+        lab.webrtc["evaluate"]["returned"] = lab.rec.now()
     finally:
         context.close()
     lab.rec.set_phase("webrtc.end")
-    data = phase_data(lab, "webrtc")
+    # What the page measured of itself goes to the evidence and to nothing that is compared: ``webrtc_summary`` reads the fields it always read.
+    lab.webrtc["page"] = result.pop("times", None)
+    # The TURN deallocation (a Refresh with LIFETIME 0) is one best-effort send at teardown, so it is evidence (``webrtc_evidence``) and no leaf. Source: dom/media/webrtc/transport/third_party/
+    # nICEr/src/stun/turn_client_ctx.cpp:693-730, ``nr_turn_client_deallocate``: ONE request, no retransmission, sent while the TURN context is destroyed. It reaches the lab in some walks and
+    # not in others for the same engine, so it is out of the datagrams counted for the TURN address (told by the mark the gateway wrote on it from its payload, not by when it came) and out
+    # of the messages (told by the transaction id the lab's TURN server wrote for it, recorded before the request itself).
+    ended = {tid.hex() for tid in lab.turn.deallocation_tids()}
+    data = phase_data(lab, "webrtc", skip_udp=lambda event: event["target"] == TURN_TARGET and bool(event.get("deallocation")))
+    lab.webrtc["counted"] = len(lab.rec.of("webrtc", "udp"))
     out = webrtc_summary(result, lab.exit_ip)
+    marked = [e for e in lab.rec.of("webrtc", "udp") if e["target"] == TURN_TARGET and e.get("deallocation")]
     out.update(connects=data["connects"], dns=data["dns"], udp=data["udp"],
-               turn={"messages": sorted({"0x%04x" % t for _ip, _port, t in lab.turn.seen}), "allocated": bool(lab.turn.allocations)})
+               turn={"messages": sorted({"0x%04x" % t for _when, tid, t, _credentials in lab.turn.requests if tid.hex() not in ended}), "allocated": bool(lab.turn.allocations),
+                     "refused": len(lab.turn.refused), "deallocation": deallocation_facts(lab.turn, marked, closing_began(lab.webrtc["evaluate"]["called"], lab.webrtc["page"]))})
     return lab.norm.walk(out)
+
+
+def closing_began(called: float, page: Optional[Dict[str, Any]]) -> Optional[float]:
+    """The moment, on the recorder's clock, from which the page was closing its connection: the recorder's time at which the walk called the page (``evaluate.called``) plus the time the page
+    measured from its start to its ``closing`` (``performance.now()`` in milliseconds, of the page's own clock: ``start`` and ``closing`` are both read there, so their difference is a length
+    of time and needs no common origin). The script starts at or after the call, so this is never later than the real moment: a deallocation before it was surely sent before the close.
+    None when the page did not return its times."""
+    if not isinstance(page, dict) or page.get("start") is None or page.get("closing") is None:
+        return None
+    return called + (page["closing"] - page["start"]) / 1000.0
+
+
+def deallocation_facts(turn: Any, marked: List[Dict[str, Any]], began_closing: Optional[float]) -> Dict[str, int]:
+    """What the lab heard of deallocations that a walk must not have: ``repeated`` allocations that were ended by more than one transaction, ``unallocated`` deallocations from an address
+    that has no allocation (both from the lab's TURN server), and ``early`` deallocation transactions that the gateway carried (``marked``, its events of them) before the page began closing
+    (``began_closing``, :func:`closing_began`; unknown: none is early). ``repeated`` and ``unallocated`` are 0 in a healthy walk and ``turn_deallocation_problems`` says it when they are not;
+    ``early`` is evidence only (the page's clock cannot order it, see ``turn_deallocation_problems``). None of them is compared."""
+    ends: collections.Counter = collections.Counter()
+    unallocated = 0
+    for _ip, _port, _tid, _t, allocation in turn.deallocation_transactions():
+        if allocation is None:
+            unallocated += 1
+        else:
+            ends[allocation] += 1
+    first: Dict[Any, float] = {}
+    for event in marked:
+        first.setdefault(event.get("tid"), event["t"])
+    early = sum(1 for t in first.values() if began_closing is not None and t < began_closing)
+    return {"repeated": sum(1 for n in ends.values() if n > 1), "unallocated": unallocated, "early": early}
+
+
+def webrtc_evidence(lab: Lab) -> Dict[str, Any]:
+    """The WebRTC walk of a seed as it happened, outside the leaves that are compared: every datagram the gateway routed in its stages (when, to whom, the message, the STUN transaction id,
+    its stage, and whether it was already there when the summary of the walk was taken: ``counted``), the moments of the stages and of the page's call on the recorder's clock, and the
+    page's own ``performance.now()`` at each step of the gather (``page``: the offer, each candidate with its type, each error with its code and url, the end of the gather, the close).
+    It exists to tell two readings of a run that differs from itself apart: a close that cuts the retransmissions of the TURN server short at a variable point, and a retransmission of the
+    first request whose answer came late."""
+    info = getattr(lab, "webrtc", None) or {}
+    began = lab.rec.phase_t.get("webrtc")
+    counted = info.get("counted")
+    datagrams = [{"t": e["t"], "phase": e["phase"], "target": e["target"], "message": e["message"], "tid": e.get("tid"), "counted": counted is None or i < counted}
+                 for i, e in enumerate(lab.rec.of("webrtc", "udp"))]
+    # The lab's TURN server: each request with what it carried and what it answered; the relay's datagrams back to the browser: the address each claims and the 5-tuple it goes to.
+    exchanges = [e for e in getattr(getattr(lab, "turn", None), "exchanges", None) or [] if began is None or e["t"] >= began]
+    returned = [{"t": e["t"], "phase": e["phase"], "claimed": e["claimed"], "to": e["to"], "relay": e["relay"], "message": e["message"], "tid": e.get("tid")} for e in lab.rec.of("webrtc", "udp_back")]
+    # The deallocation (a Refresh with LIFETIME 0, sent once at teardown): whether the lab's TURN server heard it, and for each transaction when (the recorder's clock, from the exchange of
+    # the same transaction id) and which. It is no leaf: the walk leaves it out of what it compares.
+    heard = getattr(getattr(lab, "turn", None), "deallocation_transactions", None)
+    when = {e["tid"]: e["t"] for e in reversed(exchanges)}
+    records = [{"t": when.get(tid.hex()), "tid": tid.hex(), "src": "%s:%d" % (ip, port), "allocation": allocation} for ip, port, tid, _t, allocation in (heard() if heard else [])]
+    return {"phase_t": {name: lab.rec.phase_t.get(name) for name in ("webrtc", "webrtc.end")}, "evaluate": info.get("evaluate"), "page": info.get("page"), "datagrams": datagrams,
+            "turn": exchanges, "returned": returned, "send_errors": list(getattr(getattr(lab, "gateway", None), "send_errors", None) or []),
+            "deallocation": {"seen": bool(records), "records": records}}
 
 
 def direct_report(lab: Lab, watcher: Any, trap: Any) -> Dict[str, Any]:
@@ -1515,7 +1814,7 @@ def wire_evidence(lab: Lab) -> Dict[str, Any]:
         for q in lab.h3.snapshot()["quic"]:
             h3.append({"phase": q["phase"], "requests": [{"t": r.get("t"), "written": r.get("written_t"),
                                                          "request": "%s %s" % (dict(r["headers"]).get(":method"), lab.norm.text(dict(r["headers"]).get(":path", "")))} for r in q["requests"]]})
-    return {"journey": journey, "https": https, "h3": h3}
+    return {"journey": journey, "https": https, "h3": h3, "webrtc": webrtc_evidence(lab)}
 
 
 def sentinel_signature(lab: Lab) -> Dict[str, Any]:
@@ -1726,15 +2025,28 @@ def judge(report: Dict[str, Any], control: bool) -> int:
     return 2 if control else 1
 
 
-def run_engine(binary: str, seal: Optional[str], label: str, seeds: Tuple[int, ...], out: Path) -> int:
-    """``run`` in a process of its own: the seal a process runs under is read at import, so each engine gets its own."""
-    env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
+def engine_env(seal: Optional[str], python: Optional[str] = None) -> Dict[str, str]:
+    """The environment of a process that runs one engine: its seal, no autofix, no pin check, no browser logging. With `python` (the published set's venv,
+    scripts/ci_published_set.py) it is the set's: nothing of the candidate's job that makes it import another core or run another seal, and the pin check stays on."""
+    if python:
+        from ci_published_set import clean_env
+
+        env = clean_env({"INVISIBLE_CORE_AUTOFIX": "off"})
+    else:
+        env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
     if seal:
         env["INVISIBLE_SEAL_FILE"] = str(seal)
     for name in ("MOZ_LOG", "MOZ_LOG_FILE"):
         env.pop(name, None)
+    return env
+
+
+def run_engine(binary: str, seal: Optional[str], label: str, seeds: Tuple[int, ...], out: Path, python: Optional[str] = None) -> int:
+    """``run`` in a process of its own: the seal a process runs under is read at import, so each engine gets its own. `python` is the published set's: the control
+    side runs in the venv that holds the published core and wrapper, never in the candidate's."""
+    env = engine_env(seal, python)
     env[crash.CRASH_DIR_ENV] = str(Path(out).parent / (Path(out).stem + ".crash"))  # footprint-68.json -> transcript-68.crash/: what a launch that did not end with 0 left
-    command = [sys.executable, "-u", str(Path(__file__).resolve()), "run", "--binary", binary, "--label", label, "--seeds", ",".join(map(str, seeds)), "--out", str(out)]
+    command = [python or sys.executable, "-u", str(Path(__file__).resolve()), "run", "--binary", binary, "--label", label, "--seeds", ",".join(map(str, seeds)), "--out", str(out)]
     print("=== run %s: %s (seal %s)" % (label, binary, seal or "the one this process has"))
     sys.stdout.flush()
     from ci_ab_oracle import own_cache_env
@@ -1744,6 +2056,168 @@ def run_engine(binary: str, seal: Optional[str], label: str, seeds: Tuple[int, .
             return subprocess.run(command, env=own_cache_env(env, cache), timeout=RUN_TIMEOUT_S).returncode
     except subprocess.TimeoutExpired:
         return 124
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+#  The hunt: one walk of one seed, repeated, and the evidence of each repetition (never a verdict)
+# ---------------------------------------------------------------------------------------------------------------------------------
+def parse_hunt(text: str) -> Tuple[str, int, int]:
+    """``webrtc:<seed>:<n>`` -> ``("webrtc", seed, n)``. Anything else is a usage error: the walk is named, the seed and the count are whole numbers, and n is at least 1."""
+    parts = (text or "").strip().split(":")
+    if len(parts) != 3 or parts[0] != "webrtc":
+        raise ValueError("%s is %r: expected webrtc:<seed>:<n>" % (HUNT_ENV, text))
+    try:
+        seed, n = int(parts[1]), int(parts[2])
+    except ValueError:
+        raise ValueError("%s is %r: the seed and n are whole numbers" % (HUNT_ENV, text)) from None
+    if n < 1:
+        raise ValueError("%s is %r: n is at least 1" % (HUNT_ENV, text))
+    return parts[0], seed, n
+
+
+def hunt_counts(evidence: Optional[Dict[str, Any]]) -> Dict[str, int]:
+    """Datagrams to the TURN server in a repetition: ``counted`` as the summary of the walk (what the A/A compares) took them, ``all`` with the ones that came after."""
+    turn = [d for d in (evidence or {}).get("datagrams") or [] if d.get("target") == TURN_TARGET]
+    return {"counted": sum(1 for d in turn if d.get("counted")), "all": len(turn)}
+
+
+def hunt_repetition(binary: str, label: str, i: int, seed: int, patch: Any, out_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """One repetition: a launch behind a lab as the main launch has it, the WebRTC walk only, the close, and what the lab saw of it. A failure is the ``error`` of the record."""
+    record: Dict[str, Any] = {"format": HUNT_FORMAT, "engine": label, "i": i, "seed": seed, "error": None, "evidence": None}
+    if out_dir is not None:
+        # The engine logs to ``<out_dir>/<engine>-<i>-mozlog`` (its child processes to the same name with ``.child-N``): the launch inherits this process's environment.
+        record["mozlog"] = "%s-%d-mozlog" % (label, i)
+        patch.setenv("MOZ_LOG", HUNT_MOZ_LOG)
+        patch.setenv("MOZ_LOG_FILE", str(Path(out_dir) / record["mozlog"]))
+    try:
+        with open_lab(journey=True, wire=True) as lab:
+            begin_launch(seed, "hunt")
+            session = launch(binary, seed, lab, patch)
+            with session as browser:
+                browser.new_context(ignore_https_errors=True).new_page()     # Glean is born when a window opens (``glean_ready``); the walk opens its own context
+                record.update(glean_ready(session, seed, "hunt"))
+                record["walk"] = guarded(lambda: walk_webrtc(browser, lab))
+            record["evidence"] = webrtc_evidence(lab)                        # after the close: the datagrams the close leaves in flight are in it
+    except Exception as exc:  # noqa: BLE001 - evidence, never a verdict
+        record["error"] = _first_line(exc)
+    finally:
+        if out_dir is not None:
+            patch.delenv("MOZ_LOG", raising=False)
+            patch.delenv("MOZ_LOG_FILE", raising=False)
+    record["counts"] = hunt_counts(record["evidence"])
+    return record
+
+
+def hunt_run(binary: str, label: str, seed: int, n: int, out_dir: Path) -> int:
+    """``n`` repetitions of the WebRTC walk of ``seed`` with one engine, each written to ``<out_dir>/<label>-<i>.json``. Exits 0: it decides nothing."""
+    import pytest
+
+    patch = pytest.MonkeyPatch()
+    work = Path(tempfile.mkdtemp(prefix="ab-network-hunt-"))
+    try:
+        import _lab_egress
+
+        _lab_egress.install(patch, work)
+        global RUN_LABEL
+        RUN_LABEL = label
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(1, n + 1):
+            record = hunt_repetition(binary, label, i, seed, patch, out_dir)
+            write_json(out_dir / ("%s-%d.json" % (label, i)), record)
+            print("hunt %s %d/%d: %d datagrams to the TURN server (%d with the late ones)%s" % (
+                label, i, n, record["counts"]["counted"], record["counts"]["all"], "" if record["error"] is None else ", ERROR " + record["error"]))
+            sys.stdout.flush()
+        return 0
+    finally:
+        patch.undo()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def hunt_summary(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The summary of the repetition files: per repetition the count of datagrams to the TURN server (``count_3478``: as the A/A counts them; ``count_3478_all``: with the late ones) and, per
+    target, the transaction ids in the order they first appeared with the number of datagrams each carried (``[tid, n]``: a retransmission repeats its request's id); per engine, how often
+    each count came."""
+    repetitions = []
+    distribution: Dict[str, collections.Counter] = {}
+    for record in records:
+        counts = hunt_counts(record.get("evidence"))
+        groups: Dict[str, Dict[Any, int]] = {}
+        for d in (record.get("evidence") or {}).get("datagrams") or []:
+            tids = groups.setdefault(d["target"], {})
+            tids[d.get("tid")] = tids.get(d.get("tid"), 0) + 1
+        repetitions.append({"engine": record["engine"], "i": record["i"], "count_3478": counts["counted"], "count_3478_all": counts["all"],
+                            "targets": {t: [[tid, n] for tid, n in groups[t].items()] for t in sorted(groups)}, "error": record.get("error")})
+        distribution.setdefault(record["engine"], collections.Counter())[counts["counted"]] += 1
+    return {"format": HUNT_SUMMARY_FORMAT, "target": TURN_TARGET, "repetitions": repetitions,
+            "count_3478_by_engine": {engine: {str(k): v for k, v in sorted(c.items())} for engine, c in sorted(distribution.items())}}
+
+
+def read_hunt_records(folder: Path) -> List[Dict[str, Any]]:
+    """The repetition files of a folder, by engine and repetition."""
+    records = []
+    for path in sorted(Path(folder).glob("*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if document.get("format") == HUNT_FORMAT:
+            records.append(document)
+    return sorted(records, key=lambda r: (r["engine"], r["i"]))
+
+
+#: The safety net of a hunt's engine run, in seconds: a base and a share per repetition (a launch, Glean, the gather's own 30 s). Never a verdict.
+HUNT_BASE_S = 600
+HUNT_PER_REPETITION_S = 120
+
+
+def hunt_engine(binary: str, seal: Optional[str], label: str, seed: int, n: int, out_dir: Path, python: Optional[str] = None) -> int:
+    """``hunt_run`` in a process of its own, as ``run_engine`` runs ``run``: each engine its own seal and its own cache."""
+    env = engine_env(seal, python)
+    command = [python or sys.executable, "-u", str(Path(__file__).resolve()), "hunt-run", "--binary", binary, "--label", label, "--seed", str(seed), "--n", str(n), "--out", str(out_dir)]
+    print("=== hunt %s: %s (seal %s), %d repetitions of the WebRTC walk of seed %d" % (label, binary, seal or "the one this process has", n, seed))
+    sys.stdout.flush()
+    from ci_ab_oracle import own_cache_env
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="ab-network-cache-") as cache:
+            return subprocess.run(command, env=own_cache_env(env, cache), timeout=HUNT_BASE_S + n * HUNT_PER_REPETITION_S).returncode
+    except subprocess.TimeoutExpired:
+        return 124
+
+
+def published_engine(args: argparse.Namespace, work: Path) -> Tuple[str, Optional[str], Optional[str]]:
+    """The published engine of an ``ab``: the binary the caller gave (run as this process is), or the one the published set fetches with its own core (its seal and its
+    python: the control side runs in that venv)."""
+    if args.published_binary:
+        return str(args.published_binary), (str(args.published_seal) if args.published_seal else None), None
+    import ci_ab_oracle as oracle
+
+    binary, seal, python = oracle.split_published(oracle.fetch_published(args.engine_tag, work))
+    return binary, (str(seal) if seal else None), python
+
+
+def cmd_hunt(args: argparse.Namespace, spec: str) -> int:
+    """``ab`` with ``AB_NETWORK_HUNT=webrtc:<seed>:<n>``: the WebRTC walk of that seed, ``n`` times, for each engine of the A/A (the published engine twice), written to ``<out>/hunt``:
+    ``<engine>-<i>.json`` per repetition and ``summary.json``. It decides nothing and exits 0 (2 only for a spec that does not read)."""
+    try:
+        _walk, seed, n = parse_hunt(spec)
+    except ValueError as exc:
+        print("FAIL " + str(exc))
+        return 2
+    out = Path(args.out) / "hunt"
+    out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="ab-network-"))
+    try:
+        binary, seal, python = published_engine(args, work)
+        for label in (args.engine_tag, args.engine_tag + "-again"):
+            code = hunt_engine(binary, seal, label, seed, n, out, **({"python": python} if python else {}))
+            if code != 0:
+                print("hunt %s ended with %s" % (label, code))
+        summary = hunt_summary(read_hunt_records(out))
+        write_json(out / "summary.json", summary)
+        for r in summary["repetitions"]:
+            print("hunt %s %d: %d to the TURN server (%d with the late ones); %s" % (r["engine"], r["i"], r["count_3478"], r["count_3478_all"], r["targets"].get(TURN_TARGET)))
+        print("hunt summary written: %s" % (out / "summary.json"))
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def compare_files(a: Path, b: Path, out: Optional[Path], floor: int, volatile_path: Path, control: bool) -> Dict[str, Any]:
@@ -1757,6 +2231,13 @@ def compare_files(a: Path, b: Path, out: Optional[Path], floor: int, volatile_pa
 
 
 def cmd_ab(args: argparse.Namespace) -> int:
+    if args.engine_tag is None:
+        from ci_ab_oracle import default_tag
+
+        args.engine_tag = default_tag()
+    spec = os.environ.get(HUNT_ENV)
+    if spec:
+        return cmd_hunt(args, spec)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     seeds = parse_seeds(args.seeds)
@@ -1768,18 +2249,12 @@ def cmd_ab(args: argparse.Namespace) -> int:
         return 2
     work = Path(tempfile.mkdtemp(prefix="ab-network-"))
     try:
-        if args.published_binary:
-            binary, seal = str(args.published_binary), (str(args.published_seal) if args.published_seal else None)
-        else:
-            import ci_ab_oracle as oracle
-
-            binary, seal = oracle.fetch_published(args.engine_tag, work)
-            seal = str(seal)
+        binary, seal, python = published_engine(args, work)
         tag = args.engine_tag.rsplit("-", 1)[-1]
         first, again = out / ("transcript-%s.json" % tag), out / ("transcript-%s-again.json" % tag)
         problems = []
         for path, label in ((first, args.engine_tag), (again, args.engine_tag + "-again")):
-            if run_engine(binary, seal, label, seeds, path) != 0 or not path.is_file():
+            if run_engine(binary, seal, label, seeds, path, **({"python": python} if python else {})) != 0 or not path.is_file():
                 problems.append("the run %s did not produce a transcript" % label)
         if problems:
             print("\n".join("FAIL " + p for p in problems))
@@ -1810,6 +2285,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     r.add_argument("--label", default="engine")
     r.add_argument("--seeds", default=None)
     r.add_argument("--out", type=Path, required=True)
+    h = sub.add_parser("hunt-run", help="one engine: the WebRTC walk of one seed, n times (what AB_NETWORK_HUNT makes `ab` run)")
+    h.add_argument("--binary", required=True)
+    h.add_argument("--label", required=True)
+    h.add_argument("--seed", type=int, required=True)
+    h.add_argument("--n", type=int, required=True)
+    h.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("compare", help="two transcripts: the diff and the leaf count")
     c.add_argument("a", type=Path)
     c.add_argument("b", type=Path)
@@ -1826,7 +2307,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a.add_argument("--candidate-seal", default=os.environ.get("INVISIBLE_SEAL_FILE"))
     a.add_argument("--published-binary", type=Path, default=None, help="use this binary as the published engine instead of fetching it")
     a.add_argument("--published-seal", type=Path, default=None)
-    a.add_argument("--engine-tag", default=ENGINE_TAG)
+    a.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     a.add_argument("--seeds", default=None)
     a.add_argument("--floor", type=int, default=0)
     a.add_argument("--volatile", type=Path, default=VOLATILE_FILE)
@@ -1835,6 +2316,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "run":
         return run(args.binary, args.label, parse_seeds(args.seeds), args.out)
+    if args.cmd == "hunt-run":
+        return hunt_run(args.binary, args.label, args.seed, args.n, args.out)
     if args.cmd == "compare":
         return judge(compare_files(args.a, args.b, args.out, args.floor, args.volatile, args.a_a), args.a_a)
     if args.cmd == "judge":

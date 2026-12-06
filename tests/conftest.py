@@ -1,4 +1,3 @@
-import faulthandler
 import http.server
 import os
 import random
@@ -10,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+import _stack_watchdog
+import _watchdog_log
 from _servers import LocalServer
 from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a_test_made_are_closed_with_it  # noqa: F401  (autouse)
 
@@ -42,9 +43,7 @@ from _browser_census import _a_module_leaves_no_browser_open, _the_connections_a
 # under pytest. A file survives the kill and gets uploaded as an artifact on
 # CI.
 _WATCHDOG_S = float(os.environ.get("INVPW_TEST_WATCHDOG_S", "150"))
-_WATCHDOG_FILE = os.environ.get(
-    "INVPW_TEST_WATCHDOG_FILE",
-    str(Path(tempfile.gettempdir()) / "invpw-e2e-watchdog.log"))
+_WATCHDOG_FILE = _watchdog_log.default_log_path(os.environ, tempfile.gettempdir())
 _watchdog_handle = None
 
 
@@ -60,6 +59,7 @@ def _watchdog_open():
     if _watchdog_handle is not None or _WATCHDOG_S <= 0:
         return _watchdog_handle
     try:
+        os.makedirs(os.path.dirname(_WATCHDOG_FILE) or ".", exist_ok=True)
         _watchdog_handle = open(_WATCHDOG_FILE, "a", buffering=1, encoding="utf-8")
     except OSError:
         # A watchdog that fails the suite over its OWN problem is worse than
@@ -71,6 +71,10 @@ def _watchdog_open():
 
 
 def pytest_configure(config):
+    # Windows jobs that keep WER dumps (INVPW_WER_DUMPS, exported by the job): the controller and every xdist worker clear SEM_NOGPFAULTERRORBOX of their error mode,
+    # which the runner gives them (0x0003) and which keeps a crashing worker from ever reaching Windows Error Reporting (tests/_wer_error_mode.py).
+    import _wer_error_mode
+    _wer_error_mode.clear_for_wer_dumps()
     # TEMPORARY, with tests/_crash_cores.py (the -11 at the exit of the security state's generate): on Linux every engine of the run, the core's launches
     # included, inherits a core limit equal to the hard one, so a crash leaves a core in $INVPW_CORE_DIR (kernel.core_pattern on the e2e jobs).
     import _crash_cores
@@ -91,13 +95,13 @@ def pytest_runtest_setup(item):
         return
     handle = _watchdog_open()
     if handle is not None:
-        handle.write("\n--- %s ---\n" % item.nodeid)
-        faulthandler.dump_traceback_later(_WATCHDOG_S, repeat=True, file=handle)
+        # A Python thread that holds the GIL, not faulthandler.dump_traceback_later: that one copies the frames of every thread without the GIL and crashed a worker (tests/_stack_watchdog.py).
+        _stack_watchdog.arm(item.nodeid, _WATCHDOG_S, file=handle)
 
 
 def pytest_runtest_teardown(item, nextitem):
     if _watchdog_handle is not None:
-        faulthandler.cancel_dump_traceback_later()
+        _stack_watchdog.cancel()
 
 
 @pytest.hookimpl(wrapper=True)
@@ -125,7 +129,7 @@ def pytest_collection_modifyitems(config, items):
 def pytest_unconfigure(config):
     global _watchdog_handle
     if _watchdog_handle is not None:
-        faulthandler.cancel_dump_traceback_later()
+        _stack_watchdog.cancel()
         _watchdog_handle.close()
         _watchdog_handle = None
 
@@ -175,6 +179,22 @@ def _offline_session_geo(request, monkeypatch):
         return
     geo = SessionGeo("America/New_York", None, locale=decide_session_locale("en-US"))
     monkeypatch.setattr(_session, "session_geo", lambda *_a, **_k: geo)
+
+
+@pytest.fixture(autouse=True)
+def _a_test_that_is_not_e2e_never_leaves_the_machine(request, monkeypatch):
+    """Outside the e2e, every connection, datagram and name lookup goes to this host or is refused, and the test fails naming each
+    destination it tried (tests/_no_network.py), even when the code under test swallowed the refusal."""
+    if request.node.get_closest_marker("e2e") is not None:
+        yield
+        return
+    import _no_network
+
+    guard = _no_network.install(monkeypatch, request.node.nodeid)
+    yield
+    failure = guard.verdict()
+    if failure:
+        pytest.fail(failure, pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -252,6 +272,82 @@ def _no_test_asks_the_world_where_it_leaves_from():
     asked = _socks_servers.nobody_asked_the_world()
     if asked:
         pytest.fail("the question of the exit went toward the internet: " + "; ".join(asked), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _the_browser_log_holds_no_line_that_fails_the_test(request, monkeypatch):
+    """An e2e test fails when a browser it launched wrote a line that fails it (``tests/_browser_log.py``: the engine's expired wait for ``popupshown`` among them), and the failure names the line.
+    The post-publication files (``tests/_post_publication.py``) launch their browsers in a venv of their own, installed from the index, through a child
+    interpreter: no reader of this process sees those browsers, and this process has no invisible package by design (``user-install.yml``)."""
+    import _post_publication
+
+    if request.node.get_closest_marker("e2e") is None or request.node.path.name in _post_publication.FILES:
+        yield
+        return
+    import _browser_log
+
+    sink = _browser_log.Sink()
+    _browser_log.install(monkeypatch, sink)
+    yield
+    sink.fail_if_any()
+
+
+def _park_the_os_cursor():
+    """Windows: the OS cursor goes where no window of the browsers below the test process covers (the bottom-right corner while none is open), read back."""
+    if sys.platform == "win32":
+        import _os_cursor
+
+        _os_cursor.park()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _the_os_cursor_is_outside_the_browser_window_of_a_module(request):
+    """A browser a module-scoped fixture starts opens its window before any test of the module runs: the cursor is parked before that, once per module that has an
+    e2e test (``tests/_os_cursor.py``; Windows only, the Linux e2e run under xvfb-run whose pointer is virtual)."""
+    if sys.platform == "win32" and any(getattr(item, "module", None) is request.module and item.get_closest_marker("e2e") is not None
+                                       for item in request.session.items):
+        _park_the_os_cursor()
+
+
+@pytest.fixture(autouse=True)
+def _the_os_cursor_is_outside_the_browser_window(request):
+    """A headed window that opens under the real cursor gets a native mouse move for it (the runner's cursor is at 512,384, inside the window), and the first
+    native move of a process passes Gecko's filter: the page sees a ``mousemove`` with ``buttons=0`` in the middle of the gesture a test records. Every e2e
+    test on Windows starts with the cursor parked outside the window the engine opens, before its browser starts. A ``headless=True`` browser runs on a desktop of
+    its own and never receives it; the parking is the same for it and costs one system call. The gestures that record pointer events then call
+    ``_os_cursor.require_outside()`` at their start."""
+    if request.node.get_closest_marker("e2e") is not None:
+        _park_the_os_cursor()
+
+
+@pytest.fixture
+def lab_exit(monkeypatch, tmp_path):
+    """The exit of the lab and its GeoIP database, declared for one test that is not e2e (``tests/_lab_egress.py``, as the e2e have it).
+
+    With no proxy the core asks where this machine leaves from once per composition (``prepare_session_geo``: zone, language and position
+    come from the exit, even when the zone is given), and a test that is not e2e never leaves the machine (``tests/_no_network.py``). A test
+    that composes prefs or a session through the core takes this fixture."""
+    import _lab_egress
+
+    return _lab_egress.install(monkeypatch, tmp_path / "lab-geoip")
+
+
+@pytest.fixture
+def declared_engine(monkeypatch, tmp_path):
+    """An engine executable declared for one test that is not e2e, instead of the one the core resolves.
+
+    Without ``binary_path=`` the launch resolves the engine through ``ensure_binary`` (``_engine.resolve_executable``): with an engine in
+    the cache of the machine it answers at once, and with none it asks GitHub's release index and downloads the archive. So a unit test that
+    composes a launch passed on a machine that had run ``fetch`` and went to the internet on a fresh runner, and a test that is not e2e
+    never leaves the machine (``tests/_no_network.py``). The file is never run: the tests that take this fixture stop at the environment,
+    the arguments or a fake ``launch``. Returns its path."""
+    from invisible_playwright import _engine
+
+    executable = tmp_path / "declared-engine" / ("firefox.exe" if sys.platform == "win32" else "firefox")
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"")
+    monkeypatch.setattr(_engine, "ensure_binary", lambda *a, **k: executable)
+    return executable
 
 
 @pytest.fixture
