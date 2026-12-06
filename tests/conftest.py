@@ -276,8 +276,12 @@ def _no_test_asks_the_world_where_it_leaves_from():
 
 @pytest.fixture(autouse=True)
 def _the_browser_log_holds_no_line_that_fails_the_test(request, monkeypatch):
-    """An e2e test fails when a browser it launched wrote a line that fails it (``tests/_browser_log.py``: the engine's expired wait for ``popupshown`` among them), and the failure names the line."""
-    if request.node.get_closest_marker("e2e") is None:
+    """An e2e test fails when a browser it launched wrote a line that fails it (``tests/_browser_log.py``: the engine's expired wait for ``popupshown`` among them), and the failure names the line.
+    The post-publication files (``tests/_post_publication.py``) launch their browsers in a venv of their own, installed from the index, through a child
+    interpreter: no reader of this process sees those browsers, and this process has no invisible package by design (``user-install.yml``)."""
+    import _post_publication
+
+    if request.node.get_closest_marker("e2e") is None or request.node.path.name in _post_publication.FILES:
         yield
         return
     import _browser_log
