@@ -582,10 +582,20 @@ def drive(browser, origin_a, origin_o, rounds=1, idle_timeout_ms=15000, trace=Fa
             page = context.new_page()
             records += run_round(Journey(context, page, origin_a, origin_o, hang_guard_ms), tracer, r, idle_timeout_ms, step_log)
         finally:
+            # Every page of the site still open with its noise sends two requests from its pagehide as the context closes it (a beacon and a keep-alive
+            # POST), and they reach the server after close() has returned. The walk returns when the server has them, so they are the requests of the
+            # last step: with no wait one of them landed after the walk, in the lab's "end" (run 47209890618, Windows seed 2). An event, not a delay.
+            try:
+                leaving = 2 * sum(1 for p in context.pages if p.url.startswith((origin_a, origin_o)) and "noise=0" not in p.url)
+            except Exception:
+                leaving = 0
+            before = pagehide_requests() if leaving else 0
             try:
                 context.close()
             except Exception:
-                pass
+                leaving = 0
+            if leaving:
+                wait_for_pagehide_requests(before + leaving)
     return records
 
 

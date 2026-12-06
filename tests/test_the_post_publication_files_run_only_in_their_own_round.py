@@ -59,6 +59,33 @@ def test_naming_the_two_files_brings_back_their_e2e_tests_and_only_those():
     assert "test_every_test_that_installs_from_the_index_has_the_install_deadline" not in listed, "a test with no e2e marker is not collected by -m e2e"
 
 
+#: The interpreter of ``user-install.yml``: the gate's lock, and no invisible package (each test builds its own venv from the index). This driver runs pytest
+#: with every import of the two packages refused, as on that runner. The parking of the OS cursor (tests/_os_cursor.py, Windows) is not what this checks and
+#: needs an interactive desktop, which a unit run (a pre-push from a shell) may not have: it parks nothing here.
+_WITHOUT_THE_PACKAGES = """
+import importlib.abc, sys, types
+sys.modules["_os_cursor"] = types.SimpleNamespace(park=lambda: None, require_outside=lambda: None)
+class _Refuse(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("invisible_core", "invisible_playwright"):
+            raise ModuleNotFoundError("No module named %r" % name, name=name)
+        return None
+sys.meta_path.insert(0, _Refuse())
+import pytest
+sys.exit(pytest.main(sys.argv[1:]))
+"""
+
+
+def test_an_e2e_test_of_the_two_files_sets_up_where_the_runner_has_no_invisible_package():
+    """user-install.yml on ledger PR #638 (run 47637686512): all 13 e2e tests of the two files errored at setup with ``No module named 'invisible_core'``,
+    because the autouse browser-log fixture of tests/conftest.py imported the core in the runner, which by design has none. One e2e test of the files that
+    needs no fixture of its own must pass there."""
+    out = subprocess.run([sys.executable, "-c", _WITHOUT_THE_PACKAGES, "-q", "-m", "e2e", "-o", "addopts=", "-p", "no:cacheprovider",
+                          "tests/test_release_e2e.py::test_e2e_marker_is_excluded_by_default"],
+                         cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0 and "1 passed" in out.stdout, "the e2e test did not set up without the packages:\n" + out.stdout[-3000:] + out.stderr[-1000:]
+
+
 def test_the_round_after_the_publication_names_both_files_and_nothing_else_does():
     user_install = (ROOT / ".github" / "workflows" / "user-install.yml").read_text(encoding="utf-8")
     runs = re.findall(r"python -m pytest (tests/test_release_e2e\.py tests/test_upgrade_e2e\.py) -m e2e", user_install)

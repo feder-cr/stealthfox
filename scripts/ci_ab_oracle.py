@@ -3,17 +3,19 @@
 
 A page reads the same values from two engines that differ only by the work of one
 release. This runs the host gate's dump (scripts/ci_host_gate.py dump: the page in
-scripts/host_gate, whole APIs) twice on the SAME machine, with the same core and the same
-wrapper, over the persona seeds (ci/persona-seeds.json, computed by scripts/persona_cover.py
+scripts/host_gate, whole APIs) twice on the SAME machine, each engine with ITS OWN core and wrapper
+(the published engine with the published set, the candidate with core_ref and wrapper_ref), over the persona seeds (ci/persona-seeds.json, computed by scripts/persona_cover.py
 from the prefs the core emits: the `candidate` set, 5 seeds that reach every webgl renderer
 and every DPR, or the `final` set, 20 seeds that reach every value of every dimension). Each
 seed runs at its OWN DPR (nothing is pinned):
 
-  1. with the published engine (firefox-68 by default): its seal and its archive are
-     downloaded the way the core downloads an engine (the release's seal.json, then
-     invisible_core.download.ensure_binary under that seal, which checks the sha256 of
-     the archive against the seal and the engine against the seal);
-  2. with the candidate binary the gate already holds, under its own seal.
+  1. with the published engine: the one the PUBLISHED SET carries (scripts/ci_published_set.py:
+     the last wrapper on the index, the core it pins, the engine that core's seal pins). The
+     set's venv fetches its own engine the way a user's core does (ensure_binary under its
+     own seal, which checks the sha256 of the archive and the engine against the seal) and
+     the dump runs in that venv: the engine is launched by the core it was built for;
+  2. with the candidate binary the gate already holds, under its own seal, in the venv of
+     the job (core_ref, wrapper_ref).
 
 The dump also reads what the host gate's retail comparison leaves alone, the ab. leaves (ci_host_gate.is_ab): ab.poison on every seed (zone, language, colour scheme, a
 canary font and the audio context, which scripts/ci_poison_host.py holds to the declared identity on a poisoned host) and, on seeds 0 and 63, the extra visit of every realm and
@@ -27,8 +29,15 @@ the two values and the seed. It is also red when a visit is missing on one side,
 visit compares fewer leaves than MIN_LEAVES says: a page that dumped less than the host gate's
 own reference would pass anything.
 
+DECLARED DIFFERENCES. ci/ab-oracle-expected.json (format ab-oracle-expected/1) lists, one row per os x seed x dpr x leaf, the differences between the published engine and the candidate that a
+release is known to make, each with the two values and the reason. They are applied to the A/B only, never to the A/A (the engine against itself has none). A difference is allowed only
+when a row matches it exactly: the same os (the leg's), seed, dpr and leaf, and both values. Any other difference is red, and so is a row that does not show in the run (its os, a visit the
+run made, and no matching difference): it is STALE and the verdict says "remove it". The rows say what the published engine reads and what the candidate reads, never a tag: when the published set
+moves to the release that holds the candidate's work, the two sides agree on those leaves, every row is stale, and the stale check forces them out. A row for a visit this run did not make (another
+shard, another seed set) is not judged here.
+
     python ci_ab_oracle.py run <candidate-firefox> --candidate-seal gate.seal.json \\
-        --leg linux-x86_64 --out ab-oracle [--engine-tag firefox-68] [--seed-set candidate|final] [--shard i/n]
+        --leg linux-x86_64 --out ab-oracle [--engine-tag <the set's tag>] [--seed-set candidate|final] [--shard i/n]
     python ci_ab_oracle.py run --published-binary <firefox> --leg linux-x86_64 --out ab-oracle --limit 2   (the A/A alone)
     python ci_ab_oracle.py compare ab-oracle [--a-a] [--seed-set ...] [--shard i/n]   (again, from the dumps)
 
@@ -83,11 +92,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_crash_evidence as crash  # noqa: E402
 import ci_host_gate as gate  # noqa: E402
+import ci_published_set as published_set  # noqa: E402
 import persona_cover as personas  # noqa: E402
 
 FORMAT = "ab-oracle/1"
-#: The engine the candidate is held to: the last one published.
-ENGINE_TAG = "firefox-68"
+EXPECTED_FORMAT = "ab-oracle-expected/1"
+EXPECTED_FILE = Path(__file__).resolve().parents[1] / "ci" / "ab-oracle-expected.json"
+#: What a row of the file has, and nothing else.
+EXPECTED_KEYS = ("id", "os", "seed", "dpr", "leaf", "published", "candidate", "reason")
+#: The legs the gate runs, and the os a row names for each.
+LEG_OS = {"linux-x86_64": "linux", "win-x86_64": "windows"}
+#: The control side is the PUBLISHED SET (scripts/ci_published_set.py): the wrapper the index published last, the core that wrapper pins, and the engine that core's seal pins, in a venv
+#: of their own. The variable names that venv's python; the job sets it (or the oracle's test makes the venv from the run's wheelhouse). No tag is written in this file: the engine the
+#: candidate is held to is the one the set carries, so a new release is the new baseline.
+PUBLISHED_PYTHON_ENV = "INVPW_PUBLISHED_PYTHON"
+SET_SCRIPT = Path(__file__).resolve().parent / "ci_published_set.py"
 CANDIDATE = "candidate"
 #: What the host gate's own reference holds per visit (non-diag leaves at each DPR, today).
 #: A visit that compares fewer leaves than this is red. Moves by hand with the reference
@@ -192,8 +211,68 @@ def tab_crashes(leaves: dict) -> list:
     return [(launch, f.get("error"), f.get("step")) for (_second, launch), f in sorted(found.items())]
 
 
+def os_of_leg(leg: str) -> str:
+    """The os a row of the declared differences names for this leg ("linux-x86_64" is linux, "win-x86_64" is windows); any other leg is refused."""
+    if leg not in LEG_OS:
+        raise SystemExit("--leg is one of %s, not %r: the declared differences are per os" % ("/".join(sorted(LEG_OS)), leg))
+    return LEG_OS[leg]
+
+
+def load_expected(path: Path | None = None) -> list:
+    """The rows of ci/ab-oracle-expected.json (EXPECTED_FILE when no path is given). Refused: another format, a row that does not have exactly EXPECTED_KEYS, an os that is not
+    linux or windows, an empty reason, two rows with one id or with one (os, seed, dpr, leaf)."""
+    path = Path(path or EXPECTED_FILE)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("format") != EXPECTED_FORMAT:
+        raise SystemExit("%s is not an %s file" % (path, EXPECTED_FORMAT))
+    rows, ids, places = document["differences"], set(), set()
+    for row in rows:
+        if sorted(row) != sorted(EXPECTED_KEYS):
+            raise SystemExit("%s: the row %r has the keys %s, it must have exactly %s" % (path, row.get("id"), sorted(row), sorted(EXPECTED_KEYS)))
+        if row["os"] not in LEG_OS.values():
+            raise SystemExit("%s: the row %r names the os %r, it is linux or windows" % (path, row["id"], row["os"]))
+        if not str(row["reason"]).strip():
+            raise SystemExit("%s: the row %r has no reason" % (path, row["id"]))
+        place = (row["os"], row["seed"], row["dpr"], row["leaf"])
+        if row["id"] in ids or place in places:
+            raise SystemExit("%s: the row %r is declared twice (by id, or by os, seed, dpr and leaf)" % (path, row["id"]))
+        ids.add(row["id"])
+        places.add(place)
+    return rows
+
+
+def _same_value(a, b) -> bool:
+    """Equal as JSON says it (1 is not true, a list is its elements in order)."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def declared_covers(entry: dict, os_name: str, diff: dict) -> bool:
+    """A row covers a difference only when os, seed, dpr, leaf and BOTH values are the row's."""
+    return (entry["os"] == os_name and entry["seed"] == diff["seed"] and entry["dpr"] == diff["dpr"] and entry["leaf"] == diff["leaf"]
+            and _same_value(entry["published"], diff["a"]) and _same_value(entry["candidate"], diff["b"]))
+
+
+def apply_declared(differences: list, declared: list, os_name: str, seen: set, expected) -> tuple:
+    """(the differences no row covers, the differences the rows cover with the id of the row, the stale rows).
+
+    A row is judged only when it names this os and a visit this run asked for and both sides have (`seen`); it is stale when no difference of the run is exactly its own."""
+    left, covered, stale = list(differences), [], []
+    for entry in declared:
+        visit = (entry["dpr"], entry["seed"])
+        if entry["os"] != os_name or visit not in expected or visit not in seen:
+            continue
+        hit = [d for d in left if declared_covers(entry, os_name, d)]
+        if not hit:
+            stale.append(entry)
+        for d in hit:
+            left.remove(d)
+            covered.append(dict(d, id=entry["id"]))
+    return left, covered, stale
+
+
 def compare_visits(a: dict, b: dict, noise: list, min_leaves: dict | None = None,
-                   expected: tuple | None = None, relaunch: tuple | None = None) -> dict:
+                   expected: tuple | None = None, relaunch: tuple | None = None,
+                   declared: list | None = None, os_name: str | None = None) -> dict:
     """a and b map (dpr, seed) to the items of that visit (as the dump returns them).
 
     Returns the report: {"verdict": "green"|"red", "problems": [str], "differences":
@@ -202,7 +281,12 @@ def compare_visits(a: dict, b: dict, noise: list, min_leaves: dict | None = None
     fewest leaves a visit of that dpr may compare; `expected` is the visits both sides must have
     (default: every seed at every DPR of the host gate). `relaunch` is the visits that were launched twice on one profile (default: those of RELAUNCH_SEED among the expected ones): each side must have the
     second launch's leaves (prefix `relaunch.`) in them, as many as the floor, counted apart (report["relaunch"]), and a side must not have them in a visit that
-    was not asked to."""
+    was not asked to.
+
+    `declared` is the rows of ci/ab-oracle-expected.json, applied only with the `os_name` of the leg: the A/B passes them, the A/A never does. A difference that a row covers exactly
+    is not a problem and is listed in report["declared"] with the row's id; a row that this run does not show is a problem (stale) and its id is in report["stale"]."""
+    if declared and os_name is None:
+        raise ValueError("declared differences are per os: say which (os_name)")
     min_leaves = MIN_LEAVES if min_leaves is None else min_leaves
     if expected is None:
         expected = tuple((dpr, seed) for dpr in gate.DPRS for seed in gate.SEEDS)
@@ -262,10 +346,14 @@ def compare_visits(a: dict, b: dict, noise: list, min_leaves: dict | None = None
         " (the %d leaves of this visit that the tab could not read, or that only the other side has, are not compared)" % cascade[visit_name(c["dpr"], c["seed"])]
         if visit_name(c["dpr"], c["seed"]) in cascade else "") for c in crashes]
     problems = tab_lines + problems  # the tab crash is the first line of the verdict, before anything it caused
+    covered, stale = [], []
+    if declared:
+        differences, covered, stale = apply_declared(differences, declared, os_name, {k for k in a if k in b}, expected)
+        problems += ["the declared difference %r (%s) does not show in this run: it is stale, remove it" % (e["id"], e["reason"]) for e in stale]
     for d in differences:
         problems.append("seed %d dpr %s %s: %s" % (d["seed"], d["dpr"], d["leaf"], d["what"]))
     return {"verdict": "red" if problems else "green", "problems": problems, "differences": differences, "tab_crashes": crashes,
-            "compared": compared, "relaunch": relaunched, "excused": excused}
+            "compared": compared, "relaunch": relaunched, "excused": excused, "declared": covered, "stale": [e["id"] for e in stale]}
 
 
 # -
@@ -292,8 +380,9 @@ def unpack(document: dict) -> dict:
 
 
 def judge(published: dict, candidate: dict, noise: list, extra_problems=(), expected: tuple | None = None,
-          relaunch: tuple | None = None) -> dict:
-    report = compare_visits(published, candidate, noise, expected=expected, relaunch=relaunch)
+          relaunch: tuple | None = None, declared: list | None = None, os_name: str | None = None) -> dict:
+    """The verdict on two sets of visits. `declared` and `os_name` are the A/B's: the rows of ci/ab-oracle-expected.json and the os of the leg; the A/A is judged without them."""
+    report = compare_visits(published, candidate, noise, expected=expected, relaunch=relaunch, declared=declared, os_name=os_name)
     if extra_problems:
         crashed = [x for x in report["problems"] if x.startswith(TAB_CRASH)]  # a tab that died is named before the exit code of the dump it left
         report["problems"] = crashed + list(extra_problems) + report["problems"][len(crashed):]
@@ -312,6 +401,11 @@ def print_report(report: dict, published: str, other: str = CANDIDATE, title: st
              report["excused"]))
     if report.get("relaunch"):
         print("second launch on a reused profile, leaves per visit: %s" % ", ".join("%s %d" % kv for kv in sorted(report["relaunch"].items())))
+    if report.get("declared"):
+        print("%d differences declared in ci/ab-oracle-expected.json (the A/B only), each one exactly as its row says:" % len(report["declared"]))
+        for d in report["declared"]:
+            print("DECLARED %s seed %d dpr %s leaf %s: %s | %s" % (d["id"], d["seed"], d["dpr"], d["leaf"],
+                                                                 json.dumps(d["a"], sort_keys=True)[:80], json.dumps(d["b"], sort_keys=True)[:80]))
     for d in report["differences"][:PRINT_LIMIT]:
         print("DIFF seed %d dpr %s leaf %s: %s %s | %s %s" % (d["seed"], d["dpr"], d["leaf"], published,
                                                               json.dumps(d["a"], sort_keys=True)[:160],
@@ -327,35 +421,69 @@ def print_report(report: dict, published: str, other: str = CANDIDATE, title: st
 # -
 # The run: two dumps, one per engine, as subprocesses (the seal a process runs under is read at import).
 
-def fetch_published(tag: str, work: Path) -> tuple:
-    """(binary, seal path) of the published engine `tag`, fetched the way the core fetches an engine."""
-    os.environ.setdefault("INVISIBLE_CORE_AUTOFIX", "off")
-    os.environ.setdefault("INVISIBLE_CORE_PIN", "allow")
-    from invisible_core import download
-    from invisible_core.constants import RELEASE_URL_TEMPLATE
-    from invisible_core.seal import load_seal
+def published_python() -> str:
+    """The python of the published set's venv (INVPW_PUBLISHED_PYTHON). RuntimeError when there is none: a candidate held to a control that is not the published set is
+    the broken control this file used to run (the candidate's core with the published engine, which refuses a launch whose declarations that core does not emit)."""
+    python = os.environ.get(PUBLISHED_PYTHON_ENV)
+    if not python or not Path(python).is_file():
+        raise RuntimeError("%s names no python (%r): the control side of an A/B is the PUBLISHED SET in a venv of its own (scripts/ci_published_set.py install --house <the "
+                           "run's wheelhouse> --venv <dir>, then export the python it prints), never the core and the wrapper of the candidate" % (PUBLISHED_PYTHON_ENV, python))
+    return python
 
-    owner, repo = download._parse_owner_repo(RELEASE_URL_TEMPLATE)
-    seal_path = work / ("seal-%s.json" % tag)
-    sources = download.release_asset_urls(owner, repo, tag, "seal.json",
-                                          RELEASE_URL_TEMPLATE.format(tag=tag, asset="seal.json"))
-    download._download_file(sources, seal_path)
-    seal = load_seal(seal_path)
-    if seal.tag != tag or seal.is_local:
-        raise SystemExit("the seal of the release %s says tag %r (local: %s)" % (tag, seal.tag, seal.is_local))
-    print("published engine %s: %s" % (tag, seal.describe()))
+
+def set_command(python: str, *argv: str) -> list:
+    """`python scripts/ci_published_set.py <argv>`, run BY the set's python: stdlib and its own invisible_core."""
+    return [python, str(SET_SCRIPT)] + list(argv)
+
+
+def default_tag() -> str:
+    """The tag of the engine the control side runs: the one the seal of the published set's core names; without a set (a pull request, whose engine IS the published one and
+    runs under the core the wrapper pins) the seal of the core of this process."""
+    python = os.environ.get(PUBLISHED_PYTHON_ENV)
+    if python and Path(python).is_file():
+        done = subprocess.run(set_command(python, "tag"), capture_output=True, text=True, env=published_set.clean_env(), timeout=120)
+        if done.returncode != 0:
+            raise RuntimeError("the published set's core names no seal tag: %s" % (done.stderr or done.stdout)[-600:])
+        return done.stdout.strip().splitlines()[-1]
+    from invisible_core.seal import active_seal
+
+    return active_seal().tag
+
+
+def fetch_published(tag: str | None, work: Path) -> tuple:
+    """(binary, None, python) of the published set: the engine its own core fetches under its own seal, and the python that is its venv's. `tag`, when given, is held
+    to the seal of the set (a label that names another engine than the one the set carries is a wrong control, said here)."""
+    python = published_python()
+    done = subprocess.run(set_command(python, "fetch", "--work", str(work)), capture_output=True, text=True, env=published_set.clean_env(), timeout=DUMP_TIMEOUT_S)
+    if done.returncode != 0:
+        raise RuntimeError("the published set could not fetch its engine (exit %s): %s" % (done.returncode, (done.stderr or done.stdout)[-800:]))
+    fetched = json.loads(done.stdout.strip().splitlines()[-1])
+    if tag and fetched["tag"] != tag:
+        raise RuntimeError("the control is labelled %s but the published set carries %s" % (tag, fetched["tag"]))
+    print("published engine %s: %s (core and wrapper of the published set, %s)" % (fetched["tag"], fetched["describe"], python))
     sys.stdout.flush()
-    # the engine store of this fetch only: the dumps that follow run under the environment they were given
-    before = os.environ.get(download.ENGINE_DIR_ENV)
-    os.environ[download.ENGINE_DIR_ENV] = str(work / "engines")
-    try:
-        binary = download.ensure_binary(seal=seal)
-    finally:
-        if before is None:
-            os.environ.pop(download.ENGINE_DIR_ENV, None)
-        else:
-            os.environ[download.ENGINE_DIR_ENV] = before
-    return str(binary), seal_path
+    return fetched["binary"], None, python
+
+
+def process_env(seal, python: str | None = None, pin_allow: bool = False) -> dict:
+    """The environment of a process that runs ONE engine: no autofix, no browser logging, and the seal of that engine. With `python` (the published set's venv) the process is the
+    set's: nothing of the candidate's job that could make it import another core or run another seal reaches it, and the core's pin check stays ON (a set whose wrapper and
+    core do not agree is refused, as it is on a user's machine). Without it (a pull request's published engine, or a candidate with no wheelhouse) it is as it always was.
+    The candidate's own venv (`published_set.install_candidate`) is a `python` too, with `pin_allow`: its core is core_ref's, which the wrapper of wrapper_ref may not pin."""
+    if python:
+        env = published_set.clean_env(dict({"INVISIBLE_CORE_AUTOFIX": "off"}, **({"INVISIBLE_CORE_PIN": "allow"} if pin_allow else {})))
+    else:
+        env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
+    if seal:  # None: the engine runs under the seal of the core it is launched with (the published set's, a pull request's published engine)
+        env["INVISIBLE_SEAL_FILE"] = str(seal)
+    for name in ("MOZ_LOG", "MOZ_LOG_FILE"):  # the e2e legs log the engine; a run is as the host gate's
+        env.pop(name, None)
+    return env
+
+
+def split_published(published: tuple) -> tuple:
+    """(binary, seal, python or None) of a `published` tuple: two items (a binary given, run in this process's environment) or three (the published set)."""
+    return (published[0], published[1], published[2] if len(published) > 2 else None)
 
 
 def own_cache_env(env: dict, folder: str, platform: str | None = None) -> dict:
@@ -381,27 +509,44 @@ def own_cache_env(env: dict, folder: str, platform: str | None = None) -> dict:
     return out
 
 
-def dump_with_exits(name: str, exe: str, seal_file, leg: str, visits, target: Path, out: Path) -> tuple:
+def visits_complete(rc, target: Path, expected) -> tuple:
+    """`(True, [])` when the dump ended with 0 and every visit of `expected` ([(dpr, seed)]) has its result in `target` and none of them lost its tab; else `(False, [what is missing])`.
+    This is where a run learns that its measurements are all there: the A/A's verdict on a known Mozilla defect depends on it (a crash that cost a measurement stays red)."""
+    missing = [] if rc == 0 else ["the dump process ended with %s" % (rc,)]
+    try:
+        got = read_visits(target) if target.is_dir() else {}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        got = {}
+        missing.append("the dumps of %s cannot be read (%s: %s)" % (target.name, type(exc).__name__, exc))
+    missing += ["no dump of %s" % visit_name(*key) for key in expected if key not in got]
+    for key in expected:
+        if key in got and tab_crashes(comparable(got[key])):
+            missing.append("the tab of %s died: its leaves are not all there" % visit_name(*key))
+    return not missing, missing
+
+
+def dump_with_exits(name: str, exe: str, seal_file, leg: str, visits, target: Path, out: Path, python: str | None = None, notes: list | None = None, control: bool = False) -> tuple:
     """The dump of one engine run as `run_dump` makes it, with the folder where its probe writes how each browser ended (`<out>/crash/<name>`, named to the dump process by
     AB_CRASH_DIR): `(rc or "timeout", the red lines of the launches that did not end with 0, or that nobody saw)`. A dump process whose probe wrote nothing is red: an oracle
-    that does not see how its browsers end does not see them."""
+    that does not see how its browsers end does not see them.
+
+    `control` is the A/A's: a core a browser left while its parent ended with 0 is then judged against the known Mozilla defects (ci/mozilla-defects.json), with the run's measurements
+    complete only when every visit has its result (`visits_complete`); a crash that matches is a line of `notes` and not a red line. Any other dump judges no core: every core is red."""
     crash_dir = out / "crash" / name
     try:
         with crash.environment(**{crash.CRASH_DIR_ENV: crash_dir}):
-            rc = run_dump(exe, Path(seal_file) if seal_file else None, leg, target, visits)
+            rc = run_dump(exe, Path(seal_file) if seal_file else None, leg, target, visits, **({"python": python} if python else {}))
     except subprocess.TimeoutExpired:
         rc = "timeout"
-    return rc, crash.exits_of_run(crash_dir, name, windows=leg.startswith("win"), needed=(rc == 0))
+    complete, missing = visits_complete(rc, target, visits) if control else (None, [])
+    return rc, crash.exits_of_run(crash_dir, name, windows=leg.startswith("win"), needed=(rc == 0), notes=notes, measurements_complete=complete, missing=missing, binary=exe)
 
 
-def run_dump(binary: str, seal: Path | None, leg: str, out: Path, visits: list | None = None) -> int:
-    """The host gate's dump of `visits` ([(dpr, seed)], each seed at its own DPR) as a subprocess; None is the host gate's own grid."""
-    env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
-    if seal is not None:  # None: the engine runs under the seal of the core it is launched with (a pull request's published engine)
-        env["INVISIBLE_SEAL_FILE"] = str(seal)
-    for name in ("MOZ_LOG", "MOZ_LOG_FILE"):  # the e2e legs log the engine; a dump runs as the host gate's does
-        env.pop(name, None)
-    cmd = [sys.executable, str(Path(gate.__file__)), "dump", binary, "--leg", leg, "--out", str(out)]
+def run_dump(binary: str, seal: Path | None, leg: str, out: Path, visits: list | None = None, python: str | None = None) -> int:
+    """The host gate's dump of `visits` ([(dpr, seed)], each seed at its own DPR) as a subprocess; None is the host gate's own grid. `python` is the published set's: the
+    dump of the control side runs in the venv that holds the published core and wrapper, never in the candidate's."""
+    env = process_env(seal, python)
+    cmd = [python or sys.executable, str(Path(gate.__file__)), "dump", binary, "--leg", leg, "--out", str(out)]
     if visits is not None:
         if relaunch_visits(visits):
             cmd += ["--relaunch-seed", str(RELAUNCH_SEED)]
@@ -419,13 +564,13 @@ def run(candidate: str, candidate_seal: Path, leg: str, out: Path, engine_tag: s
     started = time.time()
     problems, dumps = [], {}
     try:
-        binary, seal = published or fetch_published(engine_tag, work)
-        for name, exe, seal_file in ((engine_tag, binary, seal), (CANDIDATE, candidate, candidate_seal)):
+        binary, seal, python = split_published(published or fetch_published(engine_tag, work))
+        for name, exe, seal_file, side_python in ((engine_tag, binary, seal, python), (CANDIDATE, candidate, candidate_seal, None)):
             target = work / name
             print("=== dump with %s: %s (seal %s), seeds %s"
                   % (name, exe, seal_file, " ".join("%d@%s" % (seed, dpr) for dpr, seed in visits)))
             sys.stdout.flush()
-            rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out)
+            rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out, side_python)
             if rc != 0:
                 problems.append("the dump with %s ended with %s" % (name, rc))
             problems += exits
@@ -441,7 +586,7 @@ def run(candidate: str, candidate_seal: Path, leg: str, out: Path, engine_tag: s
     finally:
         shutil.rmtree(work, ignore_errors=True)
     noise = gate.load_exceptions().get("noise", [])
-    report = judge(dumps[engine_tag], dumps[CANDIDATE], noise, problems, expected=tuple(visits))
+    report = judge(dumps[engine_tag], dumps[CANDIDATE], noise, problems, expected=tuple(visits), declared=load_expected(), os_name=os_of_leg(leg))
     report.update(format=FORMAT, engine=engine_tag, leg=leg, seconds=round(time.time() - started),
                   visits=["%d@%s" % (seed, dpr) for dpr, seed in visits])
     write_json(out / "diff.json", report)
@@ -454,13 +599,14 @@ def again_name(engine_tag: str) -> str:
     return dump_name(engine_tag)[:-len(".json")] + "-again.json"
 
 
-def _dump_visits(name: str, exe: str, seal_file, leg: str, visits: list, work: Path, out: Path, file_name: str) -> tuple:
-    """One engine's dump of `visits`: ({(dpr, seed): items}, problems); the packed dump is written to out/file_name."""
+def _dump_visits(name: str, exe: str, seal_file, leg: str, visits: list, work: Path, out: Path, file_name: str, python: str | None = None,
+                 notes: list | None = None, control: bool = False) -> tuple:
+    """One engine's dump of `visits`: ({(dpr, seed): items}, problems); the packed dump is written to out/file_name. `control` (the A/A's dumps) and `notes` are `dump_with_exits`'."""
     target = work / name
     print("=== dump with %s: %s (seal %s), seeds %s"
           % (name, exe, seal_file or "of the core", " ".join("%d@%s" % (seed, dpr) for dpr, seed in visits)))
     sys.stdout.flush()
-    rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out)
+    rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out, python, notes, control)
     problems = ([] if rc == 0 else ["the dump with %s ended with %s" % (name, rc)]) + exits
     dumped = read_visits(target) if target.is_dir() else {}
     write_json(out / file_name, pack(name, dumped))
@@ -472,7 +618,8 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
     """The A/A (the published engine twice), then, with a candidate, the A/B against the first dump. 0 green, 1 a finding,
     2 a broken control (the A/A differs, or a dump of it did not run: the A/B is not run) .
 
-    `published` is (binary, seal or None); without it the engine is fetched the way the core fetches one."""
+    `published` is (binary, seal or None) of a binary the caller gave, run in this process's environment, or (binary, None, python) of the published set; without it the
+    set the job made (INVPW_PUBLISHED_PYTHON) fetches its own engine."""
     visits = select_visits() if visits is None else visits
     expected = tuple(visits)
     out.mkdir(parents=True, exist_ok=True)
@@ -480,20 +627,24 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
     started = time.time()
     noise = gate.load_exceptions().get("noise", [])
     asked = ["%d@%s" % (seed, dpr) for dpr, seed in visits]
+    notes: list = []  # the cores of the A/A that the list of known Mozilla defects names: said, not red
     try:
         try:
-            binary, seal = published or fetch_published(engine_tag, work)
-            first, p1 = _dump_visits(engine_tag, binary, seal, leg, visits, work, out, dump_name(engine_tag))
-            again, p2 = _dump_visits(engine_tag + "-again", binary, seal, leg, visits, work, out, again_name(engine_tag))
+            binary, seal, python = split_published(published or fetch_published(engine_tag, work))
+            first, p1 = _dump_visits(engine_tag, binary, seal, leg, visits, work, out, dump_name(engine_tag), notes=notes, control=True, **({"python": python} if python else {}))
+            again, p2 = _dump_visits(engine_tag + "-again", binary, seal, leg, visits, work, out, again_name(engine_tag), notes=notes, control=True,
+                                     **({"python": python} if python else {}))
             problems = p1 + p2
         except SystemExit:
             raise
         except Exception as e:  # noqa: BLE001 - a run that could not get its engine is red and says why
             first, again, problems = {}, {}, ["%s: %s" % (type(e).__name__, str(e)[:500])]
         control = judge(first, again, noise, problems, expected=expected)
-        control.update(format=FORMAT, engine=engine_tag, leg=leg, control=True, seconds=round(time.time() - started), visits=asked)
+        control.update(format=FORMAT, engine=engine_tag, leg=leg, control=True, seconds=round(time.time() - started), visits=asked, known_defects=notes)
         write_json(out / "diff-a-a.json", control)
         print_report(control, engine_tag, engine_tag + "-again", "AB ORACLE A/A")
+        for note in notes:
+            print("NOTE " + note)
         if control["verdict"] != "green":
             print("BROKEN CONTROL: the published engine differs from itself (or did not run twice), so what is compared is not stable: "
                   "the A/B is not run, and the candidate is not judged")
@@ -501,7 +652,7 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
         if candidate is None:
             return 0
         cand, pc = _dump_visits(CANDIDATE, candidate, candidate_seal, leg, visits, work, out, "dump-%s.json" % CANDIDATE)
-        report = judge(first, cand, noise, pc, expected=expected)
+        report = judge(first, cand, noise, pc, expected=expected, declared=load_expected(), os_name=os_of_leg(leg))
         report.update(format=FORMAT, engine=engine_tag, leg=leg, seconds=round(time.time() - started), visits=asked)
         write_json(out / "diff.json", report)
         print_report(report, engine_tag)
@@ -521,8 +672,8 @@ def run_clean(leg: str, out: Path, engine_tag: str, visits: list, published: tup
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="ab-oracle-clean-"))
     try:
-        binary, seal = published or fetch_published(engine_tag, work)
-        _, problems = _dump_visits(engine_tag + "-clean", binary, seal, leg, visits, work, out, clean_name(engine_tag))
+        binary, seal, python = split_published(published or fetch_published(engine_tag, work))
+        _, problems = _dump_visits(engine_tag + "-clean", binary, seal, leg, visits, work, out, clean_name(engine_tag), **({"python": python} if python else {}))
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001 - said, not raised: this is a by-product
@@ -534,7 +685,8 @@ def run_clean(leg: str, out: Path, engine_tag: str, visits: list, published: tup
     return 1 if problems else 0
 
 
-def recompare(directory: Path, engine_tag: str, visits: list | None = None, a_a: bool = False) -> int:
+def recompare(directory: Path, engine_tag: str, visits: list | None = None, a_a: bool = False, leg: str | None = None) -> int:
+    """`leg` (default: the os this runs on) says which rows of the declared differences apply to the A/B; the A/A takes none."""
     visits = select_visits() if visits is None else visits
     published = unpack(json.loads((directory / dump_name(engine_tag)).read_text(encoding="utf-8")))
     if a_a:
@@ -545,7 +697,8 @@ def recompare(directory: Path, engine_tag: str, visits: list | None = None, a_a:
         print_report(report, engine_tag, engine_tag + "-again", "AB ORACLE A/A")
         return 0 if report["verdict"] == "green" else 2
     candidate = unpack(json.loads((directory / ("dump-%s.json" % CANDIDATE)).read_text(encoding="utf-8")))
-    report = judge(published, candidate, gate.load_exceptions().get("noise", []), expected=tuple(visits))
+    leg = leg or ("win-x86_64" if sys.platform == "win32" else "linux-x86_64")
+    report = judge(published, candidate, gate.load_exceptions().get("noise", []), expected=tuple(visits), declared=load_expected(), os_name=os_of_leg(leg))
     report.update(format=FORMAT, engine=engine_tag, visits=["%d@%s" % (seed, dpr) for dpr, seed in visits])
     write_json(directory / "diff.json", report)
     print_report(report, engine_tag)
@@ -568,7 +721,7 @@ def main(argv=None) -> int:
                    help="the candidate's seal (default: INVISIBLE_SEAL_FILE)")
     r.add_argument("--leg", required=True)
     r.add_argument("--out", type=Path, required=True)
-    r.add_argument("--engine-tag", default=ENGINE_TAG)
+    r.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     r.add_argument("--seed-set", choices=SEED_SETS, default=SEED_SET,
                    help="the persona seeds to visit (ci/persona-seeds.json), each at its own DPR")
     r.add_argument("--shard", help="i/n: every n-th seed of the set from the i-th (the final set over n jobs)")
@@ -580,17 +733,18 @@ def main(argv=None) -> int:
     k = sub.add_parser("clean", help="the published engine's dump on this (clean) machine, for the poisoned run's by-product")
     k.add_argument("--leg", required=True)
     k.add_argument("--out", type=Path, required=True)
-    k.add_argument("--engine-tag", default=ENGINE_TAG)
+    k.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     k.add_argument("--seed-set", choices=SEED_SETS, default=SEED_SET)
     k.add_argument("--shard")
     k.add_argument("--limit", type=int)
     c = sub.add_parser("compare")
     c.add_argument("directory", type=Path)
-    c.add_argument("--engine-tag", default=ENGINE_TAG)
+    c.add_argument("--engine-tag", default=None, help="the label of the control side (default: the tag the published set's seal names)")
     c.add_argument("--seed-set", choices=SEED_SETS, default=SEED_SET)
     c.add_argument("--shard")
     c.add_argument("--limit", type=int)
     c.add_argument("--a-a", action="store_true", help="compare the two dumps of the published engine (the control)")
+    c.add_argument("--leg", help="the leg the dumps are of, which says the os of the declared differences (default: this machine's)")
     args = ap.parse_args(argv)
     if args.cmd == "touched":
         import ci_ab_pr_seeds as pr
@@ -598,10 +752,11 @@ def main(argv=None) -> int:
         sys.stdout.reconfigure(newline="\n")  # the line goes to $GITHUB_OUTPUT: a carriage return would be part of the value
         print("touched=%s" % ("true" if touched(pr.changed_files(args.base)) else "false"))
         return 0
+    args.engine_tag = args.engine_tag or default_tag()
     if args.cmd == "clean":
         return run_clean(args.leg, args.out, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit))
     if args.cmd == "compare":
-        return recompare(args.directory, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit), args.a_a)
+        return recompare(args.directory, args.engine_tag, select_visits(args.seed_set, args.shard, limit=args.limit), args.a_a, args.leg)
     if args.published_seal and not args.published_binary:
         ap.error("--published-seal goes with --published-binary")
     if args.candidate:

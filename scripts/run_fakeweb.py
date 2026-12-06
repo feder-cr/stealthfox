@@ -33,14 +33,36 @@ from fakeweb import journey_site, profile_p2, profile_p4, sites  # noqa: E402
 HARD = ["leaving_beacons_subframe", "leaving_beacons", "cancel_among_beacons"]
 
 
+def step_evidence(keys, steps, client_log, site_records):
+    """For each (round, step) of `keys`: the step's record with its moments (`m_*`, time.perf_counter() of this process) and what
+    the client counted in flight, then what the client heard and what the site saw between the start of the step and the end of
+    its idle wait. Kept for a step that differs or whose control broke, so the report says where an open request stopped: never sent,
+    never answered, or answered and never heard. Never compared."""
+    out = []
+    for rec in steps:
+        if (rec["round"], rec["n"]) not in keys or "m_step_start" not in rec or "m_idle_end" not in rec:
+            continue
+        lo, hi = rec["m_step_start"], rec["m_idle_end"]
+        def within(e):
+            return any(isinstance(v, (int, float)) and lo <= v <= hi for k, v in e.items() if k.startswith("m"))
+        out.append({"round": rec["round"], "n": rec["n"], "step": {k: v for k, v in rec.items() if k.startswith(("m_", "t_", "in_flight"))},
+                    "client": [e for e in client_log if within(e)], "site": [e for e in site_records if within(e)]})
+    return out
+
+
 def run_p4(args, sync_playwright, not_idle_steps):
     rounds = args.repetitions or 1
     kw = {"idle_timeout_ms": args.idle_timeout_ms or 15000, "trace": args.trace}
-    logs = {"moz_log_dir": args.moz_log_dir}      # the same input log for both legs (profile_p4.INPUT_LOG), side by side
+    logs = {"stock": ([], []), "candidate": ([], [])}       # (client_log, step_log) of each browser, for the evidence of a red
+    # and the same engine input log for both legs (profile_p4.INPUT_LOG), side by side under --moz-log-dir
     origin_a, origin_o, stop = journey_site.start((0, 0))
     try:     # stock first, then ours: the same invocation, one browser at a time
-        stock = [] if args.no_stock else profile_p4.run_on_stock(sync_playwright, origin_a, origin_o, rounds, **logs, **kw)
-        candidate = profile_p4.run_on_candidate(sync_playwright, args.binary, origin_a, origin_o, rounds, **logs, **kw)
+        stock = [] if args.no_stock else profile_p4.run_on_stock(
+            sync_playwright, origin_a, origin_o, rounds, client_log=logs["stock"][0], step_log=logs["stock"][1],
+            moz_log_dir=args.moz_log_dir, **kw)
+        candidate = profile_p4.run_on_candidate(
+            sync_playwright, args.binary, origin_a, origin_o, rounds, client_log=logs["candidate"][0], step_log=logs["candidate"][1],
+            moz_log_dir=args.moz_log_dir, **kw)
     finally:
         stop()
     if args.no_stock:       # stock is what pages.json says it is
@@ -48,6 +70,10 @@ def run_p4(args, sync_playwright, not_idle_steps):
     fails, broken = profile_p4.verdict(candidate, stock, not_idle_steps)
     report = {"profile": "p4", "rounds": rounds, "candidate": candidate, "stock": stock,
               "fails": fails, "broken_control": broken}
+    keys = {(r, n) for r, n, *_ in fails} | {(r, n) for r, n, *_ in broken}
+    if keys:
+        records = list(stop.state.records)
+        report["evidence"] = {side: step_evidence(keys, logs[side][1], logs[side][0], records) for side in logs}
     if args.out:
         pathlib.Path(args.out).write_text(json.dumps(report, indent=1), encoding="utf-8")
     print("%-5s %-42s %-6s %-6s %s" % ("step", "name", "stock", "ours", "idle (stock/ours)"))

@@ -18,8 +18,8 @@ Two modes, chosen by the environment as the gate chooses it:
     candidate set, or on all of them when the pull request changes a file of this oracle (AB_HOST_PR_SEEDS, exported by the step of e2e.yml that runs scripts/ci_ab_pr_seeds.py).
     This is the stability measurement: what the two traces do not agree on is a difference in diff-a-a.json, and red here says "what is compared is not stable". Nothing is
     excused: there is no list of noise.
-  * a candidate (the gate's ab_oracle leg: INVPW_BINARY_PATH the candidate's binary, INVISIBLE_SEAL_FILE its seal): the A/A on the published firefox-68 (its seal and archive
-    fetched the way the core fetches an engine) on every seed of the set, then the published engine against the candidate, with the declared differences of ci/ab-host-expected.json.
+  * a candidate (the gate's ab_oracle leg: INVPW_BINARY_PATH the candidate's binary, INVISIBLE_SEAL_FILE its seal): the A/A on the engine of the PUBLISHED SET (INVPW_PUBLISHED_PYTHON: its own core and wrapper in a venv, its engine fetched the way its core
+    fetches one) on every seed of the set, then the published engine against the candidate, with the declared differences of ci/ab-host-expected.json.
 
 The launches run with a cache folder and a temp root of their own, so they leave nothing for the fontconfig test's cold launch and what the engine makes there is `ours`.
 
@@ -56,7 +56,8 @@ PR_SEEDS = 2
 def expected_footprints(candidate: bool, platform: str) -> list:
     """The footprints a green run writes, sorted: the two runs of the published engine, the candidate's in the A/B, and on Windows the stock control's, which runs after a green
     A/A on every Windows run, a pull request included (run 45165805370: the control passed and the list without it was red)."""
-    names = ["footprint-68-again.json", "footprint-68.json"] + (["footprint-candidate.json"] if candidate else [])
+    number = host.oracle.default_tag().rsplit("-", 1)[-1]  # the engine of the published set (a pull request: the engine of the core in use)
+    names = ["footprint-%s-again.json" % number, "footprint-%s.json" % number] + (["footprint-candidate.json"] if candidate else [])
     return sorted(names + (["footprint-stock.json"] if platform == "win32" else []))
 
 

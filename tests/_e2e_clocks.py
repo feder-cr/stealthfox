@@ -27,7 +27,9 @@ THE RULES (a stable name each; ``CLASS`` is the letter of the audit of the e2e t
   ``sites.route(..., delay=N)``, ``_serve(..., delay=N)``, a test parameter named ``rtt_ms``, or a fixture of the file that does) and is not marked ``wall_clock``. The delay is a sleep or a
   timer of the lab's own threads, and what the test waits for is decided by the product with a time budget (the core's UDP measurement, a DoH timeout): on a runner with no CPU left the
   threads are scheduled late and the answer comes after the budget (run 45058944650). The test belongs to the ``wall_clock`` lane (serial, the whole machine). A delay of a literal 0 is none;
-  a value the test computes counts until it is shown to be 0. One occurrence per test.
+  a value the test computes counts until it is shown to be 0. One occurrence per test. A test that starts the fake web's background load (a string naming ``loader.py``) is the same
+  case: its verdict holds under the load it declares, and in the parallel pass the other workers' browsers add theirs (run 47553195163: a cross-site frame waited 8 s for its
+  content process, a round passed its 10 s networkidle deadline; alone with its three loaders, 80 rounds of 80 idled within 2.75 s, run 47559070931).
 * ``egress`` (D): the conftest has no autouse session fixture that declares the exit of the lab (tests/_lab_egress.py), so a launch asks three services of the internet.
 
 WHAT IS ACCEPTED WITHOUT A LIST, because it is recognised by its shape: a pause that is the step of a poll with a deadline (a ``while``/``for`` that compares with a clock
@@ -620,6 +622,9 @@ LAB_DELAY_KEYWORDS: Dict[str, Optional[Set[str]]] = {"rtt_ms": None, "first_conn
 LAB_DELAY_PARAMETERS = {"rtt_ms", "first_connection_delay"}
 #: The tables of the lab servers that a test fills with a delay by name (``doh.delay_names["slow.test"] = 2.0``).
 LAB_DELAY_TABLES = {"delay_names"}
+#: The scripts that load the machine on purpose (the fake web's background browsers, ``fakeweb/loader.py``): a test that starts them judges the product under a DECLARED load,
+#: which is the load of the runner only when no other worker runs a browser at the same time.
+LAB_LOAD_SCRIPTS = {"loader.py"}
 
 
 def _is_zero(node: ast.AST) -> bool:
@@ -639,6 +644,8 @@ def _first_lab_delay(function: ast.AST) -> Optional[ast.AST]:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 if isinstance(target, ast.Subscript) and _dotted(target.value).rsplit(".", 1)[-1] in LAB_DELAY_TABLES and not _is_zero(node.value):
                     return node
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.replace("\\", "/").rsplit("/", 1)[-1] in LAB_LOAD_SCRIPTS:
+            return node
     return None
 
 

@@ -6,6 +6,7 @@ resource type than `beacon` is red. With a traced stock walk the trace verdict i
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -63,6 +64,29 @@ def test_a_difference_on_a_sound_walk_and_a_broken_control_on_another_is_both():
     data["broken_control"] = [(1, 1, "ok", "boom")]
     data["fails"] = [(2, 3, "title", "a", "b")]
     assert report.journey(data)[1] == 3
+
+
+def test_a_report_read_from_its_file_gives_the_verdict_of_its_rows(tmp_path, capsys):
+    """The rows come from the JSON file run_fakeweb.py writes, so they are lists. RED on the old reader: `"..." % f` with a list
+    raised TypeError, Python exited 1 and the workflow said "ours differs from stock" where stock was the broken control (run
+    47365181687, Windows, step 13 of walk 1: stock busy, declared idle, ours idle)."""
+    data = _walk()
+    data["stock"][0]["idle"] = False
+    data["broken_control"] = [(1, 1, "idle", "idle=False, declared idle")]
+    data["fails"] = [(1, 1, "idle", False, True)]
+    path = tmp_path / "fakeweb-p4.json"
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    assert report.main(["journey", str(path)]) == 2
+    out = capsys.readouterr().out
+    assert "FAIL  round 1 step 1 idle: stock=False candidate=True" in out
+    assert "broken control (not a difference of ours)" in out
+
+
+def test_a_reader_that_breaks_is_not_a_verdict(tmp_path, capsys):
+    path = tmp_path / "fakeweb-p4.json"
+    path.write_text(json.dumps({"profile": "p4"}), encoding="utf-8")      # no candidate: the reader cannot go on
+    assert report.main(["journey", str(path)]) == 5
+    assert "could not be read" in capsys.readouterr().out
 
 
 def test_a_missing_report_is_red(tmp_path, capsys):

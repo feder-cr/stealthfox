@@ -17,6 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ci_ab_host as host  # noqa: E402
+from _ab_host_declared import gfxtest_rows  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -66,7 +67,7 @@ def test_the_a_a_of_a_real_run_has_no_red_path(run, swap):
 @pytest.mark.parametrize("run", ("45077433049", "45088980743"))
 def test_the_a_b_of_a_real_run_whose_candidate_is_the_same_engine_has_no_red_path(run):
     first, again, candidate = real(run, "68"), real(run, "68-again"), real(run, "candidate")
-    report = host.judge(first, candidate, expected=host.load_expected(), also_68=[again])
+    report = host.judge(first, candidate, expected=gfxtest_rows(), also_68=[again])
     assert file_leaves(report) == set(), sorted(file_leaves(report))[:5]
 
 
@@ -74,7 +75,7 @@ def test_the_install_folder_of_the_candidate_is_a_constant_difference_and_stays_
     """Run 45060573559: the candidate was installed in another folder, so the hash of the folder in the names the updater makes (uninstall_ping_<hash>_..., updatelock-<hash>,
     updates\\<hash>) differs in EVERY launch of each side."""
     first, again, candidate = real("45060573559", "68"), real("45060573559", "68-again"), real("45060573559", "candidate")
-    report = host.judge(first, candidate, expected=host.load_expected(), also_68=[again])
+    report = host.judge(first, candidate, expected=gfxtest_rows(), also_68=[again])
     assert report["verdict"] == "red"
     hashed = {d["leaf"]: d for d in report["differences"] if d["category"] == "file" and any(
         h in d["leaf"] for h in ("uninstall_ping_", "updatelock-", BS + "updates" + BS, BS + "updates")) and "mozilla" in d["leaf"]}
@@ -86,7 +87,7 @@ def test_the_install_folder_of_the_candidate_is_a_constant_difference_and_stays_
 
 def test_the_declared_difference_of_a_real_linux_run_is_still_declared_and_not_red():
     first, again, candidate = real(LINUX_RUN, "68"), real(LINUX_RUN, "68-again"), real(LINUX_RUN, "candidate")
-    report = host.judge(first, candidate, expected=host.load_expected(), also_68=[again])
+    report = host.judge(first, candidate, expected=gfxtest_rows(), also_68=[again])
     assert report["verdict"] == "green", report["problems"]
     assert report["differences"] == [] and report["stale"] == []
     assert {d["leaf"] for d in report["declared"]} >= {"proc.gfxtest"} and {d["id"] for d in report["declared"]} == {"gfxtest-69"}
@@ -225,7 +226,7 @@ GFX = "/var/lib/probe/gfxtest-only"
 def test_a_difference_the_list_declares_stays_declared_with_its_paths_and_is_not_lost_nor_red():
     kinds = dict(KINDS, gfxtest=1)
     a = built("firefox-68", only_in(MEASURED, (GFX,)), by={GFX: ["gfxtest"]}, kinds=kinds)
-    report = judge(a, built("candidate"), expected=host.load_expected())
+    report = judge(a, built("candidate"), expected=gfxtest_rows())
     assert report["verdict"] == "green", report["problems"]
     assert {d["leaf"] for d in report["declared"]} == {"proc.gfxtest"} | {"file." + GFX} and {d["id"] for d in report["declared"]} == {"gfxtest-69"}
     assert report["differences"] == []
@@ -258,7 +259,10 @@ def run_ab(tmp_path, monkeypatch, docs):
     monkeypatch.setattr(host, "run_subprocess", fake_run)
     monkeypatch.setattr(host, "FLOORS", SMALL)
     monkeypatch.setattr(host, "run_stock_control", lambda leg, out: {"stock": True})
-    return host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", list(SEEDS))
+    # A unit case hands in its own declared differences (none), never the rows of the real ci/ab-host-expected.json, which are stale against synthetic footprints.
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    return host.ab(cand, Path("seal"), "win-x86_64", tmp_path / "o", "firefox-68", list(SEEDS), expected_file=expected)
 
 
 def test_the_not_judged_list_is_a_file_of_its_own_next_to_the_verdict_of_the_a_a_and_of_the_a_b(tmp_path, monkeypatch):
