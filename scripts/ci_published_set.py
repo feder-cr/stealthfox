@@ -14,6 +14,9 @@ side is a SET, and nothing in it is chosen by hand: the last published `invisibl
                                  (`--no-deps`, from DIR/published: the wheelhouse of the run, whose job downloaded the files this lock names there). Prints the venv's python.
                                  DIR itself holds the candidate's wheels of the same two packages (built from core_ref and wrapper_ref, and at an equal version with the SAME
                                  file names): the set never takes a file of invisible-core or invisible-playwright from DIR, only from DIR/published.
+    python scripts/ci_published_set.py install-candidate --house DIR --venv DIR
+                                 the same for the CANDIDATE's side: the gate's third-party lock, then the candidate's two wheels (the ones in DIR, never DIR/published), offline, in a venv
+                                 of its own. The host oracle launches the candidate's engine from it as it launches the control's from the set's venv. Prints the venv's python.
     python scripts/ci_published_set.py verify --python PY    what that python imports is the lock's set, from its own venv and from nowhere else
     python scripts/ci_published_set.py fetch --work DIR      (run BY the set's python) fetches the engine the way a user's core does: its own seal
     python scripts/ci_published_set.py tag                    (run BY the set's python) the tag its seal names
@@ -269,6 +272,39 @@ def install(house: Path, venv: Path, lock: Path = LOCK_PATH, run=subprocess.run)
     return venv_python(venv)
 
 
+def candidate_wheel(house: Path, name: str) -> tuple:
+    """(path, sha256) of THE wheel of `name` in the wheelhouse's own folder (not `published/`): the candidate's, built from core_ref or wrapper_ref. FileNotFoundError when there is
+    none or more than one: which wheel is the candidate's is never a choice made here."""
+    stem = name.replace("-", "_").lower() + "-"
+    found = sorted(path for path in house.glob("*.whl") if path.name.lower().startswith(stem))
+    if len(found) != 1:
+        raise FileNotFoundError("%s: the wheelhouse %s must hold exactly one wheel of the candidate (built from its ref), it holds %d: %s"
+                                % (name, house, len(found), ", ".join(p.name for p in found) or "none"))
+    return found[0], hashlib.sha256(found[0].read_bytes()).hexdigest()
+
+
+def install_candidate(house: Path, venv: Path, run=subprocess.run) -> Path:
+    """A venv for the CANDIDATE of the same kind as the set's (`install`): the gate's third-party lock from the wheelhouse (`house/lock.txt`), then the candidate's own two wheels
+    (the ones in `house`, built from core_ref and wrapper_ref; never `published/`), `--no-deps`, offline, over a clean environment, then `pip check`. The candidate's engine is
+    launched from this venv as the control's is launched from its own: the python that runs a side is the same kind of thing on both, so that what a side reads of the host is
+    the engine's and not the difference between a venv and the job's python. What was installed is recorded as in the set's venv (`RECORD_FILE`). Returns the python."""
+    house_lock = house / "lock.txt"
+    if not house_lock.is_file():
+        raise FileNotFoundError("the wheelhouse %s has no lock.txt (the gate's lock): it is not a py-deps wheelhouse" % house)
+    chosen = {name: candidate_wheel(house, name) for name in (CORE, WRAPPER)}
+    run([sys.executable, "-m", "venv", str(venv)], check=True)
+    python = str(venv_python(venv))
+    base = [python, "-m", "pip", "install", "--quiet", "--no-index"]
+    run(base + ["--require-hashes", "--find-links", str(house), "-r", str(house_lock)], check=True, env=clean_env())
+    run(base + ["--no-deps"] + [str(path) for path, _sha in chosen.values()], check=True, env=clean_env())
+    checked = run([python, "-m", "pip", "check"], capture_output=True, text=True, env=clean_env())
+    if checked.returncode != 0:
+        raise RuntimeError("pip check of the candidate's venv %s is red (the requirements of the candidate's wheels are not met by the wheelhouse's dependencies): %s"
+                           % (venv, (checked.stdout + checked.stderr).strip()[-1500:]))
+    write_record(venv, chosen)
+    return venv_python(venv)
+
+
 def file_digest(data: bytes) -> str:
     """The digest of a file as a wheel's RECORD writes it: `sha256=<urlsafe base64, no padding>`."""
     return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
@@ -390,6 +426,9 @@ def main(argv=None) -> int:
     i.add_argument("--house", type=Path, required=True)
     i.add_argument("--venv", type=Path, required=True)
     i.add_argument("--lock", type=Path, default=LOCK_PATH)
+    c = sub.add_parser("install-candidate")
+    c.add_argument("--house", type=Path, required=True)
+    c.add_argument("--venv", type=Path, required=True)
     v = sub.add_parser("verify")
     v.add_argument("--python", required=True)
     v.add_argument("--lock", type=Path, default=LOCK_PATH)
@@ -419,6 +458,9 @@ def main(argv=None) -> int:
                 print("\n".join("FAIL " + p for p in problems))
                 return 1
             print(python)
+            return 0
+        if args.cmd == "install-candidate":
+            print(install_candidate(args.house, args.venv))
             return 0
         if args.cmd == "verify":
             problems = verify(args.python, args.lock)

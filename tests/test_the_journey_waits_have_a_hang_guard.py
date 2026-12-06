@@ -250,3 +250,54 @@ def test_no_page_of_the_walk_links_to_the_pages_that_hold_load():
             assert "slowl" not in _get(a + path), path
     finally:
         stop()
+
+
+class ClosingContext:
+    """A context whose pages send their pagehide requests (a beacon and a keep-alive POST each) after close() has returned: they reach the site
+    when the walk first waits (`time.sleep` of profile_p4), the moment a real server gets them is after close() and before the walk's next stage."""
+
+    def __init__(self, site, urls):
+        self.site, self.pages, self.closed = site, [Page(url=u) for u in urls], False
+
+    def set_default_timeout(self, ms):
+        pass
+
+    def set_default_navigation_timeout(self, ms):
+        pass
+
+    def new_page(self):
+        return self.pages[0]
+
+    def close(self):
+        self.closed = True
+
+    def arrive(self):
+        for page in self.pages:
+            if "noise=0" not in page.url:
+                self.site.record(0, "POST", "/beacon", {"t": ["pagehide"], "n": ["1"]})
+                self.site.record(0, "POST", "/beacon", {"t": ["pagehide"], "n": ["2"]})
+
+
+@pytest.mark.parametrize("urls, sent", [([A + "/?x=1"], 2), ([A + "/", O + "/partner/1"], 4), ([A + "/?noise=0"], 0)])
+def test_the_walk_returns_once_the_site_has_the_requests_its_last_pages_send_as_the_context_closes_them(site, monkeypatch, urls, sent):
+    """Run 47209890618 (Windows, network oracle, seed 2): the pagehide beacon of the last page reached the lab after the walk had returned, in "end" and not
+    in step 17. The walk waits for the event (the requests at the site), never for a time: a page without noise sends none and is not waited for."""
+    import time as real_time
+
+    context = ClosingContext(site, urls)
+    waits = []
+
+    def sleep(seconds):
+        if not waits:
+            context.arrive()
+        waits.append(seconds)
+        real_time.sleep(0)
+
+    monkeypatch.setattr(profile_p4, "time", SimpleNamespace(sleep=sleep, monotonic=real_time.monotonic))
+    monkeypatch.setattr(profile_p4, "install_route", lambda context: None)
+    monkeypatch.setattr(profile_p4, "Tracer", lambda *a, **k: None)
+    monkeypatch.setattr(profile_p4, "run_round", lambda *a, **k: [])
+    profile_p4.drive(SimpleNamespace(new_context=lambda: context), A, O)
+    assert context.closed
+    assert profile_p4.pagehide_requests() == sent, "the walk returned with %d of the %d pagehide requests of its last pages at the site" % (profile_p4.pagehide_requests(), sent)
+    assert bool(waits) == bool(sent), "a walk whose last pages send nothing waited %d time(s)" % len(waits)

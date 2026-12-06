@@ -14,7 +14,10 @@ What it checks, per display scale, against retail Firefox 159.0 on Windows 11 me
      again: EVERY value, the probe included, must be the one it had before, exactly;
   3. the frames of the maximized window, same-origin and cross-site, against retail round 5 (below);
   4. the popups opened from the maximized window, against retail round 5 (below);
-  5. the cross-site frames under a CSS transform, against retail round 6 (below).
+  5. the cross-site frames under a CSS transform, against retail round 6 (below);
+  6. the main window with NO viewport emulation (``new_page(no_viewport=True)``), so that ``innerWidth`` and ``innerHeight`` are the real window's and not
+     a pin's: inner, outer, ``screenX/Y``, ``mozInnerScreen``, ``devicePixelRatio`` and the probe (``visualViewport``, media queries) equal to the maximized
+     state of retail (``test_the_main_window_with_no_viewport_reads_the_retail_sizes``; no skip on any system).
 
 Four display scales: 1.0, 1.25 and 1.5 on a 1920x1080 panel (device pixels) and 2.0 on a 1600x1200 one. At 1.5 and 2.0 the browser chrome is the compact bar
 (``screen.availHeight`` 672 CSS pixels at 1.5, 552 at 2.0).
@@ -67,6 +70,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from _fission_frames import Sites, wait_frame
+import _retail_window_formula as formula
 from _waits import wait_until
 
 pytestmark = pytest.mark.e2e
@@ -637,3 +641,91 @@ def test_the_maximized_window_frames_and_popups_read_retail(firefox_binary, case
 
             # 5. the cross-site frames under a transform
             _check_transformed_frames(page, s, "maximized (%s)" % case, case, maximized, dpr)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_main_window_with_no_viewport_reads_the_retail_sizes(firefox_binary, case):
+    """The main (tab) window, NOT pinned to the declared viewport, reads what the maximized retail window reads.
+
+    ``new_page(no_viewport=True)`` is Playwright's way to say the page has no emulated viewport: nothing pins ``innerWidth`` and ``innerHeight`` to the
+    context's size, so they are the real window's. The engine gives the real window the declared frame and maximizes it; this test reads that window, with
+    the numbers of the maximized state of retail (``CASES``, ``RETAIL_FRAMES`` for the outer size and ``screenX/Y`` where ``CASES`` does not name them,
+    ``RETAIL_PROBE`` for the visual viewport and the media queries). No skip on any system: a host that cannot maximize the window reads other numbers and
+    this test is red, which is what it is for."""
+    from invisible_playwright import InvisiblePlaywright
+
+    spec = CASES[case]
+    dpr = spec["dpr"]
+    panel = spec["panel"]
+    parent = RETAIL_FRAMES[case]["maximized"]["same"]
+    expected = {"ow": parent["ow"], "oh": parent["oh"], "sx": parent["sx"], "sy": parent["sy"], "mx": parent["parent_mx"], "my": parent["parent_my"]}
+    expected.update(spec["maximized"])
+    pin = {"screen.width": panel[0], "screen.height": panel[1], "screen.dpr": dpr}
+    with Sites() as s:
+        s.route("A", "/page", PAGE)
+        with InvisiblePlaywright(seed=42, pin=pin, binary_path=firefox_binary, headless=True, humanize=False) as browser:
+            page = browser.new_page(no_viewport=True)
+            # a page the client was told has a viewport is a pinned one: its inner size would be the pin's, not the window's
+            assert page.viewport_size is None, (
+                "%s: new_page(no_viewport=True) gave a page with viewport %r: the page is pinned, the test would read the pin and not the window" % (case, page.viewport_size))
+            page.goto(s.url("A", "/page"), wait_until="load", timeout=30000)
+            window = _stable(page, None)
+            probe = _probe(page)
+
+    step = "the main window with no viewport (%s)" % case
+    assert window["dpr"] == dpr, "%s: the page reads devicePixelRatio %r, the test declared %r: %r" % (step, window["dpr"], dpr, window)
+    if "availH" in spec:
+        assert window["availH"] == spec["availH"], "%s: screen.availHeight reads %r, retail %r" % (step, window["availH"], spec["availH"])
+    for key, name in (("iw", "innerWidth"), ("ih", "innerHeight"), ("ow", "outerWidth"), ("oh", "outerHeight"),
+                      ("sx", "screenX"), ("sy", "screenY"), ("mx", "mozInnerScreenX"), ("my", "mozInnerScreenY")):
+        assert window[key] == pytest.approx(expected[key], abs=FLOAT), (
+            "%s: %s reads %r, retail Firefox 159.0 on Windows reads %r (whole reading: %r)" % (step, name, window[key], expected[key], window))
+    _check_probe(step, probe, RETAIL_PROBE[case]["maximized"], "retail Firefox 159.0 on Windows")
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_screen_origin_and_the_work_area_origin_read_zero(firefox_binary, case):
+    """``screen.left``, ``screen.top``, ``screen.availLeft`` and ``screen.availTop`` read 0 at every scale (retail Firefox 159.0 on Windows with the taskbar at
+    the bottom of the primary monitor reads 0 for all four). A page reads them in one line each; a work area that starts away from the origin is a screen
+    that is not the one of a Windows desktop with the taskbar at the bottom. Linux and Windows run the same assertions."""
+    from invisible_playwright import InvisiblePlaywright
+
+    spec = CASES[case]
+    panel = spec["panel"]
+    pin = {"screen.width": panel[0], "screen.height": panel[1], "screen.dpr": spec["dpr"]}
+    with Sites() as s:
+        s.route("A", "/page", PAGE)
+        with InvisiblePlaywright(seed=42, pin=pin, binary_path=firefox_binary, headless=True, humanize=False) as browser:
+            page = browser.new_page()
+            page.goto(s.url("A", "/page"), wait_until="load", timeout=30000)
+            seen = page.evaluate("() => ({left: screen.left, top: screen.top, availLeft: screen.availLeft, availTop: screen.availTop})")
+    for key in ("left", "top", "availLeft", "availTop"):
+        assert seen[key] == 0, "%s: screen.%s reads %r, retail Firefox 159.0 on Windows reads 0 (whole reading: %r)" % (case, key, seen[key], seen)
+
+
+@pytest.mark.parametrize("case", sorted(formula.BIG_CASES))
+def test_a_persona_larger_than_any_runner_reads_the_retail_maximized_window(firefox_binary, case):
+    """A persona whose screen (2560x1440, scale 1.0 and 1.25) is larger than the screen of every runner reads the maximized window retail reads on such a display.
+
+    No retail capture exists at that size, so the expected numbers are ONE formula (``tests/_retail_window_formula.py``) of the persona's work area, which the page reads
+    (``screen.availWidth``, ``screen.availHeight``), and of the retail border and chrome of the same scale, read from the 1920x1080 captures (``ci/retail-window-formula.json``); the formula gives
+    the 1920x1080 captures' own numbers exactly (``tests/test_the_retail_window_formula_reproduces_the_1920x1080_captures.py``). The declared maximized window covers the host's work area on both axes
+    here, which Windows answers with the host's own rectangle (``(-8, -8)`` and the host's work area plus a border) unless the engine writes the declared one: the page would read the runner's
+    screen, and the test is red on every runner. Linux and Windows run the same assertions."""
+    from invisible_playwright import InvisiblePlaywright
+
+    dpr, panel = formula.BIG_CASES[case]
+    frame = formula.load()["scales"][str(dpr)]
+    pin = {"screen.width": panel[0], "screen.height": panel[1], "screen.dpr": dpr}
+    points = iter(POINTS)
+    with Sites() as s:
+        s.route("A", "/page", PAGE)
+        with InvisiblePlaywright(seed=42, pin=pin, binary_path=firefox_binary, headless=True, humanize=False) as browser:
+            page = browser.new_page()
+            page.goto(s.url("A", "/page"), wait_until="load", timeout=30000)
+            maximized = _stable(page, None)
+            event = _event_offset(page, next(points))
+            avail = page.evaluate("() => [screen.availWidth, screen.availHeight]")
+    expected = formula.expected_window(avail, dpr, frame["border"], frame["ui"])
+    assert (maximized["scw"], maximized["sch"]) == (round(panel[0] / dpr), round(panel[1] / dpr)), "%s: the page reads screen %rx%r: %r" % (case, maximized["scw"], maximized["sch"], maximized)
+    _check_reading("maximized (%s, work area %r)" % (case, avail), maximized, event, expected, dpr)

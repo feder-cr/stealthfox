@@ -671,3 +671,45 @@ def test_the_required_suites_of_the_oracles_say_the_control_is_the_set():
     for suite in ("wrapper.e2e.ab_oracle", "wrapper.e2e.ab_network", "wrapper.e2e.ab_host"):
         assert "published set" in rows[suite]["note"].lower(), suite
         assert "firefox-68" not in rows[suite]["note"], suite
+
+
+# -
+# The candidate's venv: the same kind of thing as the set's, from the candidate's wheels.
+
+def test_the_candidate_s_venv_is_offline_over_the_gate_s_lock_with_the_candidate_s_two_wheels_and_nothing_of_the_job(tmp_path, monkeypatch):
+    house, _lock, _published, _candidate = _tiny_house(tmp_path)
+    ran = []
+    monkeypatch.setenv("PYTHONPATH", "/candidate/site")
+    monkeypatch.setattr(ps, "write_record", lambda venv, chosen: ran.append(("record", sorted(chosen))))
+    ps.install_candidate(house, tmp_path / "venv", run=lambda cmd, **kw: ran.append((cmd, kw)) or types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    venv_cmd, first, second, check, record = ran
+    assert venv_cmd[0][1:] == ["-m", "venv", str(tmp_path / "venv")] and check[0][1:] == ["-m", "pip", "check"]
+    assert record == ("record", ["invisible-core", "invisible-playwright"])
+    for cmd, kw in (first, second):
+        assert cmd[0] == str(ps.venv_python(tmp_path / "venv")) and "--no-index" in cmd and "PYTHONPATH" not in kw["env"]
+    assert "--require-hashes" in first[0] and first[0][first[0].index("--find-links") + 1] == str(house) and first[0][-2:] == ["-r", str(house / "lock.txt")]
+    assert "--no-deps" in second[0] and sorted(Path(x).name for x in second[0][-2:]) == ["invisible_core-70.83.0-py3-none-any.whl", "invisible_playwright-70.83.0-py3-none-any.whl"]
+    assert all(Path(x).parent == house for x in second[0][-2:]), "the wheels of the wheelhouse's own folder, never published/"
+
+
+def test_the_candidate_s_venv_holds_the_candidate_s_wheels_read_back_from_the_disk(tmp_path):
+    house, lock, published, candidate = _tiny_house(tmp_path)
+    python = ps.install_candidate(house, tmp_path / "venv")
+    done = subprocess.run([str(python), "-I", "-c", "import invisible_core, invisible_playwright; print(invisible_core.WHO, invisible_playwright.WHO)"],
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.split() == ["candidate", "candidate"]
+    record = json.loads((tmp_path / "venv" / ps.RECORD_FILE).read_text(encoding="utf-8"))["packages"]
+    assert {n: record[n.replace("_", "-")]["sha256"] for n in NAMES} == candidate and candidate != published
+
+
+def test_the_candidate_s_venv_is_refused_without_the_lock_and_without_exactly_one_candidate_wheel_of_each_package(tmp_path):
+    with pytest.raises(FileNotFoundError, match="not a py-deps wheelhouse"):
+        ps.install_candidate(tmp_path, tmp_path / "venv", run=lambda *a, **k: None)
+    house, _lock, _published, _candidate = _tiny_house(tmp_path)
+    (house / "invisible_core-70.84.0-py3-none-any.whl").write_bytes(b"x")
+    with pytest.raises(FileNotFoundError, match="exactly one wheel of the candidate"):
+        ps.install_candidate(house, tmp_path / "venv", run=lambda *a, **k: None)
+    (house / "invisible_core-70.84.0-py3-none-any.whl").unlink()
+    (house / "invisible_playwright-70.83.0-py3-none-any.whl").unlink()
+    with pytest.raises(FileNotFoundError, match="holds 0"):
+        ps.install_candidate(house, tmp_path / "venv", run=lambda *a, **k: None)

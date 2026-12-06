@@ -465,12 +465,13 @@ def fetch_published(tag: str | None, work: Path) -> tuple:
     return fetched["binary"], None, python
 
 
-def process_env(seal, python: str | None = None) -> dict:
+def process_env(seal, python: str | None = None, pin_allow: bool = False) -> dict:
     """The environment of a process that runs ONE engine: no autofix, no browser logging, and the seal of that engine. With `python` (the published set's venv) the process is the
     set's: nothing of the candidate's job that could make it import another core or run another seal reaches it, and the core's pin check stays ON (a set whose wrapper and
-    core do not agree is refused, as it is on a user's machine). Without it (the candidate, or a pull request's published engine) it is as it always was."""
+    core do not agree is refused, as it is on a user's machine). Without it (a pull request's published engine, or a candidate with no wheelhouse) it is as it always was.
+    The candidate's own venv (`published_set.install_candidate`) is a `python` too, with `pin_allow`: its core is core_ref's, which the wrapper of wrapper_ref may not pin."""
     if python:
-        env = published_set.clean_env({"INVISIBLE_CORE_AUTOFIX": "off"})
+        env = published_set.clean_env(dict({"INVISIBLE_CORE_AUTOFIX": "off"}, **({"INVISIBLE_CORE_PIN": "allow"} if pin_allow else {})))
     else:
         env = dict(os.environ, INVISIBLE_CORE_AUTOFIX="off", INVISIBLE_CORE_PIN="allow")
     if seal:  # None: the engine runs under the seal of the core it is launched with (the published set's, a pull request's published engine)
@@ -508,17 +509,37 @@ def own_cache_env(env: dict, folder: str, platform: str | None = None) -> dict:
     return out
 
 
-def dump_with_exits(name: str, exe: str, seal_file, leg: str, visits, target: Path, out: Path, python: str | None = None) -> tuple:
+def visits_complete(rc, target: Path, expected) -> tuple:
+    """`(True, [])` when the dump ended with 0 and every visit of `expected` ([(dpr, seed)]) has its result in `target` and none of them lost its tab; else `(False, [what is missing])`.
+    This is where a run learns that its measurements are all there: the A/A's verdict on a known Mozilla defect depends on it (a crash that cost a measurement stays red)."""
+    missing = [] if rc == 0 else ["the dump process ended with %s" % (rc,)]
+    try:
+        got = read_visits(target) if target.is_dir() else {}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        got = {}
+        missing.append("the dumps of %s cannot be read (%s: %s)" % (target.name, type(exc).__name__, exc))
+    missing += ["no dump of %s" % visit_name(*key) for key in expected if key not in got]
+    for key in expected:
+        if key in got and tab_crashes(comparable(got[key])):
+            missing.append("the tab of %s died: its leaves are not all there" % visit_name(*key))
+    return not missing, missing
+
+
+def dump_with_exits(name: str, exe: str, seal_file, leg: str, visits, target: Path, out: Path, python: str | None = None, notes: list | None = None, control: bool = False) -> tuple:
     """The dump of one engine run as `run_dump` makes it, with the folder where its probe writes how each browser ended (`<out>/crash/<name>`, named to the dump process by
     AB_CRASH_DIR): `(rc or "timeout", the red lines of the launches that did not end with 0, or that nobody saw)`. A dump process whose probe wrote nothing is red: an oracle
-    that does not see how its browsers end does not see them."""
+    that does not see how its browsers end does not see them.
+
+    `control` is the A/A's: a core a browser left while its parent ended with 0 is then judged against the known Mozilla defects (ci/mozilla-defects.json), with the run's measurements
+    complete only when every visit has its result (`visits_complete`); a crash that matches is a line of `notes` and not a red line. Any other dump judges no core: every core is red."""
     crash_dir = out / "crash" / name
     try:
         with crash.environment(**{crash.CRASH_DIR_ENV: crash_dir}):
             rc = run_dump(exe, Path(seal_file) if seal_file else None, leg, target, visits, **({"python": python} if python else {}))
     except subprocess.TimeoutExpired:
         rc = "timeout"
-    return rc, crash.exits_of_run(crash_dir, name, windows=leg.startswith("win"), needed=(rc == 0))
+    complete, missing = visits_complete(rc, target, visits) if control else (None, [])
+    return rc, crash.exits_of_run(crash_dir, name, windows=leg.startswith("win"), needed=(rc == 0), notes=notes, measurements_complete=complete, missing=missing, binary=exe)
 
 
 def run_dump(binary: str, seal: Path | None, leg: str, out: Path, visits: list | None = None, python: str | None = None) -> int:
@@ -578,13 +599,14 @@ def again_name(engine_tag: str) -> str:
     return dump_name(engine_tag)[:-len(".json")] + "-again.json"
 
 
-def _dump_visits(name: str, exe: str, seal_file, leg: str, visits: list, work: Path, out: Path, file_name: str, python: str | None = None) -> tuple:
-    """One engine's dump of `visits`: ({(dpr, seed): items}, problems); the packed dump is written to out/file_name."""
+def _dump_visits(name: str, exe: str, seal_file, leg: str, visits: list, work: Path, out: Path, file_name: str, python: str | None = None,
+                 notes: list | None = None, control: bool = False) -> tuple:
+    """One engine's dump of `visits`: ({(dpr, seed): items}, problems); the packed dump is written to out/file_name. `control` (the A/A's dumps) and `notes` are `dump_with_exits`'."""
     target = work / name
     print("=== dump with %s: %s (seal %s), seeds %s"
           % (name, exe, seal_file or "of the core", " ".join("%d@%s" % (seed, dpr) for dpr, seed in visits)))
     sys.stdout.flush()
-    rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out, python)
+    rc, exits = dump_with_exits(name, exe, seal_file, leg, visits, target, out, python, notes, control)
     problems = ([] if rc == 0 else ["the dump with %s ended with %s" % (name, rc)]) + exits
     dumped = read_visits(target) if target.is_dir() else {}
     write_json(out / file_name, pack(name, dumped))
@@ -605,20 +627,24 @@ def run_ab(leg: str, out: Path, engine_tag: str, published: tuple | None = None,
     started = time.time()
     noise = gate.load_exceptions().get("noise", [])
     asked = ["%d@%s" % (seed, dpr) for dpr, seed in visits]
+    notes: list = []  # the cores of the A/A that the list of known Mozilla defects names: said, not red
     try:
         try:
             binary, seal, python = split_published(published or fetch_published(engine_tag, work))
-            first, p1 = _dump_visits(engine_tag, binary, seal, leg, visits, work, out, dump_name(engine_tag), **({"python": python} if python else {}))
-            again, p2 = _dump_visits(engine_tag + "-again", binary, seal, leg, visits, work, out, again_name(engine_tag), **({"python": python} if python else {}))
+            first, p1 = _dump_visits(engine_tag, binary, seal, leg, visits, work, out, dump_name(engine_tag), notes=notes, control=True, **({"python": python} if python else {}))
+            again, p2 = _dump_visits(engine_tag + "-again", binary, seal, leg, visits, work, out, again_name(engine_tag), notes=notes, control=True,
+                                     **({"python": python} if python else {}))
             problems = p1 + p2
         except SystemExit:
             raise
         except Exception as e:  # noqa: BLE001 - a run that could not get its engine is red and says why
             first, again, problems = {}, {}, ["%s: %s" % (type(e).__name__, str(e)[:500])]
         control = judge(first, again, noise, problems, expected=expected)
-        control.update(format=FORMAT, engine=engine_tag, leg=leg, control=True, seconds=round(time.time() - started), visits=asked)
+        control.update(format=FORMAT, engine=engine_tag, leg=leg, control=True, seconds=round(time.time() - started), visits=asked, known_defects=notes)
         write_json(out / "diff-a-a.json", control)
         print_report(control, engine_tag, engine_tag + "-again", "AB ORACLE A/A")
+        for note in notes:
+            print("NOTE " + note)
         if control["verdict"] != "green":
             print("BROKEN CONTROL: the published engine differs from itself (or did not run twice), so what is compared is not stable: "
                   "the A/B is not run, and the candidate is not judged")

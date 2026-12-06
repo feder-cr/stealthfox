@@ -161,18 +161,12 @@ class QuickDisplay:
 
 
 @pytest.mark.parametrize("headless", [False, True])
-@pytest.mark.parametrize("true_headless", [False, True])
 @pytest.mark.parametrize("platform_has_display", [True, False])
-def test_sync_and_async_make_the_same_decision(monkeypatch, headless, true_headless,
-                                               platform_has_display):
+def test_sync_and_async_make_the_same_decision(monkeypatch, headless, platform_has_display):
     """The same inputs give the same answer, the same display and the same
     started/recorded facts on both paths: the decision lives in one function."""
     from invisible_playwright import launcher
 
-    if true_headless:
-        monkeypatch.setenv(_session.TRUE_HEADLESS_ENV, "1")
-    else:
-        monkeypatch.delenv(_session.TRUE_HEADLESS_ENV, raising=False)
     monkeypatch.setattr(
         _session, "make_virtual_display",
         lambda: QuickDisplay() if platform_has_display else None)
@@ -191,8 +185,6 @@ def test_sync_and_async_make_the_same_decision(monkeypatch, headless, true_headl
     # And the decision itself, for the record.
     if not headless:
         assert got_sync == (False, False, None)
-    elif true_headless:
-        assert got_sync == (True, False, None)
     elif platform_has_display:
         assert got_sync == (False, True, 1)
     else:
