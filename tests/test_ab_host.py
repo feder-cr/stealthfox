@@ -246,10 +246,14 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 
 #: The host only rows of the A/B of Linux (candidate run 47107160488, tests/data/ab_host_linux/diff-47107160488.json): 104 leaves, the same in each of its 5 seeds.
 HOST_ONLY_LINUX_ROWS = 104
+#: The rows ci/ab-host-expected.json held while the published engine was firefox-71 and the candidate firefox-72 (byte for byte): the tests of how those
+#: rows were made and what they cover read them here. Since firefox-72 is published the live file declares nothing (the A/B of a candidate against the 72 found every
+#: row stale, run 47691111689); a release that adds differences writes new rows there with `ci_ab_retail.py host-only --write`.
+RUN_ROWS = Path(__file__).resolve().parent / "data" / "ab_host_expected_firefox_72.json"
 
 
 def test_the_file_declares_the_seven_of_the_real_window_the_three_of_the_hidden_desktop_the_one_of_the_host_by_hand_and_the_host_only_rows_of_linux_each_with_its_own_run_and_the_row_of_the_test_is_by_kind():
-    everything = host.load_expected()
+    everything = host.load_expected(RUN_ROWS)
     rows = [r for r in everything if r["os"] == "windows"]
     linux = [r for r in everything if r["os"] == "linux"]
     host_only_reason = "host only: our firefox.exe differs from retail's in its resources (Nightly branding); no page reads them"
@@ -4042,9 +4046,9 @@ def test_the_row_of_the_graphics_probe_is_stale_when_the_published_engine_no_lon
     report = judge(a, b, expected=expected())
     assert report["verdict"] == "red" and report["stale"] == ["gfxtest-69"] and report["declared"] == [] and report["differences"] == []
     assert report["problems"] == ["the declared difference 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
-    again = judge(a, b, expected=host.load_expected())
-    assert "gfxtest" not in {r["name"] for r in host.load_expected()} and again["declared"] == [] and again["differences"] == [], "the file declares nothing about the graphics probe"
-    assert again["stale"] == [r["id"] for r in host.load_expected() if r["os"] == "linux"], "what the file declares for Linux is the host only rows, and a run without their paths says each is stale: the graphics probe is not among them"
+    again = judge(a, b, expected=host.load_expected(RUN_ROWS))
+    assert "gfxtest" not in {r["name"] for r in host.load_expected(RUN_ROWS)} and again["declared"] == [] and again["differences"] == [], "the file declares nothing about the graphics probe"
+    assert again["stale"] == [r["id"] for r in host.load_expected(RUN_ROWS) if r["os"] == "linux"], "what the file declares for Linux is the host only rows, and a run without their paths says each is stale: the graphics probe is not among them"
 
 
 # -
@@ -4086,7 +4090,7 @@ def test_the_row_of_the_old_direction_still_means_published_present_candidate_ab
 
 
 def test_the_row_of_the_file_for_the_resources_of_our_firefox_exe_covers_that_leaf_and_is_stale_when_it_does_not_show():
-    rows = [r for r in host.load_expected() if r["id"] == "file-engine-systemresources-firefox-exe-mun"]
+    rows = [r for r in host.load_expected(RUN_ROWS) if r["id"] == "file-engine-systemresources-firefox-exe-mun"]
     assert len(rows) == 1
     published, candidate = windows_with_window_files(RUN_TEMP_MUN)
     report = judge(published, candidate, expected=rows)
@@ -4461,7 +4465,7 @@ LINUX_RUN = "47107160488"
 
 
 def linux_rows():
-    return [r for r in host.load_expected() if r["os"] == "linux"]
+    return [r for r in host.load_expected(RUN_ROWS) if r["os"] == "linux"]
 
 
 def linux_diff():
