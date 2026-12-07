@@ -45,6 +45,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from _bfcache_evidence import (Evidence, frame_evidence_lines, read_after_go_back, record_protocol_events,
+                               summarize_events, write_evidence)
 from _processes import LOG_ENV, NAMED_BY_SITE, remote_types, site_processes_below
 from _servers import LocalServer
 
@@ -466,8 +468,19 @@ def test_content_frame_of_an_iframe_nested_too_deep_is_none(page, cross_site_loo
         owner.dispose()
 
 
-def _leave_the_top_and_come_back(page, loop, leave_on):
+@pytest.fixture
+def protocol_events(monkeypatch):
+    """Every protocol event the client receives, as `(method, params)` (the evidence of a go_back reads it)."""
+    return record_protocol_events(monkeypatch)
+
+
+def _leave_the_top_and_come_back(page, loop, leave_on, protocol_events=None):
     """Show the page with the frame of another site, leave it, go back, and wait for the frame's persisted pageshow.
+
+    With `protocol_events` (the fixture), a red writes down first (stdout, and the assertion message) what the top says after
+    go_back, the protocol events since go_back (a restore is announced with a `nav-bfcache-` navigation id), every `pageshow`
+    the server heard and the frames the client lists, so that "the engine announced a restore and the frame did not see it"
+    and "Firefox built the top again" can be told apart.
 
     `leave_on` is the condition the sequence waits for before it leaves the page:
       "finished"  the request that the frame's pageshow sent is over (`window.__sent` of the frame settled). The frame's load
@@ -486,17 +499,37 @@ def _leave_the_top_and_come_back(page, loop, leave_on):
         shown = next(f for f in page.frames if "/shown" in f.url)
         assert shown.evaluate("window.__sent.then(() => 1)") == 1
     page.goto(loop["plain"], wait_until="load")
+    back = len(protocol_events) if protocol_events is not None else 0
     page.go_back(wait_until="load")
-    assert wait_for(page, lambda: any(r["path"] == "/report/pageshow" and r["query"]["persisted"] == ["true"] and
-                                      r["query"]["top"] == ["false"] for r in loop["reports"])), loop["reports"]
+    shown_again = wait_for(page, lambda: any(r["path"] == "/report/pageshow" and r["query"]["persisted"] == ["true"] and
+                                             r["query"]["top"] == ["false"] for r in loop["reports"]))
+    evidence = _evidence_after_go_back(page, protocol_events, back, loop["reports"], shown_again) if protocol_events is not None else ""
+    assert shown_again, "%s\n%s" % (loop["reports"], evidence)
+
+
+def _evidence_after_go_back(page, protocol_events, back, reports, shown_again):
+    """Write the evidence down (always, before the assertion) and return its text. The top of this page records no `__shown` (it is the
+    frame that reports), so the reading is `None` there: the events, the type of the navigation entry, the reports and the frames say the rest."""
+    try:
+        evidence = read_after_go_back(page, protocol_events, back)
+    except Exception as problem:     # the page may be gone or changing: that is what is being recorded
+        evidence = Evidence(shown="unreadable: %s: %s" % (type(problem).__name__, problem), navigation_type=None, ready_state=None,
+                            events=summarize_events(protocol_events, back))
+    try:
+        urls = [f.url for f in page.frames]
+    except Exception as problem:
+        urls = ["unreadable: %s: %s" % (type(problem).__name__, problem)]
+    return write_evidence(evidence, "frame pageshow persisted seen" if shown_again else "frame pageshow persisted NOT seen",
+                          frame_evidence_lines(reports, urls))
 
 
 @pytest.mark.e2e
-def test_oop_frame_comes_out_of_the_back_forward_cache_with_the_top(page, cross_site_loop):
+def test_oop_frame_comes_out_of_the_back_forward_cache_with_the_top(page, cross_site_loop, protocol_events):
     """What the engine does, not the product: the document of a frame in another process is shown again, persisted,
     when the top comes back from the cache (step 8.3 relies on it). The top is left when the request of the frame's
-    pageshow report is over, not when the server has recorded it (`_leave_the_top_and_come_back`)."""
-    _leave_the_top_and_come_back(page, cross_site_loop, "finished")
+    pageshow report is over, not when the server has recorded it (`_leave_the_top_and_come_back`). A red writes down what happened
+    after go_back before it asserts (`_evidence_after_go_back`)."""
+    _leave_the_top_and_come_back(page, cross_site_loop, "finished", protocol_events)
 
 
 @pytest.mark.e2e

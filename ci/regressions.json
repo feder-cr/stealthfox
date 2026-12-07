@@ -20,5 +20,16 @@
   "fix": "oss-invisible/playwright@7bbd1bd384c9bf53446e541593bdb962f6cefab3",
   "pr": "oss-invisible/playwright#642",
   "added": "2026-12-07"
+ },
+ {
+  "test": "tests/test_ab_host.py::test_a_session_whose_providers_wmi_cannot_resolve_is_stopped_by_etw_and_not_by_logman",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the host oracle stopped its ETW session with `logman stop`, which resolves the providers' GUIDs through WMI: it failed with 0x80071068 (ERROR_WMI_GUID_NOT_FOUND) with the session still running, and the A/A control of Windows was red (candidate 47691111689)",
+  "fix": "oss-invisible/playwright@b04ba0003e372192dc2562e7cbec412e6fe5734f",
+  "pr": "oss-invisible/playwright#643",
+  "added": "2026-12-07"
  }
 ]

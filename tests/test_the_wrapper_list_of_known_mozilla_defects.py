@@ -47,7 +47,7 @@ def test_the_list_holds_d31_and_names_no_frame_because_the_top_frames_depend_on_
     rows = matcher.load(ROOT / "ci" / "mozilla-defects.json")
     assert [row["id"] for row in rows] == ["D31"]
     signature = rows[0]["signature"]
-    assert signature == {"process": "backgroundtask", "phase": "exit", "thread": "FSBroker",
+    assert signature == {"process": "backgroundtask", "phase": ["run", "exit"], "thread": "FSBroker",
                          "reason": "MOZ_CRASH(mozilla::detail::MutexImpl::mutexLock: pthread_mutex_lock failed)"}
     assert rows[0]["firefox"] == {"from": "159.0", "to": "159.*"} and rows[0]["seen"].endswith("/actions/runs/46539190316/job/142310624770")
 
@@ -55,7 +55,7 @@ def test_the_list_holds_d31_and_names_no_frame_because_the_top_frames_depend_on_
 def test_the_crash_of_the_real_core_matches_d31_and_no_other_core_does(matcher):
     rows = matcher.load(ROOT / "ci" / "mozilla-defects.json")
     assert matcher.match(rows, "159.0", the_crash())["id"] == "D31"
-    for change in ({"thread": "Socket Thread"}, {"phase": "run"}, {"process": "gpu"}, {"reason": "MOZ_CRASH(x)"}):
+    for change in ({"thread": "Socket Thread"}, {"phase": "startup"}, {"process": "gpu"}, {"reason": "MOZ_CRASH(x)"}):
         assert matcher.match(rows, "159.0", dict(the_crash(), **change)) is None
 
 
@@ -73,3 +73,11 @@ def test_the_a_a_judges_the_core_of_d31_with_the_list_of_the_wrapper_and_is_not_
     lines = crash.exit_problems([launch], "firefox-70-again", False, notes=[], measurements_complete=False, missing=["no dump of dpr1.0_seed64"], binary=str(engine / "firefox"))
     assert lines and "the crash matched D31" in "\n".join(lines) and "no dump of dpr1.0_seed64" in "\n".join(lines)
     assert json.loads((ROOT / "ci" / "mozilla-defects.json").read_text(encoding="utf-8"))[0]["id"] == "D31"
+
+
+def test_the_crash_the_oracle_dated_in_run_is_d31_too(matcher):
+    """The background task ends by itself while the browser runs: the A/A of run 47700941455 (playwright PR 601) recorded the same FSBroker crash with phase
+    `run`, the core's own exit dated against the browser's close. D31 names both phases; a crash at startup is still no D31."""
+    rows = matcher.load(ROOT / "ci" / "mozilla-defects.json")
+    assert matcher.match(rows, "159.0", dict(the_crash(), phase="run"))["id"] == "D31"
+    assert matcher.match(rows, "159.0", dict(the_crash(), phase="startup")) is None
