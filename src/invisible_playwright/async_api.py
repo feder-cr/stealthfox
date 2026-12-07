@@ -109,6 +109,8 @@ class InvisiblePlaywright(_session.CommonLaunch):
         self._uscite_non_misurabili: int = 0
 
     async def __aenter__(self) -> Union[Browser, BrowserContext]:
+        # A retired variable is refused before anything starts (the network, a display, a process).
+        _session.refuse_retired_true_headless()
         # Resolve timezone="auto" AND discover the proxy egress IP in one
         # round-trip, off the event loop, before anything reads self._timezone
         # or builds prefs/env. Fail-early if a proxy is set but the egress
@@ -257,8 +259,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
 
         async def patched(**kw):
             await self._assert_uscita_invariata()
-            merged = dict(defaults)
-            merged.update(kw)
+            merged = _session.merged_context_kwargs(defaults, kw)
             ctx = await original(**merged)
             if prep:
                 await seed_cookies(ctx)
@@ -295,8 +296,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
             # Reserved before the check, for `_new_page_guarded`'s reason.
             with page_number_reserved(browser._impl_obj):
                 await self._assert_uscita_invariata()
-                merged = dict(defaults)
-                merged.update(kw)  # user-supplied wins, same rule as new_context
+                merged = _session.merged_context_kwargs(defaults, kw)
                 page = await original_page(**merged)
             ctx = page.context
             if prep:

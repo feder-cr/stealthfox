@@ -1,0 +1,1272 @@
+{
+  "about": "Names a chrome-scope script of a test may call on the retail Firefox of the twins, extracted by scripts/extract_mozilla_chrome_api.py. Never edited by hand.",
+  "mozilla": {
+    "commit": "9a2dc53c369c7ae5172018b35988e1d2ffeff402",
+    "files": [
+      {
+        "path": "dom/interfaces/base/nsIDOMWindowUtils.idl",
+        "sha256": "fdfb3b0c6b291a9a335cdfa9f294998cbfa4b220f99fb36550306c977faae76f"
+      },
+      {
+        "path": "dom/webidl/Window.webidl",
+        "sha256": "50fe1f225686fd7c01073b94945ed60a6bd325b72d29b94e007e327982a8bc23"
+      }
+    ],
+    "ref": "FIREFOX_159_0_RELEASE",
+    "window": {
+      "attributes": {
+        "Glean": {
+          "chrome_only": false
+        },
+        "GleanPings": {
+          "chrome_only": false
+        },
+        "InstallTrigger": {
+          "chrome_only": false
+        },
+        "browserDOMWindow": {
+          "chrome_only": false
+        },
+        "browsingContext": {
+          "chrome_only": true
+        },
+        "clientInformation": {
+          "chrome_only": false
+        },
+        "clientPrincipal": {
+          "chrome_only": true
+        },
+        "closed": {
+          "chrome_only": false
+        },
+        "content": {
+          "chrome_only": true
+        },
+        "controllers": {
+          "chrome_only": true
+        },
+        "cookieStore": {
+          "chrome_only": false
+        },
+        "customElements": {
+          "chrome_only": false
+        },
+        "desktopToDeviceScale": {
+          "chrome_only": true
+        },
+        "devicePixelRatio": {
+          "chrome_only": false
+        },
+        "docShell": {
+          "chrome_only": true
+        },
+        "document": {
+          "chrome_only": false
+        },
+        "documentPictureInPicture": {
+          "chrome_only": false
+        },
+        "event": {
+          "chrome_only": false
+        },
+        "external": {
+          "chrome_only": false
+        },
+        "frameElement": {
+          "chrome_only": false
+        },
+        "frames": {
+          "chrome_only": false
+        },
+        "fullScreen": {
+          "chrome_only": false
+        },
+        "history": {
+          "chrome_only": false
+        },
+        "innerHeight": {
+          "chrome_only": false
+        },
+        "innerWidth": {
+          "chrome_only": false
+        },
+        "intlUtils": {
+          "chrome_only": false
+        },
+        "isChromeWindow": {
+          "chrome_only": false
+        },
+        "isCloaked": {
+          "chrome_only": false
+        },
+        "isFullyOccluded": {
+          "chrome_only": false
+        },
+        "isInFullScreenTransition": {
+          "chrome_only": true
+        },
+        "length": {
+          "chrome_only": false
+        },
+        "location": {
+          "chrome_only": false
+        },
+        "locationbar": {
+          "chrome_only": false
+        },
+        "menubar": {
+          "chrome_only": false
+        },
+        "messageManager": {
+          "chrome_only": false
+        },
+        "mozInnerScreenX": {
+          "chrome_only": false
+        },
+        "mozInnerScreenY": {
+          "chrome_only": false
+        },
+        "name": {
+          "chrome_only": false
+        },
+        "navigation": {
+          "chrome_only": false
+        },
+        "navigator": {
+          "chrome_only": false
+        },
+        "ondevicelight": {
+          "chrome_only": false
+        },
+        "ondevicemotion": {
+          "chrome_only": false
+        },
+        "ondeviceorientation": {
+          "chrome_only": false
+        },
+        "ondeviceorientationabsolute": {
+          "chrome_only": false
+        },
+        "onorientationchange": {
+          "chrome_only": false
+        },
+        "onuserproximity": {
+          "chrome_only": false
+        },
+        "onvrdisplayactivate": {
+          "chrome_only": false
+        },
+        "onvrdisplayconnect": {
+          "chrome_only": false
+        },
+        "onvrdisplaydeactivate": {
+          "chrome_only": false
+        },
+        "onvrdisplaydisconnect": {
+          "chrome_only": false
+        },
+        "onvrdisplaypresentchange": {
+          "chrome_only": false
+        },
+        "opener": {
+          "chrome_only": false
+        },
+        "orientation": {
+          "chrome_only": false
+        },
+        "originAgentCluster": {
+          "chrome_only": false
+        },
+        "outerHeight": {
+          "chrome_only": false
+        },
+        "outerWidth": {
+          "chrome_only": false
+        },
+        "pageXOffset": {
+          "chrome_only": false
+        },
+        "pageYOffset": {
+          "chrome_only": false
+        },
+        "paintWorklet": {
+          "chrome_only": false
+        },
+        "parent": {
+          "chrome_only": false
+        },
+        "performance": {
+          "chrome_only": false
+        },
+        "personalbar": {
+          "chrome_only": false
+        },
+        "realFrameElement": {
+          "chrome_only": true
+        },
+        "screen": {
+          "chrome_only": false
+        },
+        "screenEdgeSlopX": {
+          "chrome_only": true
+        },
+        "screenEdgeSlopY": {
+          "chrome_only": true
+        },
+        "screenLeft": {
+          "chrome_only": false
+        },
+        "screenTop": {
+          "chrome_only": false
+        },
+        "screenX": {
+          "chrome_only": false
+        },
+        "screenY": {
+          "chrome_only": false
+        },
+        "scrollMaxX": {
+          "chrome_only": false
+        },
+        "scrollMaxY": {
+          "chrome_only": false
+        },
+        "scrollMinX": {
+          "chrome_only": true
+        },
+        "scrollMinY": {
+          "chrome_only": true
+        },
+        "scrollX": {
+          "chrome_only": false
+        },
+        "scrollY": {
+          "chrome_only": false
+        },
+        "scrollbars": {
+          "chrome_only": false
+        },
+        "self": {
+          "chrome_only": false
+        },
+        "status": {
+          "chrome_only": false
+        },
+        "statusbar": {
+          "chrome_only": false
+        },
+        "toolbar": {
+          "chrome_only": false
+        },
+        "top": {
+          "chrome_only": false
+        },
+        "visualViewport": {
+          "chrome_only": false
+        },
+        "window": {
+          "chrome_only": false
+        },
+        "windowGlobalChild": {
+          "chrome_only": true
+        },
+        "windowRoot": {
+          "chrome_only": true
+        },
+        "windowState": {
+          "chrome_only": false
+        },
+        "windowUtils": {
+          "chrome_only": true
+        }
+      },
+      "dictionaries": {
+        "IdleRequestOptions": [
+          "timeout"
+        ],
+        "ScrollOptions": [
+          "behavior"
+        ],
+        "ScrollToOptions": [
+          "behavior",
+          "left",
+          "top"
+        ],
+        "SizeToContentConstraints": [
+          "maxHeight",
+          "maxWidth",
+          "prefWidth"
+        ],
+        "SynthesizeEventData": [
+          "identifier",
+          "pressure"
+        ],
+        "SynthesizeEventOptions": [
+          "isAsyncEnabled",
+          "isDOMEventSynthesized",
+          "toWindow"
+        ],
+        "SynthesizeMouseEventData": [
+          "button",
+          "buttons",
+          "clickCount",
+          "identifier",
+          "inputSource",
+          "modifiers",
+          "movementX",
+          "movementY",
+          "pressure"
+        ],
+        "SynthesizeMouseEventOptions": [
+          "ignoreRootScrollFrame",
+          "isAsyncEnabled",
+          "isDOMEventSynthesized",
+          "isWidgetEventSynthesized",
+          "toWindow"
+        ],
+        "SynthesizeTouchEventData": [
+          "altitudeAngle",
+          "azimuthAngle",
+          "identifier",
+          "offsetX",
+          "offsetY",
+          "pressure",
+          "radiiX",
+          "radiiY",
+          "rotationAngle",
+          "tiltX",
+          "tiltY",
+          "twist"
+        ],
+        "SynthesizeTouchEventOptions": [
+          "isAsyncEnabled",
+          "isDOMEventSynthesized",
+          "isPen",
+          "toWindow"
+        ],
+        "WindowPostMessageOptions": [
+          "targetOrigin"
+        ]
+      },
+      "methods": {
+        "alert": {
+          "chrome_only": false,
+          "params": [
+            [
+              "message",
+              "DOMString"
+            ]
+          ]
+        },
+        "blur": {
+          "chrome_only": false,
+          "params": []
+        },
+        "cancelIdleCallback": {
+          "chrome_only": false,
+          "params": [
+            [
+              "handle",
+              "unsigned long"
+            ]
+          ]
+        },
+        "captureEvents": {
+          "chrome_only": false,
+          "params": []
+        },
+        "close": {
+          "chrome_only": false,
+          "params": []
+        },
+        "confirm": {
+          "chrome_only": false,
+          "params": [
+            [
+              "message",
+              "DOMString"
+            ]
+          ]
+        },
+        "dump": {
+          "chrome_only": false,
+          "params": [
+            [
+              "str",
+              "DOMString"
+            ]
+          ]
+        },
+        "find": {
+          "chrome_only": false,
+          "params": [
+            [
+              "str",
+              "DOMString"
+            ],
+            [
+              "caseSensitive",
+              "boolean"
+            ],
+            [
+              "backwards",
+              "boolean"
+            ],
+            [
+              "wrapAround",
+              "boolean"
+            ],
+            [
+              "wholeWord",
+              "boolean"
+            ],
+            [
+              "searchInFrames",
+              "boolean"
+            ],
+            [
+              "showDialog",
+              "boolean"
+            ]
+          ]
+        },
+        "focus": {
+          "chrome_only": false,
+          "params": []
+        },
+        "getAttention": {
+          "chrome_only": false,
+          "params": []
+        },
+        "getAttentionWithCycleCount": {
+          "chrome_only": false,
+          "params": [
+            [
+              "aCycleCount",
+              "long"
+            ]
+          ]
+        },
+        "getComputedStyle": {
+          "chrome_only": false,
+          "params": [
+            [
+              "elt",
+              "Element"
+            ],
+            [
+              "pseudoElt",
+              "DOMString?"
+            ]
+          ]
+        },
+        "getDefaultComputedStyle": {
+          "chrome_only": false,
+          "params": [
+            [
+              "elt",
+              "Element"
+            ],
+            [
+              "pseudoElt",
+              "DOMString"
+            ]
+          ]
+        },
+        "getGroupMessageManager": {
+          "chrome_only": false,
+          "params": [
+            [
+              "aGroup",
+              "DOMString"
+            ]
+          ]
+        },
+        "getInterface": {
+          "chrome_only": true,
+          "params": [
+            [
+              "iid",
+              "any"
+            ]
+          ]
+        },
+        "getSelection": {
+          "chrome_only": false,
+          "params": []
+        },
+        "getWebExposedLocales": {
+          "chrome_only": false,
+          "params": []
+        },
+        "getWorkspaceID": {
+          "chrome_only": false,
+          "params": []
+        },
+        "matchMedia": {
+          "chrome_only": false,
+          "params": [
+            [
+              "query",
+              "UTF8String"
+            ]
+          ]
+        },
+        "maximize": {
+          "chrome_only": false,
+          "params": []
+        },
+        "minimize": {
+          "chrome_only": false,
+          "params": []
+        },
+        "moveBy": {
+          "chrome_only": false,
+          "params": [
+            [
+              "x",
+              "long"
+            ],
+            [
+              "y",
+              "long"
+            ]
+          ]
+        },
+        "moveResize": {
+          "chrome_only": true,
+          "params": [
+            [
+              "x",
+              "long"
+            ],
+            [
+              "y",
+              "long"
+            ],
+            [
+              "w",
+              "long"
+            ],
+            [
+              "h",
+              "long"
+            ]
+          ]
+        },
+        "moveTo": {
+          "chrome_only": false,
+          "params": [
+            [
+              "x",
+              "long"
+            ],
+            [
+              "y",
+              "long"
+            ]
+          ]
+        },
+        "moveToWorkspace": {
+          "chrome_only": false,
+          "params": [
+            [
+              "workspaceID",
+              "DOMString"
+            ]
+          ]
+        },
+        "mozScrollSnap": {
+          "chrome_only": true,
+          "params": []
+        },
+        "notifyDefaultButtonLoaded": {
+          "chrome_only": false,
+          "params": [
+            [
+              "defaultButton",
+              "Element"
+            ]
+          ]
+        },
+        "object": {
+          "chrome_only": false,
+          "params": [
+            [
+              "name",
+              "DOMString"
+            ]
+          ]
+        },
+        "open": {
+          "chrome_only": false,
+          "params": [
+            [
+              "url",
+              "USVString"
+            ],
+            [
+              "target",
+              "DOMString"
+            ],
+            [
+              "features",
+              "DOMString"
+            ]
+          ]
+        },
+        "openDialog": {
+          "chrome_only": true,
+          "params": [
+            [
+              "url",
+              "DOMString"
+            ],
+            [
+              "name",
+              "DOMString"
+            ],
+            [
+              "options",
+              "DOMString"
+            ],
+            [
+              "extraArguments",
+              "any..."
+            ]
+          ]
+        },
+        "postMessage": {
+          "chrome_only": false,
+          "params": [
+            [
+              "message",
+              "any"
+            ],
+            [
+              "options",
+              "WindowPostMessageOptions"
+            ]
+          ]
+        },
+        "print": {
+          "chrome_only": false,
+          "params": []
+        },
+        "printPreview": {
+          "chrome_only": false,
+          "params": [
+            [
+              "settings",
+              "nsIPrintSettings?"
+            ],
+            [
+              "listener",
+              "nsIWebProgressListener?"
+            ],
+            [
+              "docShellToPreviewInto",
+              "nsIDocShell?"
+            ]
+          ]
+        },
+        "promiseDocumentFlushed": {
+          "chrome_only": false,
+          "params": [
+            [
+              "callback",
+              "PromiseDocumentFlushedCallback"
+            ]
+          ]
+        },
+        "prompt": {
+          "chrome_only": false,
+          "params": [
+            [
+              "message",
+              "DOMString"
+            ],
+            [
+              "default",
+              "DOMString"
+            ]
+          ]
+        },
+        "releaseEvents": {
+          "chrome_only": false,
+          "params": []
+        },
+        "requestIdleCallback": {
+          "chrome_only": false,
+          "params": [
+            [
+              "callback",
+              "IdleRequestCallback"
+            ],
+            [
+              "options",
+              "IdleRequestOptions"
+            ]
+          ]
+        },
+        "resizeBy": {
+          "chrome_only": false,
+          "params": [
+            [
+              "x",
+              "long"
+            ],
+            [
+              "y",
+              "long"
+            ]
+          ]
+        },
+        "resizeTo": {
+          "chrome_only": false,
+          "params": [
+            [
+              "x",
+              "long"
+            ],
+            [
+              "y",
+              "long"
+            ]
+          ]
+        },
+        "restore": {
+          "chrome_only": false,
+          "params": []
+        },
+        "scroll": {
+          "chrome_only": false,
+          "params": [
+            [
+              "options",
+              "ScrollToOptions"
+            ]
+          ]
+        },
+        "scrollBy": {
+          "chrome_only": false,
+          "params": [
+            [
+              "options",
+              "ScrollToOptions"
+            ]
+          ]
+        },
+        "scrollByLines": {
+          "chrome_only": false,
+          "params": [
+            [
+              "numLines",
+              "long"
+            ],
+            [
+              "options",
+              "ScrollOptions"
+            ]
+          ]
+        },
+        "scrollByPages": {
+          "chrome_only": false,
+          "params": [
+            [
+              "numPages",
+              "long"
+            ],
+            [
+              "options",
+              "ScrollOptions"
+            ]
+          ]
+        },
+        "scrollTo": {
+          "chrome_only": false,
+          "params": [
+            [
+              "options",
+              "ScrollToOptions"
+            ]
+          ]
+        },
+        "setCursor": {
+          "chrome_only": false,
+          "params": [
+            [
+              "cursor",
+              "UTF8String"
+            ]
+          ]
+        },
+        "setResizable": {
+          "chrome_only": false,
+          "params": [
+            [
+              "resizable",
+              "boolean"
+            ]
+          ]
+        },
+        "setScrollMarks": {
+          "chrome_only": true,
+          "params": [
+            [
+              "marks",
+              "sequence<unsigned long>"
+            ],
+            [
+              "onHorizontalScrollbar",
+              "boolean"
+            ]
+          ]
+        },
+        "shouldReportForServiceWorkerScope": {
+          "chrome_only": true,
+          "params": [
+            [
+              "aScope",
+              "USVString"
+            ]
+          ]
+        },
+        "sizeToContent": {
+          "chrome_only": true,
+          "params": [
+            [
+              "constraints",
+              "SizeToContentConstraints"
+            ]
+          ]
+        },
+        "stop": {
+          "chrome_only": false,
+          "params": []
+        },
+        "synthesizeMouseEvent": {
+          "chrome_only": true,
+          "params": [
+            [
+              "type",
+              "DOMString"
+            ],
+            [
+              "offsetX",
+              "float"
+            ],
+            [
+              "offsetY",
+              "float"
+            ],
+            [
+              "mouseEventData",
+              "SynthesizeMouseEventData"
+            ],
+            [
+              "options",
+              "SynthesizeMouseEventOptions"
+            ],
+            [
+              "callback",
+              "VoidFunction"
+            ]
+          ]
+        },
+        "synthesizeTouchEvent": {
+          "chrome_only": true,
+          "params": [
+            [
+              "type",
+              "DOMString"
+            ],
+            [
+              "touches",
+              "sequence<SynthesizeTouchEventData>"
+            ],
+            [
+              "modifiers",
+              "long"
+            ],
+            [
+              "options",
+              "SynthesizeTouchEventOptions"
+            ],
+            [
+              "callback",
+              "VoidFunction"
+            ]
+          ]
+        },
+        "updateCommands": {
+          "chrome_only": false,
+          "params": [
+            [
+              "action",
+              "DOMString"
+            ]
+          ]
+        }
+      }
+    },
+    "window_utils": {
+      "attributes": [
+        "IMEIsOpen",
+        "IMEStatus",
+        "animationTriggeredRestyles",
+        "asyncPanZoomEnabled",
+        "canvasBackgroundColor",
+        "currentAudioBackend",
+        "currentMaxAudioChannels",
+        "currentPreferredSampleRate",
+        "displayDPI",
+        "docCharsetIsForced",
+        "dragSession",
+        "effectivelyThrottlesFrameRequests",
+        "focusedActionHint",
+        "focusedAutocapitalize",
+        "focusedAutocorrect",
+        "focusedInputMode",
+        "focusedInputType",
+        "framesConstructed",
+        "framesReflowed",
+        "gpuProcessPid",
+        "hasScrollLinkedEffect",
+        "imageAnimationMode",
+        "inputContextOrigin",
+        "inputContextURI",
+        "isCompositorPaused",
+        "isFirstPaint",
+        "isHandlingUserInput",
+        "isInputTaskManagerSuspended",
+        "isMouseDown",
+        "isMozAfterPaintPending",
+        "isParentWindowMainWidgetVisible",
+        "isTestControllingRefreshes",
+        "isWebRenderRequested",
+        "isWindowFullyOccluded",
+        "lastTransactionId",
+        "layerManagerRemote",
+        "layerManagerType",
+        "microTaskLevel",
+        "millisSinceLastUserInput",
+        "nodeObservedByIMEContentObserver",
+        "orientationLock",
+        "paintCount",
+        "paintingSuppressed",
+        "parsedStyleSheets",
+        "physicalMillimeterInCSSPixels",
+        "rddProcessPid",
+        "refreshDriverHasPendingTick",
+        "restyleGeneration",
+        "suspendedByBrowsingContextGroup",
+        "systemFont",
+        "webrtcRawDeviceId"
+      ],
+      "constants": [
+        "AGENT_SHEET",
+        "AUDIO_INPUT",
+        "AUDIO_OUTPUT",
+        "AUTHOR_SHEET",
+        "CONTENT_COMMAND_FLAG_PREVENT_SET_SELECTION",
+        "DEFAULT_MOUSE_POINTER_ID",
+        "DEFAULT_PEN_POINTER_ID",
+        "DEFAULT_TOUCH_POINTER_ID",
+        "DIRECTION_LTR",
+        "DIRECTION_NOT_SET",
+        "DIRECTION_RTL",
+        "FLUSH_LAYOUT",
+        "FLUSH_NONE",
+        "FLUSH_STYLE",
+        "IME_STATUS_DISABLED",
+        "IME_STATUS_ENABLED",
+        "IME_STATUS_PASSWORD",
+        "INPUT_CONTEXT_ORIGIN_CONTENT",
+        "INPUT_CONTEXT_ORIGIN_MAIN",
+        "MODIFIER_ALT",
+        "MODIFIER_ALTGRAPH",
+        "MODIFIER_CAPSLOCK",
+        "MODIFIER_CONTROL",
+        "MODIFIER_FN",
+        "MODIFIER_FNLOCK",
+        "MODIFIER_META",
+        "MODIFIER_NUMLOCK",
+        "MODIFIER_SCROLLLOCK",
+        "MODIFIER_SHIFT",
+        "MODIFIER_SYMBOL",
+        "MODIFIER_SYMBOLLOCK",
+        "MOUSESCROLL_PREFER_WIDGET_AT_POINT",
+        "MOUSESCROLL_SCROLL_LINES",
+        "MOUSESCROLL_WIN_SCROLL_LPARAM_NOT_NULL",
+        "MOUSE_BUTTONS_4TH_BUTTON",
+        "MOUSE_BUTTONS_5TH_BUTTON",
+        "MOUSE_BUTTONS_LEFT_BUTTON",
+        "MOUSE_BUTTONS_MIDDLE_BUTTON",
+        "MOUSE_BUTTONS_NO_BUTTON",
+        "MOUSE_BUTTONS_RIGHT_BUTTON",
+        "MOUSE_BUTTON_LEFT_BUTTON",
+        "MOUSE_BUTTON_MIDDLE_BUTTON",
+        "MOUSE_BUTTON_RIGHT_BUTTON",
+        "NATIVE_MODIFIER_ALT_GRAPH",
+        "NATIVE_MODIFIER_ALT_LEFT",
+        "NATIVE_MODIFIER_ALT_RIGHT",
+        "NATIVE_MODIFIER_CAPS_LOCK",
+        "NATIVE_MODIFIER_COMMAND_LEFT",
+        "NATIVE_MODIFIER_COMMAND_RIGHT",
+        "NATIVE_MODIFIER_CONTROL_LEFT",
+        "NATIVE_MODIFIER_CONTROL_RIGHT",
+        "NATIVE_MODIFIER_FUNCTION",
+        "NATIVE_MODIFIER_HELP",
+        "NATIVE_MODIFIER_NUMERIC_KEY_PAD",
+        "NATIVE_MODIFIER_NUM_LOCK",
+        "NATIVE_MODIFIER_SHIFT_LEFT",
+        "NATIVE_MODIFIER_SHIFT_RIGHT",
+        "NATIVE_MOUSE_MESSAGE_BUTTON_DOWN",
+        "NATIVE_MOUSE_MESSAGE_BUTTON_UP",
+        "NATIVE_MOUSE_MESSAGE_ENTER_WINDOW",
+        "NATIVE_MOUSE_MESSAGE_LEAVE_WINDOW",
+        "NATIVE_MOUSE_MESSAGE_MOVE",
+        "PHASE_BEGIN",
+        "PHASE_END",
+        "PHASE_UPDATE",
+        "QUERY_CARET_RECT",
+        "QUERY_CHARACTER_AT_POINT",
+        "QUERY_CONTENT_FLAG_OFFSET_RELATIVE_TO_INSERTION_POINT",
+        "QUERY_CONTENT_FLAG_SELECTION_ACCESSIBILITY",
+        "QUERY_CONTENT_FLAG_SELECTION_FIND",
+        "QUERY_CONTENT_FLAG_SELECTION_IME_CONVERTEDTEXT",
+        "QUERY_CONTENT_FLAG_SELECTION_IME_RAWINPUT",
+        "QUERY_CONTENT_FLAG_SELECTION_IME_SELECTEDCONVERTEDTEXT",
+        "QUERY_CONTENT_FLAG_SELECTION_IME_SELECTEDRAWTEXT",
+        "QUERY_CONTENT_FLAG_SELECTION_SPELLCHECK",
+        "QUERY_CONTENT_FLAG_SELECTION_URLSECONDARY",
+        "QUERY_CONTENT_FLAG_SELECTION_URLSTRIKEOUT",
+        "QUERY_EDITOR_RECT",
+        "QUERY_SELECTED_TEXT",
+        "QUERY_TEXT_CONTENT",
+        "QUERY_TEXT_RECT",
+        "QUERY_TEXT_RECT_ARRAY",
+        "SCROLL_MODE_INSTANT",
+        "SCROLL_MODE_SMOOTH",
+        "SELECTION_EXPAND_TO_CLUSTER_BOUNDARY",
+        "SELECTION_SET_FLAG_REVERSE",
+        "SELECT_BEGINLINE",
+        "SELECT_CHARACTER",
+        "SELECT_CLUSTER",
+        "SELECT_ENDLINE",
+        "SELECT_LINE",
+        "SELECT_PARAGRAPH",
+        "SELECT_WORD",
+        "SELECT_WORDNOSPACE",
+        "TOUCH_CANCEL",
+        "TOUCH_CONTACT",
+        "TOUCH_HOVER",
+        "TOUCH_REMOVE",
+        "UPDATE_TYPE_MAIN_THREAD",
+        "UPDATE_TYPE_RESTORE",
+        "USER_SHEET",
+        "WHEEL_EVENT_ASYNC_ENABLED",
+        "WHEEL_EVENT_CAUSED_BY_MOMENTUM",
+        "WHEEL_EVENT_CAUSED_BY_NO_LINE_OR_PAGE_DELTA_DEVICE",
+        "WHEEL_EVENT_CUSTOMIZED_BY_USER_PREFS",
+        "WHEEL_EVENT_EXPECTED_OVERFLOW_DELTA_X_NEGATIVE",
+        "WHEEL_EVENT_EXPECTED_OVERFLOW_DELTA_X_POSITIVE",
+        "WHEEL_EVENT_EXPECTED_OVERFLOW_DELTA_X_ZERO",
+        "WHEEL_EVENT_EXPECTED_OVERFLOW_DELTA_Y_NEGATIVE",
+        "WHEEL_EVENT_EXPECTED_OVERFLOW_DELTA_Y_POSITIVE",
+        "WHEEL_EVENT_EXPECTED_OVERFLOW_DELTA_Y_ZERO",
+        "WR_CAPTURE_EXTERNAL_RESOURCES",
+        "WR_CAPTURE_FRAME",
+        "WR_CAPTURE_SCENE",
+        "WR_CAPTURE_TILE_CACHE"
+      ],
+      "methods": [
+        "GetSelectionAsPlaintext",
+        "activateNativeMenuItemAt",
+        "addSheet",
+        "advanceTimeAndRefresh",
+        "allowScriptsToClose",
+        "areDialogsEnabled",
+        "askPermission",
+        "audioDevices",
+        "checkAndClearDisplayListState",
+        "checkAndClearPaintedState",
+        "checkAndClearWRDidRasterize",
+        "compareCanvases",
+        "computeAnimationDistance",
+        "convertFromParentProcessWidgetToLocal",
+        "cycleCollect",
+        "defaultDevicesRoundTripLatency",
+        "disableApzForElement",
+        "disableDialogs",
+        "disableNonTestMouseEvents",
+        "dispatchDOMEventViaPresShellForTesting",
+        "dispatchEventToChromeOnly",
+        "elementFromPoint",
+        "enableDialogs",
+        "ensureDirtyRootFrame",
+        "enterChaosMode",
+        "enterModalState",
+        "exitFullscreen",
+        "flushApzRepaints",
+        "flushLayoutWithoutThrottledAnimations",
+        "flushPendingFileDeletions",
+        "forceReflowInterrupt",
+        "forceUpdateNativeMenuAt",
+        "garbageCollect",
+        "getBoundsWithoutFlushing",
+        "getClassName",
+        "getCompositorAPZTestData",
+        "getContentAPZTestData",
+        "getDirectionFromText",
+        "getDocumentMetadata",
+        "getDocumentViewerSize",
+        "getElementBoundingScreenRect",
+        "getFileId",
+        "getFilePath",
+        "getFileReferences",
+        "getFrameUniformityTestData",
+        "getLastOverWindowPointerLocationInCSSPixels",
+        "getLayersId",
+        "getNativeMenuItemKeyEquivalent",
+        "getOMTAStyle",
+        "getPCCountScriptContents",
+        "getPCCountScriptCount",
+        "getPCCountScriptSummary",
+        "getPresShellId",
+        "getResolution",
+        "getRootBounds",
+        "getScrollXY",
+        "getScrollXYFloat",
+        "getScrollbarSize",
+        "getScrollbarSizes",
+        "getStorageUsage",
+        "getUnanimatedComputedStyle",
+        "getViewId",
+        "getViewportFitInfo",
+        "getViewportInfo",
+        "getVisitedDependentComputedStyle",
+        "getVisualViewportOffset",
+        "getVisualViewportOffsetRelativeToLayoutViewport",
+        "getWheelScrollTarget",
+        "getWidgetOpaqueRegion",
+        "handleFullscreenRequests",
+        "hasRuleProcessorUsedByMultipleStyleSets",
+        "isApzDisabledForElement",
+        "isCORSSafelistedRequestHeader",
+        "isCoepCredentialless",
+        "isCssPropertyRecordedInUseCounter",
+        "isInModalState",
+        "isKeyboardEventUserActivity",
+        "isNodeDisabledForEvents",
+        "leaveChaosMode",
+        "leaveModalState",
+        "loadSheet",
+        "loadSheetUsingURIString",
+        "needsFlush",
+        "nodesFromRect",
+        "pokeGC",
+        "postRestyleSelfEvent",
+        "purgePCCounts",
+        "remoteFrameFullscreenChanged",
+        "remoteFrameFullscreenReverted",
+        "removeSheet",
+        "removeSheetUsingURIString",
+        "resetDialogAbuseState",
+        "resetMobileViewportManager",
+        "respectDisplayPortSuppression",
+        "restoreHiDPIMode",
+        "restoreNormalRefresh",
+        "resumeTimeouts",
+        "runNextCollectorTimer",
+        "scrollToVisual",
+        "selectAtPoint",
+        "sendContentCommandEvent",
+        "sendMozMouseHitTestEvent",
+        "sendNativeKeyEvent",
+        "sendNativeMouseEvent",
+        "sendNativeMouseScrollEvent",
+        "sendNativePenInput",
+        "sendNativeTouchPoint",
+        "sendNativeTouchTap",
+        "sendNativeTouchpadDoubleTap",
+        "sendNativeTouchpadPan",
+        "sendNativeTouchpadPinch",
+        "sendQueryContentEvent",
+        "sendSelectionSetEvent",
+        "sendSimpleGestureEvent",
+        "sendWheelEvent",
+        "setAsyncScrollOffset",
+        "setAsyncZoom",
+        "setCompositionRecording",
+        "setCustomTitlebar",
+        "setDisplayPortBaseForElement",
+        "setDisplayPortForElement",
+        "setDisplayPortMarginsForElement",
+        "setDynamicToolbarMaxHeight",
+        "setHandlingUserInput",
+        "setHiDPIMode",
+        "setMousewheelAutodir",
+        "setResizeMargin",
+        "setResolutionAndScaleTo",
+        "setRestoreResolution",
+        "setVisualViewportSize",
+        "startCompositionRecording",
+        "startFrameTimeRecording",
+        "startPCCountProfiling",
+        "stopCompositionRecording",
+        "stopFrameTimeRecording",
+        "stopPCCountProfiling",
+        "suppressAnimation",
+        "suppressEventHandling",
+        "suspendTimeouts",
+        "syncFlushCompositor",
+        "terminateGPUProcess",
+        "toScreenRect",
+        "toScreenRectInCSSUnits",
+        "toTopLevelWidgetRect",
+        "transformRectLayoutToVisual",
+        "triggerDeviceReset",
+        "updateLayerTree",
+        "wrCapture",
+        "wrStartCaptureSequence",
+        "wrStopCaptureSequence",
+        "xpconnectArgument",
+        "zoomToFocusedInput"
+      ]
+    }
+  },
+  "ours": {
+    "commit": "6ab7701e1b00ac711bffbf998c76198996982799",
+    "files": [
+      {
+        "path": "dom/interfaces/base/nsIDOMWindowUtils.idl",
+        "sha256": "fe73b226dacbcb0ac263c39cf947f65a3a17d7d13b6bf1dea7194e28ab3ce68d"
+      },
+      {
+        "path": "dom/webidl/Window.webidl",
+        "sha256": "cf7004e7b256d1140f1abd08d611496fdde1590173f4937fb7e4c060784a7e85"
+      }
+    ],
+    "ref": "6ab7701e1b00ac711bffbf998c76198996982799",
+    "window": {
+      "attributes": [],
+      "dictionaries": {
+        "SynthesizeMouseEventData": [
+          "jugglerEventId",
+          "latency"
+        ]
+      },
+      "methods": []
+    },
+    "window_utils": {
+      "attributes": [],
+      "constants": [],
+      "methods": [
+        "jugglerSendDragEvent",
+        "jugglerSendMouseEvent"
+      ]
+    }
+  }
+}

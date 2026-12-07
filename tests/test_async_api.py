@@ -124,7 +124,7 @@ def test_both_apis_declare_the_same_lifetime_machinery():
     # could only ever catch the bug that had already happened and was blind by
     # construction to the fourth feature landing on one side. Three real
     # divergences existed: the process-leak fix (sync only, shipped as fixed),
-    # INVPW_TRUE_HEADLESS (async only, a documented env var), and _build_prefs
+    # a documented env var (async only, since retired), and _build_prefs
     # (a method on one side, twenty inline lines on the other).
     #
     # Sync-only members, each with its reason. Anything not listed must exist
@@ -152,15 +152,18 @@ def test_both_apis_declare_the_same_lifetime_machinery():
         f"in both directions")
 
 
-def test_both_apis_read_the_same_environment_variables():
-    """A documented knob must not depend on which entry point was imported.
+def test_both_entry_points_refuse_the_retired_variable():
+    """The retired `INVPW_TRUE_HEADLESS` is refused the same way on both entry points.
 
-    `INVPW_TRUE_HEADLESS` was honoured in `async_api._resolve_headless` and
-    nowhere else, so the same documented variable worked or did not depending
-    on whether the caller wrote `with` or `async with`. Reading the source is
-    deliberate: the alternative is setting each variable and driving a real
-    browser, and this catches the omission where it is made.
+    It was honoured by the async class alone, so the same variable worked or
+    did not depending on whether the caller wrote `with` or `async with`. It is
+    retired now and refused at launch (the behaviour is run in
+    `test_the_retired_true_headless_variable_is_refused.py`). This test pins
+    where the refusal lives: both classes call the one function in `_session`
+    and read no environment variable themselves, so the two cannot drift again.
+    Reading the source is deliberate: it catches the omission where it is made.
     """
+    import inspect
     import pathlib
     import re
 
@@ -178,13 +181,17 @@ def test_both_apis_read_the_same_environment_variables():
     # read directly in one class was masked by the shared module also naming
     # it, and the mutation that puts INVPW_TRUE_HEADLESS back into async_api
     # alone SURVIVED. Neither class may name one at all.
+    for module, entry in ((launcher, "__enter__"), (async_api, "__aenter__")):
+        body = inspect.getsource(getattr(module.InvisiblePlaywright, entry))
+        assert "_session.refuse_retired_true_headless()" in body, (
+            f"{module.__name__}.{entry} does not refuse the retired variable")
     stray = {m.__name__.rsplit(".", 1)[-1]: sorted(env_names(m))
              for m in (launcher, async_api) if env_names(m)}
     assert not stray, (
         f"environment variables are read inside the entry-point classes: "
         f"{stray}. Every one belongs in `_session`, which is what makes it "
         f"impossible for a documented knob to work on one API and not the "
-        f"other - `INVPW_TRUE_HEADLESS` did exactly that for weeks")
+        f"other - the retired `INVPW_TRUE_HEADLESS` did exactly that for weeks")
     assert env_names(_session), "_session names no environment variable at all"
 
 

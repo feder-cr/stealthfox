@@ -131,3 +131,18 @@ def test_the_run_is_red_on_a_fail_or_a_broken_control_even_with_an_unsettled_cel
     lines = capsys.readouterr().out.splitlines()
     assert code == 1
     assert lines[-1] == "cells: 2, fails: 0, broken controls: 1, stock unsettled: 1"
+
+
+def test_the_evidence_of_a_p4_step_is_what_the_client_heard_and_the_site_saw_while_the_step_ran():
+    """A step that differs or whose control broke keeps, in the report, its moments and what the client and the site logged between
+    the start of the step and the end of its idle wait: where an open request stopped. Run 47365181687 (Windows) had a broken stock
+    control at step 13 of walk 1 (three fonts open for 67 s) and nothing that said whether the site had ever seen them."""
+    steps = [{"round": 1, "n": 12, "m_step_start": 1.0, "m_idle_end": 2.0},
+             {"round": 1, "n": 13, "m_step_start": 2.0, "m_idle_end": 9.0, "in_flight_at_idle_end": ["font"], "ok": True}]
+    client = [{"ev": "request", "m": 2.5, "url": "O/r?kind=woff2"}, {"ev": "request", "m": 1.5, "url": "A/search"}]
+    site = [{"method": "GET", "path": "/r?kind=woff2", "m_arrive": 2.6, "m_end": 2.7}, {"method": "GET", "path": "/x", "m_arrive": 9.5}]
+    out = run_fakeweb.step_evidence({(1, 13)}, steps, client, site)
+    assert [(e["round"], e["n"]) for e in out] == [(1, 13)]
+    assert out[0]["step"] == {"m_step_start": 2.0, "m_idle_end": 9.0, "in_flight_at_idle_end": ["font"]}
+    assert out[0]["client"] == [client[0]]
+    assert out[0]["site"] == [site[0]]
