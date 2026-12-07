@@ -1114,6 +1114,50 @@ def parse_sessions(text: str) -> dict:
     return sessions
 
 
+EVENT_TRACE_CONTROL_STOP = 1
+ERROR_MORE_DATA = 234  # the properties did not fit the buffer: for a stop, ETW has already stopped the session (ControlTraceW's documentation)
+ETW_NAME_CHARS = 1024  # the room after the properties for each of the two names ETW writes back: the session's and its log file's
+#: EVENT_TRACE_PROPERTIES (evntrace.h) on 64-bit Windows: the WNODE_HEADER (48 bytes), then the session's settings and counters, then the offsets of the two
+#: names that follow the structure in the same buffer. 120 bytes.
+ETW_PROPERTIES = (
+    ("BufferSize", "I"), ("ProviderId", "I"), ("HistoricalContext", "Q"), ("TimeStamp", "q"), ("Guid", "16s"), ("ClientContext", "I"), ("Flags", "I"),
+    ("SessionBufferSize", "I"), ("MinimumBuffers", "I"), ("MaximumBuffers", "I"), ("MaximumFileSize", "I"), ("LogFileMode", "I"), ("FlushTimer", "I"),
+    ("EnableFlags", "I"), ("AgeLimit", "i"), ("NumberOfBuffers", "I"), ("FreeBuffers", "I"), ("EventsLost", "I"), ("BuffersWritten", "I"),
+    ("LogBuffersLost", "I"), ("RealTimeBuffersLost", "I"), ("LoggerThreadId", "Q"), ("LogFileNameOffset", "I"), ("LoggerNameOffset", "I"),
+)
+
+
+def etw_stop_buffer() -> bytearray:
+    """The buffer ControlTraceW takes to stop a session: EVENT_TRACE_PROPERTIES with its size and the offsets of the two names set, zeros elsewhere, then
+    room for the names ETW writes back."""
+    import struct
+
+    layout = "<" + "".join(f for _, f in ETW_PROPERTIES)
+    head = struct.calcsize(layout)
+    total = head + 2 * ETW_NAME_CHARS * 2
+    values = {"BufferSize": total, "LoggerNameOffset": head, "LogFileNameOffset": head + ETW_NAME_CHARS * 2}
+    buf = bytearray(total)
+    struct.pack_into(layout, buf, 0, *[values.get(name, b"" if f == "16s" else 0) for name, f in ETW_PROPERTIES])
+    return buf
+
+
+def _stop_trace(name: str) -> None:
+    """Stops the ETW session `name` with ControlTraceW, by its name, in this process. `logman stop` resolves the GUIDs of the session's providers through
+    WMI and failed with 0x80071068 (ERROR_WMI_GUID_NOT_FOUND) with the session still running (candidate 47691111689, the A/A control of Windows), as
+    `logman query <name>` did in run 45257629988; ControlTraceW asks ETW alone. A TraceError with the Windows error code when ETW refuses; ERROR_MORE_DATA
+    is a stop that happened."""
+    import ctypes
+
+    buf = etw_stop_buffer()
+    props = (ctypes.c_char * len(buf)).from_buffer(buf)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.ControlTraceW.restype = ctypes.c_ulong
+    advapi32.ControlTraceW.argtypes = (ctypes.c_uint64, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_ulong)
+    code = advapi32.ControlTraceW(0, name, ctypes.addressof(props), EVENT_TRACE_CONTROL_STOP)
+    if code not in (0, ERROR_MORE_DATA):
+        raise TraceError("ControlTraceW stop of %s failed with %d (0x%08X): %s" % (name, code, code, ctypes.FormatError(code).strip()), code)
+
+
 def split_command_line(text: str) -> list:
     """The arguments of a Windows command line, by the rules of CommandLineToArgvW (quotes, and backslashes before a quote)."""
     args, cur, quoted, started, i, n = [], [], False, False, 0, len(text)
@@ -1558,12 +1602,12 @@ class WindowsTrace:
         self._wait_sessions(lambda sessions: sessions.get(self.name, "").lower() == "running", timed_out, sleep, now, limit)
 
     def _stop_session(self, sleep=time.sleep, now=time.monotonic, limit=SESSION_GONE_LIMIT) -> None:
-        """Stops the session and returns when it is gone from the list of the sessions: the next launch starts with no session of this one. A `logman stop`
-        that fails because the session is no longer there (4201, ERROR_WMI_INSTANCE_NOT_FOUND) is not an error when the list confirms it is not; while the
-        list says it is still there, the error of `stop` is the error."""
+        """Stops the session (`_stop_trace`, ControlTraceW: no WMI) and returns when it is gone from the list of the sessions: the next launch starts with
+        no session of this one. A stop that fails because the session is no longer there (4201, ERROR_WMI_INSTANCE_NOT_FOUND) is not an error when the list
+        confirms it is not; while the list says it is still there, the error of the stop is the error."""
         failed = None
         try:
-            _tool(["logman", "stop", self.name, "-ets"])
+            _stop_trace(self.name)
         except TraceError as e:
             failed = e
 
@@ -1574,8 +1618,8 @@ class WindowsTrace:
 
         def timed_out(sessions, error):
             if error is not None:
-                return TraceError("the list of the sessions (`logman query -ets`) could not be read in %g s after `logman stop`, the last error: %s" % (limit, error), getattr(error, "code", None))
-            return TraceError("the session %s is still in the list of `logman query -ets` %g s after `logman stop` (it says %s)" % (self.name, limit, repr(sessions[self.name])))
+                return TraceError("the list of the sessions (`logman query -ets`) could not be read in %g s after the stop, the last error: %s" % (limit, error), getattr(error, "code", None))
+            return TraceError("the session %s is still in the list of `logman query -ets` %g s after the stop (it says %s)" % (self.name, limit, repr(sessions[self.name])))
 
         self._wait_sessions(gone, timed_out, sleep, now, limit)
 
