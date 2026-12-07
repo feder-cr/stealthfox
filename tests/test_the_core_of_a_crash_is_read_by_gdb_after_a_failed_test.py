@@ -9,8 +9,12 @@ it was called and answers like gdb), so it is proved on every system, no browser
   diagnosis needs (all the threads' backtraces and names, the signal's address, `gMozCrashReason`, the shared libraries), its text is saved under
   `cores/<test>/` with notes, and the core is deleted;
 * when the header names no file, the executable is `$INVPW_BINARY_PATH`;
-* a core left after a test that passed is deleted and listed in `cores/after-passing-tests.txt`, and gdb is not run; a core found at the teardown of a test that
-  failed in its call is read like one found at the failure;
+* a core left after a test that passed is read by gdb too, into `cores/after-passing/<test>/`, deleted, and listed in `cores/after-passing-tests.txt`; a core
+  found at the teardown of a test that failed in its call is read like one found at the failure;
+* one test reads a core: it takes the core first by renaming it (`claimed.<pid>.<core>`), and a test beside it (another xdist worker) neither sees nor deletes a
+  core that is taken; a failing test whose core a passing one took first says so, and the core's text is under the passing test. Before, the teardown of a
+  passing test deleted every core it saw unread: in run 47733526136 (playwright PR 626, Linux part 1) gdb found the failing bare launch's `core.pool.87315`
+  gone while it opened it (gdb: "No such file or directory"), deleted by a passing test of another worker (`after-passing-tests.txt`, "deleted, not read");
 * the controls: without `$INVPW_CORE_DIR` nothing is written and the core is left; a failure with no core says so; on Linux the session's soft core limit is the
   hard one, elsewhere lifting it is a no-op that does not raise.
 """
@@ -63,7 +67,8 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(_crash_cores, "gdb", lambda: [sys.executable, "-I", str(script)])
     monkeypatch.setattr(_crash_cores, "_FAILED", set())
     evidence = tmp_path / "runner" / "invpw-evidence" / "cores"
-    return SimpleNamespace(cores=cores, core=cores / CORE, engine=engine, log=log, evidence=evidence, folder=evidence / _crash_cores.folder_name(NODEID))
+    return SimpleNamespace(cores=cores, core=cores / CORE, engine=engine, log=log, evidence=evidence, folder=evidence / _crash_cores.folder_name(NODEID),
+                           taken=cores / ("claimed.%d.%s" % (os.getpid(), CORE)))
 
 
 def _calls(fake):
@@ -98,7 +103,7 @@ def test_a_failed_phase_has_its_core_read_by_gdb_through_the_conftest_hook_and_d
     commands = [full[index + 1] for index, part in enumerate(full) if part == "-ex"]
     for needed in ("thread apply all bt", "info threads", "p $_siginfo._sifields._sigfault.si_addr", "x/s *(char**)&gMozCrashReason", "info sharedlibrary"):
         assert needed in commands, (needed, commands)
-    assert full[-3:] == [str(fake.engine), "-c", str(fake.core)], full
+    assert full[-3:] == [str(fake.engine), "-c", str(fake.taken)], full
     text = (fake.folder / (CORE + ".gdb.txt")).read_text(encoding="utf-8")
     assert "#0  0x00007f0000001234 in FakeCrash ()" in text and "from the core's header" in text, text
     notes = (fake.folder / "notes.txt").read_text(encoding="utf-8")
@@ -113,16 +118,19 @@ def test_when_the_header_names_no_file_the_executable_is_the_binary_of_the_run(f
     monkeypatch.setenv("INVPW_BINARY_PATH", str(fake.engine))
     _crash_cores.after_the_report(NODEID, "call", True)
     full = _calls(fake)[-1]
-    assert full[-3:] == [str(fake.engine), "-c", str(fake.core)], full
+    assert full[-3:] == [str(fake.engine), "-c", str(fake.taken)], full
     assert "from $INVPW_BINARY_PATH" in (fake.folder / (CORE + ".gdb.txt")).read_text(encoding="utf-8")
 
 
-def test_a_core_left_by_a_test_that_passed_is_deleted_and_listed_and_one_at_the_teardown_of_a_failed_test_is_read(fake):
+def test_a_core_left_by_a_test_that_passed_is_read_deleted_and_listed_and_one_at_the_teardown_of_a_failed_test_is_read(fake):
     for when in ("setup", "call", "teardown"):
         _crash_cores.after_the_report(NODEID, when, False)
-    assert not fake.core.exists() and not _calls(fake), "the core of a passing test was not deleted, or gdb read it"
+    assert not fake.core.exists() and not fake.taken.exists(), "the core of a passing test was not deleted after it was read"
+    assert len(_calls(fake)) == 2, _calls(fake)  # the header, then the full read: a crash in a passing test is read too
+    passing = fake.evidence / _crash_cores.AFTER_PASSING_FOLDER / _crash_cores.folder_name(NODEID)
+    assert "#0  0x00007f0000001234 in FakeCrash ()" in (passing / (CORE + ".gdb.txt")).read_text(encoding="utf-8")
     listed = (fake.evidence / _crash_cores.AFTER_PASSING).read_text(encoding="utf-8")
-    assert listed.startswith(NODEID + "\t" + CORE + "\t"), listed
+    assert listed.startswith(NODEID + "\tcore " + CORE + " (") and "gdb exited 0" in listed, listed
     assert not fake.folder.exists()
 
     _crash_cores.after_the_report(NODEID, "call", True)  # no core yet: noted
@@ -146,3 +154,36 @@ def test_without_a_core_folder_nothing_is_done_and_the_session_s_limit_is_the_ha
         assert soft == hard, "the session's core limit is (%r, %r)" % (soft, hard)
     else:  # Windows has no core limit and no core files: lifting is a no-op that does not raise
         assert os.name == "nt", os.name
+
+
+def test_a_core_is_read_by_one_test_and_a_test_beside_it_never_deletes_it_unread(fake):
+    """Two workers of one job, one core folder: the failing test of one and a passing test of the other both see the core of the failing test's browser."""
+    other = "tests/test_another_worker_e2e.py::test_that_passed"
+    taken = _crash_cores.claim(fake.core)  # the failing test has taken its core and is reading it when the other test's teardown comes
+    assert taken == fake.taken and not fake.core.exists()
+    _crash_cores.after_the_report(other, "teardown", False)
+    assert taken.is_file(), "a passing test beside the failing one deleted the core the failing test was reading"
+    assert not _calls(fake) and not (fake.evidence / _crash_cores.AFTER_PASSING).exists()
+    assert _crash_cores.claim(fake.core) is None, "a core that is taken was taken twice"
+    taken.rename(fake.core)
+
+    # the other order: the passing test takes the core first; it reads it, and the failing test says where its text is
+    _crash_cores.after_the_report(other, "teardown", False)
+    passing = fake.evidence / _crash_cores.AFTER_PASSING_FOLDER / _crash_cores.folder_name(other)
+    assert "#0  0x00007f0000001234 in FakeCrash ()" in (passing / (CORE + ".gdb.txt")).read_text(encoding="utf-8"), "the core was deleted unread"
+    fake.core.write_bytes(b"\x7fELF fake core")
+    real = _crash_cores.claim
+    calls = []
+
+    def taken_first(core):  # the passing test's rename wins the race for this core
+        calls.append(core.name)
+        return None
+
+    try:
+        _crash_cores.claim = taken_first
+        _crash_cores.after_the_report(NODEID, "call", True)
+    finally:
+        _crash_cores.claim = real
+    notes = (fake.folder / "notes.txt").read_text(encoding="utf-8")
+    assert calls == [CORE] and "core %s: taken by another test of the job" % CORE in notes and _crash_cores.AFTER_PASSING_FOLDER in notes, notes
+    assert fake.core.is_file(), "the failing test deleted a core it did not take"

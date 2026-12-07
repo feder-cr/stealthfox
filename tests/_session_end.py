@@ -10,7 +10,8 @@ ms after the next test began).
 So a session of those tests ENDS before the test lets go of its place: `EndingPlaywright` is an `InvisiblePlaywright` whose `__exit__` waits for the
 launch's reaper (`wait_reaped(token)`: the sender is finished or ended, the launch released, the session's directories gone) and for the session's
 processes to be gone (`wait_until_gone`). The 30 s are a safety net, never a measure: the wait ends when the reaper does. A reaper that does not
-finish within them FAILS the test, with the processes that are left: going on in silence would put the next test back in the same room.
+finish within them FAILS the test, with the processes that are left: going on in silence would put the next test back in the same room. Before it
+fails, what each of those processes was doing is saved in the uploaded evidence (tests/_hang_dumps.py: a minidump on Windows, gdb's backtrace on Linux).
 
 Every session of the e2e files that run a resolver trap or a watcher is made with this class (`tests/test_a_session_ends_before_the_next_test_starts.py`
 reads those files and fails on one that is not).
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import pytest
 
+import _hang_dumps
 from invisible_core.process import SessionToken, find_processes, wait_until_gone
 from invisible_playwright import InvisiblePlaywright
 from invisible_playwright._juggler._reaped import wait_reaped
@@ -35,14 +37,16 @@ def ensure_ended(token, *, timeout: float = SAFETY_NET_S) -> None:
     if not token:
         return
     if not wait_reaped(token, timeout=timeout):
+        left = _left(token)
         pytest.fail(
             "the session %r did not end within %s s of its close: the reaper of its launch has not finished (processes of the session still "
-            "alive: %s). The next test would start with this one's processes alive and count what they ask." % (
-                token, timeout, _left(token)), pytrace=False)
+            "alive: %s). The next test would start with this one's processes alive and count what they ask. %s" % (
+                token, timeout, left, _hang_dumps.save(left)), pytrace=False)
     if not wait_until_gone(token, timeout=timeout):
+        left = _left(token)
         pytest.fail(
-            "the reaper of the session %r finished and processes of the session are still alive after %s s: %s" % (
-                token, timeout, _left(token)), pytrace=False)
+            "the reaper of the session %r finished and processes of the session are still alive after %s s: %s. %s" % (
+                token, timeout, left, _hang_dumps.save(left)), pytrace=False)
 
 
 def _left(token) -> list:
