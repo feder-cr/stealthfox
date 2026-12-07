@@ -58,7 +58,7 @@ DIMENSIONS = {
     "gfx_feature_status": (P + "gfx.feature_status",),
     "screen_panel": (P + "screen.width", P + "screen.height", P + "screen.avail_device_width",
                      P + "screen.avail_device_height", "layout.css.devPixelsPerPx"),
-    "dpr": ("layout.css.devPixelsPerPx", P + "screen.frame_border", P + "screen.popup_ui"),
+    "dpr": ("layout.css.devPixelsPerPx", P + "screen.frame_border", P + "screen.popup_ui", P + "screen.popup_client_top"),
     "cores": (P + "hw_concurrency",),
     "audio": (P + "audio.sample_rate", P + "audio.output_latency_ms", P + "audio.max_channel_count"),
     "codecs": ("media.av1.enabled", "media.encoder.webm.enabled", "media.mp4.enabled", "media.webm.enabled",
@@ -81,10 +81,15 @@ EXCLUDED = {
 #: fine: it is the pref of a core that comes later than the one in use (or earlier than the one that added it), and the pair
 #: of cores must give the same file. maximized_ui is of the panel because the core declares the bar from the work area's
 #: height as well as from the scale (declared_maximized_ui: compact when the work area is short in CSS px).
+#: The screen's size in device pixels is of the panel too: the core declares it as the whole panel (device_width and
+#: device_height of ScreenProfile, invisible_core/_fpforge/profile.py:121 and :126; the prefs, invisible_core/prefs.py:1293-1294)
+#: and the work area as the screen minus the taskbar (profile.py:131-145). So, from the panel's own prefs, the width is
+#: avail_device_width and the height is avail_device_height plus the taskbar in device pixels. The test compares the prefs with
+#: the core's own ScreenProfile for each seed: no copy of the taskbar or of the formula lives here.
 DERIVED = {
     P + "screen.maximized_ui": "screen_panel",
-    P + "screen.ui_normal": "dpr",
-    P + "screen.ui_compact": "dpr",
+    P + "screen.device_width": "screen_panel",
+    P + "screen.device_height": "screen_panel",
 }
 #: What the candidate run visits: the smallest set that reaches every one of these dimensions' values.
 CANDIDATE_DIMENSIONS = ("webgl_renderer", "dpr")

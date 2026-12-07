@@ -1,7 +1,7 @@
 """The strace stand-in of the Linux font tests: the engine's directory as links, whose executable runs the real one under ``strace`` in the
 engine's place (same pid, same process group), and what reads its log (who is the parent and who a content process) and cleans its group.
 
-Used by tests/test_the_parent_reads_the_bundle_from_fontconfig_s_cache_linux_e2e.py. No test of its own, no browser."""
+Used by tests/test_the_parent_reads_the_bundle_from_fontconfig_s_cache_linux_e2e.py and tests/test_no_fontconfig_file_of_the_host_is_opened_and_the_screenshot_draws_the_bundle_linux_e2e.py. No test of its own, no browser."""
 from __future__ import annotations
 
 import os

@@ -26,6 +26,15 @@ VISITS = tuple((dpr, seed) for dpr in gate.DPRS for seed in gate.SEEDS)
 SMALL = {dpr: 6 for dpr in gate.DPRS}
 
 
+@pytest.fixture(autouse=True)
+def no_declared_differences(tmp_path_factory, monkeypatch):
+    """The visits of these tests are fake pages: the real rows of ci/ab-oracle-expected.json (what the persona seeds 6 and 63 read) are not theirs. The rows are tested in
+    tests/test_ab_oracle_declared_differences.py."""
+    empty = tmp_path_factory.mktemp("declared") / "ab-oracle-expected.json"
+    empty.write_text(json.dumps({"format": ab.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
+    monkeypatch.setattr(ab, "EXPECTED_FILE", empty)
+
+
 def items(seed=11):
     """A visit of the page: nested objects, an image, a list, and a diag. value. The visit of seed 0 also has the second launch on a reused profile, under relaunch."""
     out = {
@@ -195,9 +204,9 @@ def test_the_floor_is_what_the_host_gate_s_own_reference_holds_today():
         assert ab.MIN_LEAVES[dpr] == len(ref), "the reference holds %d leaves at dpr %s: move MIN_LEAVES with it" % (len(ref), dpr)
 
 
-def test_the_published_engine_is_firefox_68_and_its_dump_is_named_for_it():
-    assert ab.ENGINE_TAG == "firefox-68" and ab.dump_name("firefox-68") == "dump-68.json"
-    assert ab.dump_name("firefox-69") == "dump-69.json"
+def test_the_published_engine_is_named_by_the_set_never_by_the_harness_and_its_dump_is_named_for_it():
+    assert not hasattr(ab, "ENGINE_TAG"), "a tag written in the harness is a baseline that goes stale at the next release (firefox-68 was held as the control when firefox-70 was published)"
+    assert ab.dump_name("firefox-68") == "dump-68.json" and ab.dump_name("firefox-70") == "dump-70.json"
 
 
 # --- the files --------------------------------------------------------------------------------------------------------------------------------
@@ -239,7 +248,7 @@ def test_compare_from_the_files_writes_the_diff_and_exits_by_the_verdict(tmp_pat
 
 
 def _compare(directory, capsys):
-    rc = ab.main(["compare", str(directory)])
+    rc = ab.main(["compare", "--engine-tag", "firefox-68", str(directory)])
     capsys.readouterr()
     return rc, (directory / "diff.json").read_text(encoding="utf-8")
 
@@ -281,7 +290,7 @@ def test_a_run_whose_engine_cannot_be_fetched_is_red_and_says_why(tmp_path, monk
         raise RuntimeError("the release index is down")
 
     monkeypatch.setattr(ab, "fetch_published", broken)
-    rc = ab.run("cand", tmp_path / "cand.seal.json", "leg", tmp_path / "out", "firefox-68")
+    rc = ab.run("cand", tmp_path / "cand.seal.json", "linux-x86_64", tmp_path / "out", "firefox-68")
     out = capsys.readouterr().out
     assert rc == 1 and "FAIL RuntimeError: the release index is down" in out
     assert (tmp_path / "out" / "diff.json").is_file()
@@ -523,9 +532,9 @@ def test_the_a_a_compares_again_from_the_files(tmp_path, monkeypatch, capsys):
     full = {key: items(key[1]) for key in asked}
     ab.write_json(tmp_path / "dump-68.json", ab.pack("firefox-68", full))
     ab.write_json(tmp_path / ab.again_name("firefox-68"), ab.pack("firefox-68-again", full))
-    assert ab.main(["compare", str(tmp_path), "--a-a", "--limit", "2"]) == 0
+    assert ab.main(["compare", "--engine-tag", "firefox-68", str(tmp_path), "--a-a", "--limit", "2"]) == 0
     ab.write_json(tmp_path / ab.again_name("firefox-68"), ab.pack("firefox-68-again", _changed(full)))
-    assert ab.main(["compare", str(tmp_path), "--a-a", "--limit", "2"]) == 2
+    assert ab.main(["compare", "--engine-tag", "firefox-68", str(tmp_path), "--a-a", "--limit", "2"]) == 2
 
 
 def test_the_limit_takes_the_first_seeds_and_the_command_line_needs_a_candidate_or_a_published_engine(tmp_path):
@@ -564,11 +573,11 @@ def test_a_pull_request_that_touches_no_oracle_runs_the_default_seeds():
 
 
 @pytest.mark.parametrize("path,only", [
-    ("scripts/ci_host_gate.py", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/exceptions.json", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/page/index.html", "AB_ORACLE_PR_SEEDS"),
+    ("scripts/ci_host_gate.py", "AB_ORACLE_PR_SEEDS"), ("ci/ab-oracle-expected.json", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/exceptions.json", "AB_ORACLE_PR_SEEDS"), ("scripts/host_gate/page/index.html", "AB_ORACLE_PR_SEEDS"),
     ("tests/test_ab_oracle.py", "AB_ORACLE_PR_SEEDS"), ("tests/test_ab_oracle_e2e.py", "AB_ORACLE_PR_SEEDS"),
     ("scripts/ci_ab_network.py", "AB_NETWORK_PR_SEEDS"), ("ci/ab-network-volatile.json", "AB_NETWORK_PR_SEEDS"), ("tests/test_ab_network_e2e.py", "AB_NETWORK_PR_SEEDS"),
     ("scripts/ci_ab_host.py", "AB_HOST_PR_SEEDS"), ("ci/ab-host-expected.json", "AB_HOST_PR_SEEDS"), ("tests/test_ab_host.py", "AB_HOST_PR_SEEDS"),
-    ("tests/_strace_stand_in.py", "AB_HOST_PR_SEEDS"),
+    ("tests/_strace_stand_in.py", "AB_HOST_PR_SEEDS"), ("tests/_ab_host_declared.py", "AB_HOST_PR_SEEDS"),
 ])
 def test_a_pull_request_that_touches_the_files_of_one_oracle_runs_every_seed_of_that_oracle_only(path, only):
     got = pr.pr_seed_counts(["README.md", path], every=5)
@@ -707,7 +716,9 @@ def test_the_host_e2e_expects_the_stock_footprint_on_windows_in_both_modes_and_n
     control that had passed. The four cases, so that the gate (the candidate mode) does not find a fifth."""
     import test_ab_host_e2e as host_e2e
 
-    a_a, a_b = ["footprint-68-again.json", "footprint-68.json"], ["footprint-68-again.json", "footprint-68.json", "footprint-candidate.json"]
+    number = ab.default_tag().rsplit("-", 1)[-1]  # the tag of the published set: the files are named for it, whichever release it is
+    a_a = ["footprint-%s-again.json" % number, "footprint-%s.json" % number]
+    a_b = a_a + ["footprint-candidate.json"]
     assert host_e2e.expected_footprints(False, "linux") == a_a
     assert host_e2e.expected_footprints(True, "linux") == a_b
     assert host_e2e.expected_footprints(False, "win32") == sorted(a_a + ["footprint-stock.json"])
@@ -899,7 +910,7 @@ def test_a_candidate_set_visit_list_with_seed_0_expects_the_second_launch_of_it_
     assert ab.judge(full, lacking, [], expected=tuple(asked))["verdict"] == "red"
     ab.write_json(tmp_path / "dump-68.json", ab.pack("firefox-68", full))
     ab.write_json(tmp_path / "dump-candidate.json", ab.pack("candidate", lacking))
-    assert ab.main(["compare", str(tmp_path), "--limit", "2"]) == 1
+    assert ab.main(["compare", "--engine-tag", "firefox-68", str(tmp_path), "--limit", "2"]) == 1
     assert "second launch of dpr" in capsys.readouterr().out
 
 

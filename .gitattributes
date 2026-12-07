@@ -34,3 +34,15 @@ tests/vendor/*.js -text
 # and the tests CRLF text that is not that dump.
 ci/required-suites.json text eol=lf
 ci/required-suites.d/*.json text eol=lf
+
+# The evidence of the known-defects tests and the copy of the core's matcher are hashed byte for byte against tests/data/known_mozilla_defects/sources.json: no checkout converts their line endings.
+tests/data/known_mozilla_defects/** -text
+
+# The ready security state is hashed byte for byte against ci/security-state.pin.json.
+ci/security-state/** -text
+
+# The page of the password-mask e2e is the same bytes as the page of the retail capture (its sha256 is checked), so no checkout may change its line endings.
+tests/data/password_mask_page.html -text
+
+# The A/B verdict of candidate run 47107160488 (Linux) is the input of the host only rows of ci/ab-host-expected.json: its sha256 is in each row's source, so no checkout converts its line endings.
+tests/data/ab_host_linux/** -text

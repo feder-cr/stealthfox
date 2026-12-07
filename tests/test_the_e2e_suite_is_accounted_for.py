@@ -56,6 +56,16 @@ EXCLUDED = {
         (_BOTH, "wrapper.e2e.ab_host: the host oracle has its own row and job (e2e-host-* in e2e.yml)"),
     "tests/test_ab_host_crash_linux_e2e.py":
         (_BOTH, "wrapper.e2e.ab_host_crash: the host oracle's recorder on a launch that dies on purpose has its own row (Linux only) and runs in the host oracle's job"),
+    "tests/test_a_drag_from_the_top_into_a_frame_of_another_site_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin.dnd: the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
+    "tests/test_a_select_dropdown_opens_at_its_element_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin.select: the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
+    "tests/test_a_tooltip_opens_at_the_pointer_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin.tooltip: the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
+    "tests/test_a_press_outside_an_open_datalist_list_ends_as_on_stock_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin.dnd (second file): the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
+    "tests/test_intersection_and_lazy_loading_in_a_frame_of_another_site_e2e.py":
+        (_BOTH, "wrapper.e2e.stock_twin.intersection: the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
     "tests/test_a_proxy_that_cannot_carry_udp_leaks_nothing_direct_e2e.py":
         (_BOTH, "wrapper.e2e.udp.exit: the lab's exit is an address held on lo as root (Linux only), run in the root step"),
     "tests/test_the_whole_udp_chain_by_name_e2e.py::test_a_turn_srflx_by_name_arrives_through_the_relay_before_the_tick":
@@ -76,10 +86,16 @@ EXCLUDED = {
         (("linux",), "skips on Linux: the hidden desktop is the Windows path; Linux hides via Xvfb"),
     "tests/test_first_launch_from_a_new_path.py::test_the_first_launch_from_a_new_path_works":
         (("linux",), "skips on Linux: the launcher process exists only on Windows"),
+    "tests/test_the_declared_frame_of_a_window_follows_the_core_owned_display_linux_e2e.py":
+        (("windows",), "skips on Windows: the decision is the GTK widget's (the core-owned display, the window manager properties of an X root); Windows has its own frame, held by test_popup_geometry_is_the_declared_frame_e2e.py"),
     "tests/test_the_host_gl_probe_runs_only_on_an_undeclared_engine_linux_e2e.py":
         (("windows",), "the GLX probe (gfxtest glx) is a child process of Firefox on GTK; Windows reads the adapter in the parent and has no such process"),
     "tests/test_the_parent_reads_the_bundle_from_fontconfig_s_cache_linux_e2e.py":
         (("windows",), "wrapper.e2e.fontconfig is linux_only: fontconfig exists only on Linux (DirectWrite opens a font from its path)"),
+    "tests/test_no_fontconfig_file_of_the_host_is_opened_and_the_screenshot_draws_the_bundle_linux_e2e.py":
+        (("windows",), "wrapper.e2e.fontconfig is linux_only: fontconfig exists only on Linux (DirectWrite opens a font from its path)"),
+    "tests/test_the_host_fontconfig_rules_do_not_reach_the_text_pixels_linux_e2e.py":
+        (("windows",), "wrapper.e2e.fontconfig is linux_only: fontconfig exists only on Linux (DirectWrite draws the text with no rule of a user)"),
     "tests/test_webgl_draws_on_the_engine_s_own_gl_e2e.py::test_webgl_draws_on_the_engine_s_own_gl":
         (("windows",), "skips on Windows: the engine's own GL is Linux's"),
     "tests/test_webgl_draws_on_the_engine_s_own_gl_e2e.py::test_every_declared_extension_answers_as_on_windows":
@@ -92,7 +108,7 @@ EXCLUDED = {
         (("windows",), "skips on Windows: the Linux text path"),
 }
 #: Changed by hand, together with the list above: an exclusion is a test the candidate does not run, and it may not be added in silence.
-EXCLUDED_COUNT = 21
+EXCLUDED_COUNT = 29
 
 
 @functools.lru_cache(maxsize=None)
