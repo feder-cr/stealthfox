@@ -31,5 +31,16 @@
   "fix": "oss-invisible/playwright@b04ba0003e372192dc2562e7cbec412e6fe5734f",
   "pr": "oss-invisible/playwright#643",
   "added": "2026-12-07"
+ },
+ {
+  "test": "tests/test_ab_network.py::test_the_launch_line_is_bounded_on_its_own_clock",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the tree guard's test bounded the launch line's time (system clock, datetime.now) by a span of time.monotonic: on Windows the two clocks disagreed by 66 us over 3 s and the check failed with the guard right (wrapper #631, pytest windows-latest py3.11: 4.154169 <= 3.1541030406951904 + 1)",
+  "fix": "oss-invisible/playwright@8ebe593ba442e12067acbe88700da95ac76d35fe",
+  "pr": "oss-invisible/playwright#645",
+  "added": "2026-12-08"
  }
 ]
