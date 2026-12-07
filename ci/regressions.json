@@ -1,1 +1,24 @@
-[]
+[
+ {
+  "test": "tests/test_the_core_of_a_crash_is_read_by_gdb_after_a_failed_test.py::test_a_core_is_read_by_one_test_and_a_test_beside_it_never_deletes_it_unread",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the teardown of a passing e2e test deleted every core in the job's core folder unread, the core of a failing test of another xdist worker among them: run 47733526136 lost the stack of a browser that crashed at launch (core.pool.87315)",
+  "fix": "oss-invisible/playwright@7bbd1bd384c9bf53446e541593bdb962f6cefab3",
+  "pr": "oss-invisible/playwright#642",
+  "added": "2026-12-07"
+ },
+ {
+  "test": "tests/test_a_session_ends_before_the_next_test_starts.py::test_a_reaper_that_does_not_finish_leaves_what_the_process_was_doing_in_the_evidence",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "a session that did not end within 30 s of its close failed the test with the pids left and nothing of what they were doing: run 47733526136 kept no trace of the firefox.exe that did not exit",
+  "fix": "oss-invisible/playwright@7bbd1bd384c9bf53446e541593bdb962f6cefab3",
+  "pr": "oss-invisible/playwright#642",
+  "added": "2026-12-07"
+ }
+]
