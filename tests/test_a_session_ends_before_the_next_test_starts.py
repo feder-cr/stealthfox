@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -151,6 +152,34 @@ def test_a_reaper_that_does_not_finish_fails_the_session_with_the_reason(the_ses
     message = str(failure.value)
     assert "did not end within 0.3 s of its close" in message and "the reaper of its launch has not finished" in message, message
     assert the_session_before.process.poll() is None
+
+
+def test_a_reaper_that_does_not_finish_leaves_what_the_process_was_doing_in_the_evidence(the_session_before, monkeypatch, tmp_path):
+    """Run 47733526136 (playwright PR 626, Windows part 2): a session did not end within 30 s, `firefox.exe` was alive, and the test said its pid and nothing
+    else. Before the test fails, each process that is left is read where it is: a minidump on Windows, gdb's backtrace of every thread on Linux."""
+    import _hang_dumps  # here, not at the top: on the code before it (the proof on the parent) this test fails, and the file's other tests still run
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner"))
+    monkeypatch.setattr(_session_end, "ensure_ended", lambda token: ensure_ended(token, timeout=0.3))
+    monkeypatch.setattr(_session_end, "_left", lambda token: [(the_session_before.process.pid, "python.exe")])
+    with pytest.raises(pytest.fail.Exception) as failure:
+        with _a_session(EndingPlaywright):
+            pass
+    message = str(failure.value)
+    pid = the_session_before.process.pid
+    folder = _hang_dumps.evidence_folder()
+    assert "what they were doing, saved in %s" % folder in message, message
+    assert folder.parent == tmp_path / "runner" / "invpw-evidence" / "hangs", folder
+    if sys.platform == "win32":
+        dump = folder / ("%d-python.exe.dmp" % pid)
+        assert "pid %d: minidump %s" % (pid, dump.name) in message, message
+        assert dump.read_bytes()[:4] == b"MDMP", "not a minidump: %r" % dump.read_bytes()[:16]
+    elif shutil.which("gdb"):
+        text = folder / ("%d-python.exe.gdb.txt" % pid)
+        assert "pid %d: gdb exited" % pid in message and text.is_file(), message
+    else:
+        assert "pid %d: gdb is not installed" % pid in message, message
+    assert the_session_before.process.poll() is None, "reading the process ended it"
 
 
 def test_a_token_that_never_launched_is_nothing_to_wait_for():
