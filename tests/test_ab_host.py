@@ -29,7 +29,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ci_ab_host as host  # noqa: E402
 
-REAL_STOP_TRACE = getattr(host, "_stop_trace", None)  # ControlTraceW itself, for the one test that asks Windows
+REAL_STOP_TRACE = getattr(host, "_stop_trace", None)
+#: The pid the oracle runs under in these tests: above Linux's pid_max (4194304) and not a multiple of 4 (a Windows pid is), so no machine gives it
+#: to the test run and none of the fake processes below has it. The real pid of a run is the machine's choice (wrapper #645's round: 2764 on Linux,
+#: the pid of the fake pingsender).
+ORACLE_PID = 4194305
+
+
+@pytest.fixture(autouse=True)
+def the_oracle_runs_under_its_own_pid(monkeypatch):
+    monkeypatch.setattr(host, "_own_pid", lambda: ORACLE_PID, raising=False)  # ControlTraceW itself, for the one test that asks Windows
 
 
 @pytest.fixture(autouse=True)
@@ -829,7 +838,7 @@ class FakeTools:
                 return "<Event %s><System><EventRecordID>7</EventRecordID></System></Event>" % NS
             return "\n".join(self.tree)
         if tool == "tracerpt":
-            mine = [(os.getpid(), str(p)) for p in sorted(self.work.glob("canary-*")) if any(c in p.name for c in self.canaries)]
+            mine = [(ORACLE_PID, str(p)) for p in sorted(self.work.glob("canary-*")) if any(c in p.name for c in self.canaries)]
             text = etw_life(self.tree, self.files + mine) if self.session is None else "<Events>%s</Events>" % "".join(self.session + [etw_open(*m) for m in mine])
             Path(argv[argv.index("-o") + 1]).write_text(text, encoding="utf-8")
             Path(argv[argv.index("-summary") + 1]).write_text("Events Lost: 0\n", encoding="utf-8")
@@ -901,7 +910,7 @@ def a_finished_run(tmp_path, monkeypatch, tree, session):
 
 def a_pid_that_was_the_logman_of_the_oracle_and_then_a_pingsender():
     """Run 46058507264: pid 2764 was `logman query -ets` (before the root), then the `firefox --backgroundtask pingsender` of the tree."""
-    return ([etw_start(2764, os.getpid(), LOGMAN)] + [etw_open(2764, n) for n in LOGMAN_OPENS] + [etw_stop(2764, 0, "2026-11-26T10:00:01.0Z", "logman.exe")]
+    return ([etw_start(2764, ORACLE_PID, LOGMAN)] + [etw_open(2764, n) for n in LOGMAN_OPENS] + [etw_stop(2764, 0, "2026-11-26T10:00:01.0Z", "logman.exe")]
             + [etw_start(100, 1, FIREFOX), etw_open(100, XUL), etw_start(2764, 100, FIREFOX), etw_open(2764, XUL)])
 
 
@@ -913,9 +922,18 @@ def test_the_opens_of_a_logman_that_had_the_pid_of_a_pingsender_are_not_the_ping
     assert [(r["pid"], r["image"], r["tree"], r["opens"]) for r in got["lives"]["lives"] if r["pid"] == 2764] == [(2764, device_path(LOGMAN), False, 3), (2764, device_path(FIREFOX), True, 1)]
 
 
+def test_a_test_run_whose_pid_is_a_fake_process_of_the_tree_still_sees_only_that_process_s_opens(tmp_path, monkeypatch):
+    """Wrapper #645's round, Linux: pytest ran with pid 2764, the pid of the fake pingsender, and the canaries the oracle writes under its own pid were
+    counted as the pingsender's. The oracle's pid is ``_own_pid``; the tests run it under ORACLE_PID, so the machine's pid is never one of the tree's."""
+    monkeypatch.setattr(os, "getpid", lambda: 2764)
+    _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, LIFE_PINGSENDER], a_pid_that_was_the_logman_of_the_oracle_and_then_a_pingsender())
+    assert {n for p, n in got["files"] if p == 2764} == {XUL}, "the canaries of the oracle were counted as the pingsender's"
+    assert got["problems"] == []
+
+
 def test_the_opens_of_a_wevtutil_born_with_the_pid_of_a_finished_tab_are_not_the_tabs(tmp_path, monkeypatch):
     session = [etw_start(100, 1, FIREFOX), etw_open(100, XUL), etw_start(102, 100, FIREFOX), etw_open(102, XUL), etw_stop(102, 0, "2026-11-26T10:00:02.0Z", "firefox.exe"),
-               etw_start(102, os.getpid(), WEVTUTIL), etw_open(102, WEVTAPI)]
+               etw_start(102, ORACLE_PID, WEVTUTIL), etw_open(102, WEVTAPI)]
     _trace, got = a_finished_run(tmp_path, monkeypatch, [LIFE_ROOT, LIFE_TAB], session)
     assert {n for p, n in got["files"] if p == 102} == {XUL}
     assert got["problems"] == []
