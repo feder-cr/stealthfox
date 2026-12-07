@@ -16,7 +16,7 @@ A row:
 
     {"id": "D<n>", "bug": "<https://bugzilla.mozilla.org/show_bug.cgi?id=N, or empty until the bug is filed>",
      "firefox": {"from": "<major.minor>", "to": "<major.minor or major.*>"},
-     "signature": {"process": "<parent|tab|gpu|rdd|socket|utility|backgroundtask|...>", "phase": "startup|run|exit",
+     "signature": {"process": "<parent|tab|gpu|rdd|socket|utility|backgroundtask|...>", "phase": "startup|run|exit" or a list of them,
                    "thread": "<thread name, optional>", "frames": ["<top frame>", "..."], "reason": "<optional>"},
      "seen": "<owner>/<repo>/actions/runs/<digits>[/job/<digits>]", "why": "<one line>"}
 
@@ -178,8 +178,10 @@ def _signature_problems(sig: object, where: str) -> list[str]:
                          "declare the crashing thread's name or the top frames (an ordered prefix): the process and the phase alone match too much"))
     if "process" in sig and not _text(sig["process"]):
         out.append(_line(where, "signature field 'process' is empty or not one line", "write the process type, such as parent or gpu"))
-    if "phase" in sig and sig["phase"] not in PHASES:
-        out.append(_line(where, "signature field 'phase' is %r" % (sig["phase"],), "use one of %s" % ", ".join(PHASES)))
+    if "phase" in sig and not _phase_ok(sig["phase"]):
+        out.append(_line(where, "signature field 'phase' is %r" % (sig["phase"],),
+                         "use one of %s, or a list of two or more of them with no repeat (a process that ends by itself, such as a background task, "
+                         "can die at its own exit while the browser is in any phase)" % ", ".join(PHASES)))
     for key in ("thread", "reason"):
         if key in sig and not _text(sig[key]):
             out.append(_line(where, "signature field %r is empty or not one line" % key, "write the exact text, or remove the field"))
@@ -232,11 +234,21 @@ def _crash_problem(crash: object) -> "str | None":
     return None
 
 
+def _phase_ok(phase: object) -> bool:
+    """A phase of a signature: one of PHASES, or a list of two or more distinct ones."""
+    if isinstance(phase, str):
+        return phase in PHASES
+    return isinstance(phase, list) and len(phase) >= 2 and len(set(phase)) == len(phase) and all(isinstance(p, str) and p in PHASES for p in phase)
+
+
 def _equal(row: dict, crash: dict) -> bool:
     sig = row["signature"]
-    for key in ("process", "phase", "thread", "reason"):
+    for key in ("process", "thread", "reason"):
         if key in sig and sig[key] != crash.get(key):
             return False
+    phases = sig["phase"] if isinstance(sig["phase"], list) else [sig["phase"]]
+    if crash.get("phase") not in phases:
+        return False
     if "frames" in sig:
         frames = crash.get("frames", [])
         if frames[:len(sig["frames"])] != sig["frames"]:
