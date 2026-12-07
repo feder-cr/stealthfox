@@ -28,6 +28,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ci_ab_host as host  # noqa: E402
+
+REAL_STOP_TRACE = getattr(host, "_stop_trace", None)  # ControlTraceW itself, for the one test that asks Windows
+
+
+@pytest.fixture(autouse=True)
+def stop_through_the_fake_tools(monkeypatch):
+    """The stop of a session (ControlTraceW, in the oracle's process) goes to the `_tool` a test installs, as the command ["ControlTraceW", "stop", name]:
+    the fakes of a Windows machine keep its sessions."""
+    monkeypatch.setattr(host, "_stop_trace", lambda name: host._tool(["ControlTraceW", "stop", name]), raising=False)
 from _ab_host_declared import GFXTEST_ROW, gfxtest_rows  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -807,10 +816,10 @@ class FakeTools:
                 return logman_list(self.sessions)
             elif argv[1] == "query":  # the query of one session resolves the GUIDs of its providers through WMI: run 45257629988
                 raise host.TraceError("logman query failed with 0x80071068", 2147946600)
-            elif argv[1] == "stop":
-                if argv[2] not in self.sessions or argv[2] in self.stopped:
-                    raise host.TraceError("logman stop failed with 0x80071069", 2147946601)  # 4201, ERROR_WMI_INSTANCE_NOT_FOUND
-                self.stopped[argv[2]] = self.still_listed
+        if tool == "ControlTraceW" and argv[1] == "stop":
+            if argv[2] not in self.sessions or argv[2] in self.stopped:
+                raise host.TraceError("ControlTraceW stop of %s failed with 4201 (0x00001069)" % argv[2], 4201)  # ERROR_WMI_INSTANCE_NOT_FOUND
+            self.stopped[argv[2]] = self.still_listed
         if tool == "auditpol" and argv[1] == "/get":
             return "Machine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting\nM,System,Process Creation,{G},No Auditing,\n"
         if tool == "reg" and argv[1] == "query":
@@ -845,7 +854,7 @@ def test_the_windows_trace_turns_the_audit_on_before_the_session_and_puts_the_ma
     got = trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None)
     trace.cleanup()
     names = [(c[0], c[1]) for c in fake.calls]
-    order = [names.index(("auditpol", "/set")), names.index(("reg", "add")), names.index(("logman", "create")), names.index(("logman", "stop")),
+    order = [names.index(("auditpol", "/set")), names.index(("reg", "add")), names.index(("logman", "create")), names.index(("ControlTraceW", "stop")),
              names.index(("tracerpt", str(tmp_path / "files.etl")))]
     assert order == sorted(order)
     assert [c for c in fake.calls if c[:2] == ["auditpol", "/set"]][-1][-2:] == ["/success:disable", "/failure:disable"], "the audit is put back as it was"
@@ -1039,7 +1048,7 @@ def test_the_session_is_recording_when_the_last_start_canary_is_in_the_trace_eve
     trace, fake = a_windows_run(tmp_path, monkeypatch, TREE_FILES, canaries=("start3", "end"))
     got = trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None)
     assert got["problems"] == []
-    stop = next(i for i, c in enumerate(fake.calls) if c[:2] == ["logman", "stop"])
+    stop = next(i for i, c in enumerate(fake.calls) if c[:2] == ["ControlTraceW", "stop"])
     assert sum(1 for c in fake.calls[:stop] if c == ["logman", "query", "-ets"]) == 3, "a round trip to the list of the sessions before each canary"
     trace, _fake = a_windows_run(tmp_path, monkeypatch, TREE_FILES, canaries=("start1", "start2", "end"))
     problems = trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None)["problems"]
@@ -3839,10 +3848,10 @@ def test_a_stopped_session_that_is_still_listed_is_waited_for_and_then_the_launc
     trace.start()
     got = trace.finish({100}, alive=lambda pid: False, sleep=clock.sleep, now=clock.now)
     names = [c[:2] for c in fake.calls]
-    after_stop = [c for c in fake.calls[names.index(["logman", "stop"]):] if c == ["logman", "query", "-ets"]]
+    after_stop = [c for c in fake.calls[names.index(["ControlTraceW", "stop"]):] if c == ["logman", "query", "-ets"]]
     assert got["problems"] == [] and len(after_stop) == 3, "listed for two reads, gone at the third"
     assert trace.name not in fake.sessions and trace.session is False
-    assert names.index(["logman", "stop"]) < max(i for i, c in enumerate(fake.calls) if c == ["logman", "query", "-ets"]) < names.index(["tracerpt", str(tmp_path / "files.etl")])
+    assert names.index(["ControlTraceW", "stop"]) < max(i for i, c in enumerate(fake.calls) if c == ["logman", "query", "-ets"]) < names.index(["tracerpt", str(tmp_path / "files.etl")])
 
 
 def test_a_stopped_session_that_never_leaves_the_list_is_an_error_after_the_guard(tmp_path, monkeypatch):
@@ -3850,7 +3859,7 @@ def test_a_stopped_session_that_never_leaves_the_list_is_an_error_after_the_guar
     monkeypatch.setattr(host, "_tool", fake)
     trace, clock = host.WindowsTrace(tmp_path), Clock()
     trace.start()
-    with pytest.raises(host.TraceError, match="is still in the list of `logman query -ets` 2 s after `logman stop`"):
+    with pytest.raises(host.TraceError, match="is still in the list of `logman query -ets` 2 s after the stop"):
         trace.finish({100}, alive=lambda pid: False, sleep=clock.sleep, now=clock.now, gone_limit=2.0)
     assert clock.t >= 2.0 and trace.session is True, "the session is not taken for closed"
     assert not any(c[:1] == ["tracerpt"] for c in fake.calls)
@@ -3861,7 +3870,7 @@ def test_a_stop_that_fails_because_the_session_is_gone_is_not_an_error_when_the_
     monkeypatch.setattr(host, "_tool", fake)
     trace = host.WindowsTrace(tmp_path)
     trace.start()
-    fake.sessions.clear()  # the session ended by itself: `logman stop` says 4201
+    fake.sessions.clear()  # the session ended by itself: the stop says 4201
     assert trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None, now=Clock().now)["exited"]["exited"] is True
 
 
@@ -3869,8 +3878,8 @@ def test_a_stop_that_fails_while_the_session_is_still_listed_is_an_error(tmp_pat
     fake = FakeTools(tmp_path, TREE, TREE_FILES)
 
     def refusing(argv, timeout=300.0):
-        if argv[:2] == ["logman", "stop"]:
-            raise host.TraceError("logman stop failed with 0x80070005: Access is denied.", 5)
+        if argv[:2] == ["ControlTraceW", "stop"]:
+            raise host.TraceError("ControlTraceW stop of %s failed with 5 (0x00000005): Access is denied." % argv[2], 5)
         return fake(argv, timeout)
 
     monkeypatch.setattr(host, "_tool", refusing)
@@ -3878,6 +3887,41 @@ def test_a_stop_that_fails_while_the_session_is_still_listed_is_an_error(tmp_pat
     trace.start()
     with pytest.raises(host.TraceError, match="Access is denied"):
         trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None)
+
+
+def test_a_session_whose_providers_wmi_cannot_resolve_is_stopped_by_etw_and_not_by_logman(tmp_path, monkeypatch):
+    """Candidate 47691111689, the A/A control of Windows: `logman stop` failed with 0x80071068 (ERROR_WMI_GUID_NOT_FOUND) with the session still running,
+    and the launch was red. The stop asks ETW alone (ControlTraceW), so a machine whose WMI cannot resolve the providers' GUIDs stops the session."""
+    fake = FakeTools(tmp_path, TREE, TREE_FILES)
+
+    def wmi_broken(argv, timeout=300.0):
+        if argv[:2] == ["logman", "stop"]:
+            fake.calls.append(list(argv))
+            raise host.TraceError("logman stop %s -ets failed with 0x80071068 (2147946600): The GUID passed was not recognized as valid by a WMI data provider."
+                                  % argv[2], 2147946600)
+        return fake(argv, timeout)
+
+    monkeypatch.setattr(host, "_tool", wmi_broken)
+    trace = host.WindowsTrace(tmp_path)
+    trace.start()
+    got = trace.finish({100}, alive=lambda pid: False, sleep=lambda s: None, now=Clock().now)
+    assert got["problems"] == [] and trace.name not in fake.sessions and trace.session is False
+    assert not any(c[:2] == ["logman", "stop"] for c in fake.calls) and ["ControlTraceW", "stop", trace.name] in fake.calls
+
+
+def test_the_stop_buffer_is_event_trace_properties_with_its_size_and_the_offsets_of_the_two_names():
+    import struct
+
+    buf = host.etw_stop_buffer()
+    head = struct.calcsize("<" + "".join(f for _, f in host.ETW_PROPERTIES))
+    assert head == 120, "EVENT_TRACE_PROPERTIES of 64-bit Windows: a WNODE_HEADER of 48 bytes, then 72"
+    assert len(buf) == head + 2 * host.ETW_NAME_CHARS * 2 and struct.unpack_from("<I", buf, 0) == (len(buf),)
+    assert struct.unpack_from("<II", buf, 112) == (head + host.ETW_NAME_CHARS * 2, head), "LogFileNameOffset, then LoggerNameOffset"
+    assert not any(buf[4:112]) and not any(buf[head:])
+    if sys.platform == "win32":  # Windows itself: a session that is not there is 4201, said with its code
+        with pytest.raises(host.TraceError) as err:
+            REAL_STOP_TRACE("abhost-no-such-session-%d" % os.getpid())
+        assert err.value.code == 4201 and "0x00001069" in str(err.value) and not err.value.access_denied
 
 
 def test_the_cleanup_of_a_launch_also_waits_for_its_session_to_leave_the_list(tmp_path, monkeypatch):
@@ -3969,7 +4013,7 @@ def test_a_read_of_the_list_that_fails_after_stop_is_read_again_until_the_sessio
     trace2 = host.WindowsTrace(tmp_path)
     trace2.start()
     fake.list_failures = 10 ** 9
-    with pytest.raises(host.TraceError, match="could not be read in 1 s after `logman stop`, the last error: logman query -ets failed with 0x80071068"):
+    with pytest.raises(host.TraceError, match="could not be read in 1 s after the stop, the last error: logman query -ets failed with 0x80071068"):
         trace2._stop_session(clock.sleep, clock.now, 1.0)
 
 
