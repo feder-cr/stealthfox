@@ -407,7 +407,7 @@
   "os": [
    "linux"
   ],
-  "min_tests": 4810,
+  "min_tests": 4824,
   "exact": true,
   "tests": [
    "tests/test_a_162_message_is_read_like_a_161_one.py",
@@ -593,6 +593,7 @@
    "tests/test_the_close_loop_verdicts_see_the_defects.py",
    "tests/test_the_close_loop_watcher_reads_no_source_files.py",
    "tests/test_the_consecutive_port_tests_run_serially.py",
+   "tests/test_the_content_process_watch_tells_an_exit_from_a_lost_message.py",
    "tests/test_the_core_of_a_crash_is_read_by_gdb_after_a_failed_test.py",
    "tests/test_the_doh_e2e_launch_on_a_virtual_display.py",
    "tests/test_the_drag_twin_records_every_event_the_page_reads.py",
@@ -713,7 +714,7 @@
   "os": [
    "windows"
   ],
-  "min_tests": 4822,
+  "min_tests": 4836,
   "exact": true,
   "tests": [
    "tests/test_a_162_message_is_read_like_a_161_one.py",
@@ -901,6 +902,7 @@
    "tests/test_the_close_loop_verdicts_see_the_defects.py",
    "tests/test_the_close_loop_watcher_reads_no_source_files.py",
    "tests/test_the_consecutive_port_tests_run_serially.py",
+   "tests/test_the_content_process_watch_tells_an_exit_from_a_lost_message.py",
    "tests/test_the_core_of_a_crash_is_read_by_gdb_after_a_failed_test.py",
    "tests/test_the_doh_e2e_launch_on_a_virtual_display.py",
    "tests/test_the_drag_twin_records_every_event_the_page_reads.py",
