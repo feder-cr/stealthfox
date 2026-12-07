@@ -8,11 +8,14 @@
     },
     "signature": {
       "process": "backgroundtask",
-      "phase": "exit",
+      "phase": [
+        "run",
+        "exit"
+      ],
       "thread": "FSBroker",
       "reason": "MOZ_CRASH(mozilla::detail::MutexImpl::mutexLock: pthread_mutex_lock failed)"
     },
     "seen": "oss-invisible/firefox_antidetect_patch/actions/runs/46539190316/job/142310624770",
-    "why": "at the exit of a -backgroundtask process the FSBroker thread unregisters from the profiler after the static destructors ran and locks a destroyed mutex"
+    "why": "at the exit of a -backgroundtask process the FSBroker thread unregisters from the profiler after the static destructors ran and locks a destroyed mutex; the background task ends by itself, so the oracle, which dates a core against the browser's close, sees it in run as well as in exit (run 47700941455)"
   }
 ]
