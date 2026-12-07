@@ -33,12 +33,12 @@
   "added": "2026-12-07"
  },
  {
-  "test": "tests/test_the_workflows_extract_tar_with_force_local.py::test_every_tar_that_extracts_in_a_workflow_says_force_local",
+  "test": "tests/test_a_tar_in_a_workflow_is_given_no_path.py::test_a_tar_that_extracts_in_a_workflow_is_given_no_path",
   "os": [
    "linux",
    "windows"
   ],
-  "defect": "the unit job extracted main's fragments of ci/required-suites.d with tar -x -C \"$RUNNER_TEMP/...\": on Windows GNU tar read D:\\a\\_temp as host D and failed with Cannot open, so every pull request's Windows unit job was red (wrapper #645's round)",
+  "defect": "the unit job extracted main's fragments of ci/required-suites.d with tar -x -C \"$RUNNER_TEMP/...\": on Windows RUNNER_TEMP is D:\\a\\_temp and tar could not open it as its directory, with or without --force-local, so every pull request's Windows unit job was red (wrapper #645's and #646's rounds); tar now extracts from stdin in the folder bash's cd entered",
   "fix": "oss-invisible/playwright@6ea395837d3a4848788c8ba5385bcb514cb6b6bc",
   "pr": "oss-invisible/playwright#646",
   "added": "2026-12-08"

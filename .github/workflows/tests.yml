@@ -370,8 +370,9 @@ jobs:
           # folder nothing is copied: the judge of main does not know it yet (and once it does, a list with no folder is red there).
           if git cat-file -e origin/main:ci/required-suites.d; then
             mkdir -p "$RUNNER_TEMP/main-fragments"
-            # --force-local: GNU tar reads "D:\a\_temp/..." (Windows' RUNNER_TEMP) as host "D", path "\a\_temp/..." (wrapper #645's round: "Cannot open")
-            git archive origin/main ci/required-suites.d | tar --force-local -x -C "$RUNNER_TEMP/main-fragments"
+            # tar is given no path: on Windows RUNNER_TEMP is D:\a\_temp, which tar cannot open as its -C directory, with or without --force-local
+            # (wrapper #645's and #646's rounds: "Cannot open"); bash's cd takes it, and tar extracts the archive from its stdin where it stands.
+            git archive origin/main ci/required-suites.d | (cd "$RUNNER_TEMP/main-fragments" && tar -x)
             mv "$RUNNER_TEMP/main-fragments/ci/required-suites.d" "$RUNNER_TEMP/main/required-suites.d"
           fi
           python "$RUNNER_TEMP/main/ci_verdict.py" judge --required ci/required-suites.json --suite "wrapper.unit.all.$SUITE_OS" --os "$SUITE_OS" --junit "$RUNNER_TEMP/unit-junit.xml" --binary "$(python -c 'import sys; print(sys.executable)')" --main-required "$RUNNER_TEMP/main/required-suites.json"
