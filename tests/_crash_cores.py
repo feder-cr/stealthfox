@@ -10,8 +10,13 @@ code wanted from a bad access. The core can: `gMozCrashReason` says the reason o
   `$INVPW_CORE_DIR` and install gdb.
 * `after_the_report(nodeid, when, failed)`: tests/conftest.py calls it after each phase of every test (`pytest_runtest_makereport`). When `$INVPW_CORE_DIR` is set:
   after a phase that FAILED, every `core*` there is read by gdb into `<evidence>/cores/<nodeid>/<core>.gdb.txt` and deleted, and `notes.txt` says what was found
-  (no core included); after the teardown of a test that did not fail, the cores left are deleted and listed in `<evidence>/cores/after-passing-tests.txt` (a crash
-  in a passing test is information too). `<evidence>` is `$RUNNER_TEMP/invpw-evidence`, the folder the e2e jobs upload.
+  (no core included); after the teardown of a test that did not fail, the cores left are read the same way into `<evidence>/cores/after-passing/<nodeid>/`,
+  deleted, and listed in `<evidence>/cores/after-passing-tests.txt` (a crash in a passing test is information too). `<evidence>` is
+  `$RUNNER_TEMP/invpw-evidence`, the folder the e2e jobs upload.
+* ONE TEST READS A CORE. The cores are one folder for every xdist worker of the job. A test takes a core first by renaming it (`claimed.<pid>.<core>`, one
+  atomic rename: of two tests that see it, one only gets it), and only then reads and deletes it; the other test notes that the core was taken. Before,
+  a passing test beside a failing one deleted the cores it saw unread, the failing test's own among them: in run 47733526136 (playwright PR 626, Linux
+  part 1) the bare launch's browser crashed in a thread `pool`, and gdb found `core.pool.87315` gone while it opened it.
 * `gdb_text(core, into)`: the one gdb path of the tests: the executable is the one the core's header names (else `$INVPW_BINARY_PATH`), and the text holds the
   backtrace of every thread, their names, the signal's address, `gMozCrashReason`, the registers, the shared libraries with their addresses and build ids, and the
   mappings. Only the text is kept: a core of the engine is hundreds of MB.
@@ -33,6 +38,10 @@ from pathlib import Path
 EVIDENCE_FOLDER = "invpw-evidence"
 CORES = "cores"
 AFTER_PASSING = "after-passing-tests.txt"
+#: The folder under `<evidence>/cores` of gdb's text of the cores that tests which did not fail took.
+AFTER_PASSING_FOLDER = "after-passing"
+#: The prefix of a core a test has taken (renamed): `core*` no longer matches it, so no other test sees it.
+CLAIMED = "claimed."
 #: How long gdb may take to read a core of the engine, and to read its header only.
 GDB_TIMEOUT_S = 600
 HEADER_TIMEOUT_S = 120
@@ -118,24 +127,37 @@ def executable_of(core, command):
     return None, "none (the header names %r)" % (named,)
 
 
-def gdb_text(core, into):
-    """gdb's text of `core` in `into/<core>.gdb.txt`. One line saying what was done. Does not delete the core."""
+def claim(core):
+    """`core` renamed to `claimed.<pid>.<name>` in its folder, one atomic rename: of two tests (two workers) that see it, one only gets it.
+    -> the path of the taken core, or None when another test took it first."""
+    taken = core.with_name("%s%d.%s" % (CLAIMED, os.getpid(), core.name))
+    try:
+        os.rename(str(core), str(taken))
+    except OSError:
+        return None
+    return taken
+
+
+def gdb_text(core, into, name=None):
+    """gdb's text of `core` in `into/<name>.gdb.txt` (`name`: the core's name before it was taken; its own name by default). One line saying what was done.
+    Does not delete the core."""
+    name = name or core.name
     command = gdb()
     size = core.stat().st_size
     if command is None:
-        return "core %s (%d bytes, kernel.core_pattern %r) but gdb is not installed" % (core.name, size, core_pattern())
+        return "core %s (%d bytes, kernel.core_pattern %r) but gdb is not installed" % (name, size, core_pattern())
     exe, how = executable_of(core, command)
     argv = command + ["-batch", "-nx"]
     for line in GDB_COMMANDS:
         argv += ["-ex", line]
     argv += ([exe] if exe else []) + ["-c", str(core)]
-    target = into / (core.name + ".gdb.txt")
+    target = into / (name + ".gdb.txt")
     try:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=GDB_TIMEOUT_S)
         target.write_bytes(("executable: %s (%s)\n\n" % (exe, how)).encode("utf-8") + done.stdout)
-        return "core %s (%d bytes): gdb exited %d, %d bytes of text in %s; executable %s" % (core.name, size, done.returncode, len(done.stdout), target.name, how)
+        return "core %s (%d bytes): gdb exited %d, %d bytes of text in %s; executable %s" % (name, size, done.returncode, len(done.stdout), target.name, how)
     except Exception as exc:
-        return "core %s (%d bytes): gdb failed: %r" % (core.name, size, exc)
+        return "core %s (%d bytes): gdb failed: %r" % (name, size, exc)
 
 
 def after_the_report(nodeid, when, failed):
@@ -156,19 +178,31 @@ def after_the_report(nodeid, when, failed):
             if not cores:
                 notes.append("no core file in %s" % where)
             for core in cores:
-                notes.append(gdb_text(core, into))
+                taken = claim(core)
+                if taken is None:
+                    notes.append("core %s: taken by another test of the job before this one (a worker beside it): its text is in that test's folder or under %s/"
+                                 % (core.name, AFTER_PASSING_FOLDER))
+                    continue
+                notes.append(gdb_text(taken, into, core.name))
+                with contextlib.suppress(OSError):
+                    taken.unlink()
             with open(str(into / "notes.txt"), "a", encoding="utf-8") as sink:
                 sink.write("\n".join(notes) + "\n")
         elif when == "teardown" and cores:
             root = evidence_root()
-            root.mkdir(parents=True, exist_ok=True)
-            with open(str(root / AFTER_PASSING), "a", encoding="utf-8") as sink:
-                for core in cores:
-                    sink.write("%s\t%s\t%d bytes (deleted, not read)\n" % (nodeid, core.name, core.stat().st_size))
-        else:
-            return
-        for core in cores:
-            with contextlib.suppress(OSError):
-                core.unlink()
+            into = root / AFTER_PASSING_FOLDER / folder_name(nodeid)
+            lines = []
+            for core in cores:
+                taken = claim(core)
+                if taken is None:
+                    continue
+                into.mkdir(parents=True, exist_ok=True)
+                lines.append("%s\t%s\n" % (nodeid, gdb_text(taken, into, core.name)))
+                with contextlib.suppress(OSError):
+                    taken.unlink()
+            if lines:
+                root.mkdir(parents=True, exist_ok=True)
+                with open(str(root / AFTER_PASSING), "a", encoding="utf-8") as sink:
+                    sink.writelines(lines)
     except Exception:  # the evidence is best effort: the test's own outcome is what counts
         pass
