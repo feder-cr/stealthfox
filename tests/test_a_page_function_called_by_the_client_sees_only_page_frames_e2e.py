@@ -322,17 +322,29 @@ def test_a_violation_the_clients_evaluate_causes_does_not_name_a_location_of_the
         def violations():
             return page.evaluate("() => window.__violations.slice()")
 
-        assert wait_until(lambda: len(violations()) >= 1, DEADLINE, lambda: page.wait_for_timeout(50)), (
-            "the violation the page itself causes was never recorded (after %.0f s)" % DEADLINE)
-        control = violations()[0]
-        assert control["file"].endswith("/csp.js"), "the control (a violation caused by the page's own script) reported the file %r, not the page's script" % control["file"]
+        def blocked(name):
+            return [v for v in violations() if name in v["blocked"]]
+
+        # Each violation is found by what it blocked, never by its place in the list: the browser's own load of /favicon.ico is reported to the
+        # page too, from a privileged module (sourceFile "resource"), a few milliseconds from the page's own, in either order (retail Firefox 159.0
+        # on Windows, ten launches: RetailCaptures notes/csp-favicon.md, run 47702941223; ours heard the favicon's first in run 47695697638).
+        assert wait_until(lambda: blocked("by-the-page"), DEADLINE, lambda: page.wait_for_timeout(50)), (
+            "the violation the page itself causes was never recorded (after %.0f s): %r" % (DEADLINE, violations()))
+        control = blocked("by-the-page")[0]
+        assert control["file"].endswith("/csp.js"), "the control (a violation caused by the page's own script) reported the file %r, not the page's script (every violation: %r)" % (
+            control["file"], violations())
         page.evaluate("() => { const i = document.createElement('img'); i.src = '/by-evaluate.png'; document.body.appendChild(i); }")
-        assert wait_until(lambda: len(violations()) >= 2, DEADLINE, lambda: page.wait_for_timeout(50)), (
+        assert wait_until(lambda: blocked("by-evaluate"), DEADLINE, lambda: page.wait_for_timeout(50)), (
             "the violation the client's evaluate causes was never recorded (after %.0f s): %r" % (DEADLINE, violations()))
-        seen = violations()[1]
+        every = violations()
     finally:
         context.close()
-    assert "by-evaluate" in seen["blocked"], "the second violation was not the evaluate's: %r" % seen
+    ours = [v for v in every if "by-evaluate" in v["blocked"]]
+    assert len(ours) == 1, "the client's evaluate caused %d violations, not one: %r" % (len(ours), every)
+    seen = ours[0]
+    others = [v for v in every if "by-evaluate" not in v["blocked"] and "by-the-page" not in v["blocked"]]
+    assert all(v["blocked"].endswith("/favicon.ico") and v["file"] == "resource" for v in others), (
+        "a violation that is neither the page's nor the evaluate's is not the browser's favicon load as retail reports it (blocked /favicon.ico, sourceFile resource): %r" % others)
     marks = _world_marks(seen["file"])
     assert not marks, "the violation caused by the client's evaluate reported sourceFile %r (line %r, column %r), which names the client's world (%r)" % (
         seen["file"], seen["line"], seen["column"], marks)
