@@ -31,5 +31,38 @@
   "fix": "oss-invisible/playwright@b04ba0003e372192dc2562e7cbec412e6fe5734f",
   "pr": "oss-invisible/playwright#643",
   "added": "2026-12-07"
+ },
+ {
+  "test": "tests/test_a_tar_in_a_workflow_is_given_no_path.py::test_a_tar_that_extracts_in_a_workflow_is_given_no_path",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the unit job extracted main's fragments of ci/required-suites.d with tar -x -C \"$RUNNER_TEMP/...\": on Windows RUNNER_TEMP is D:\\a\\_temp and tar could not open it as its directory, with or without --force-local, so every pull request's Windows unit job was red (wrapper #645's and #646's rounds); tar now extracts from stdin in the folder bash's cd entered",
+  "fix": "oss-invisible/playwright@6ea395837d3a4848788c8ba5385bcb514cb6b6bc",
+  "pr": "oss-invisible/playwright#646",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_ab_host.py::test_a_test_run_whose_pid_is_a_fake_process_of_the_tree_still_sees_only_that_process_s_opens",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the host oracle tells its own canaries by os.getpid(); the tests' fake pingsender has pid 2764, and when pytest ran with pid 2764 (wrapper #645's round, Linux) the canaries were counted as the pingsender's and two tests were red",
+  "fix": "oss-invisible/playwright@6ea395837d3a4848788c8ba5385bcb514cb6b6bc",
+  "pr": "oss-invisible/playwright#646",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_ab_network.py::test_the_launch_line_is_bounded_on_its_own_clock",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the tree guard's test bounded the launch line's time (system clock, datetime.now) by a span of time.monotonic: on Windows the two clocks disagreed by 66 us over 3 s and the check failed with the guard right (wrapper #631, pytest windows-latest py3.11: 4.154169 <= 3.1541030406951904 + 1)",
+  "fix": "oss-invisible/playwright@8ebe593ba442e12067acbe88700da95ac76d35fe",
+  "pr": "oss-invisible/playwright#645",
+  "added": "2026-12-08"
  }
 ]
