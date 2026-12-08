@@ -64,5 +64,16 @@
   "fix": "oss-invisible/playwright@8ebe593ba442e12067acbe88700da95ac76d35fe",
   "pr": "oss-invisible/playwright#645",
   "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_a_context_route_leaves_the_cache_on_e2e.py::test_a_page_under_a_context_route_asks_the_network_what_an_unrouted_page_asks",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "a context route sent Browser.setCacheDisabled, as Playwright does: every request of a page that existed when the route was set reached the server with Pragma: no-cache and Cache-Control: no-cache, the document and each resource, at every load, and nothing came from the cache (measured on the published 0.62.0, 2026-12-08); a Firefox sends those headers only for a forced reload",
+  "fix": "oss-invisible/playwright@bb41402763990dc02c1fff5aca8b6d97fa23b441",
+  "pr": "oss-invisible/playwright#649",
+  "added": "2026-12-08"
  }
 ]
