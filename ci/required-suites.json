@@ -407,7 +407,7 @@
   "os": [
    "linux"
   ],
-  "min_tests": 4824,
+  "min_tests": 4821,
   "exact": true,
   "tests": [
    "tests/test_a_162_message_is_read_like_a_161_one.py",
@@ -417,7 +417,7 @@
    "tests/test_a_closed_pipe_is_a_closed_target.py",
    "tests/test_a_commit_at_any_point_of_the_hand_over_reaches_the_client_once.py",
    "tests/test_a_context_proxy_carries_its_measured_udp_exit.py",
-   "tests/test_a_context_route_disables_the_cache.py",
+   "tests/test_a_context_route_leaves_the_cache_on.py",
    "tests/test_a_detached_frame_answers_detached.py",
    "tests/test_a_dialog_is_a_protocol_object.py",
    "tests/test_a_dialog_is_answered_after_a_pause.py",
@@ -716,7 +716,7 @@
   "os": [
    "windows"
   ],
-  "min_tests": 4836,
+  "min_tests": 4833,
   "exact": true,
   "tests": [
    "tests/test_a_162_message_is_read_like_a_161_one.py",
@@ -726,7 +726,7 @@
    "tests/test_a_closed_pipe_is_a_closed_target.py",
    "tests/test_a_commit_at_any_point_of_the_hand_over_reaches_the_client_once.py",
    "tests/test_a_context_proxy_carries_its_measured_udp_exit.py",
-   "tests/test_a_context_route_disables_the_cache.py",
+   "tests/test_a_context_route_leaves_the_cache_on.py",
    "tests/test_a_detached_frame_answers_detached.py",
    "tests/test_a_dialog_is_a_protocol_object.py",
    "tests/test_a_dialog_is_answered_after_a_pause.py",
@@ -1154,6 +1154,7 @@
    "tests/test_a_click_under_the_login_autocomplete_list_reaches_the_page_e2e.py",
    "tests/test_a_click_waits_for_the_navigation_it_plans_e2e.py",
    "tests/test_a_context_init_script_runs_once_e2e.py",
+   "tests/test_a_context_route_leaves_the_cache_on_e2e.py",
    "tests/test_a_drag_keeps_its_buttons_pressed_e2e.py",
    "tests/test_a_field_is_typed_after_a_pause.py",
    "tests/test_a_goto_to_a_response_with_no_document_ends_e2e.py",
@@ -1400,6 +1401,7 @@
   "exact": true,
   "tests": [
    "tests/test_a_click_under_the_login_autocomplete_list_reaches_the_page_e2e.py",
+   "tests/test_a_context_route_leaves_the_cache_on_e2e.py",
    "tests/test_a_file_chooser_reaches_every_client_e2e.py",
    "tests/test_a_goto_to_a_response_with_no_document_ends_e2e.py",
    "tests/test_a_latin_letter_on_a_cyrillic_persona_e2e.py",
