@@ -5510,12 +5510,15 @@ class BrowserContextDispatcher(Dispatcher):
             self.browser.require_interception("context.route()")
         self._browser_send("Browser.setRequestInterception",
                            {"enabled": wanted})
-        # ⛔ THE CACHE GOES OFF WITH THE FIRST ROUTE AND BACK ON WITH THE LAST,
-        # as upstream does: `ffBrowser.ts` `doUpdateRequestInterception` sends
-        # `Browser.setCacheDisabled` with the same flag, for the same context.
-        # Without it a routed session fills the engine's cache2 on disk.
-        self._browser_send("Browser.setCacheDisabled",
-                           {"cacheDisabled": wanted})
+        # ⛔ THE CACHE STAYS ON UNDER A ROUTE. Upstream sends
+        # `Browser.setCacheDisabled` with the same flag (`ffBrowser.ts`
+        # `doUpdateRequestInterception`); this server does not, and that is
+        # deliberate. With the cache off the engine loads every request of the
+        # context's pages with LOAD_BYPASS_CACHE, and a server reads it:
+        # `Pragma: no-cache` and `Cache-Control: no-cache` on the document and
+        # on each of its resources, at every load. A Firefox sends those only
+        # for a forced reload. A routed page asks the network what an
+        # unrouted one asks, and keeps what it would keep.
         self.intercepting = wanted
         return None
 
