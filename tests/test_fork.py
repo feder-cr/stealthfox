@@ -111,8 +111,8 @@ def test_the_apache_licence_the_fork_still_owes_is_shipped():
     ThirdPartyNotices.txt}`. Those went with the code they covered, and the
     obligation did NOT go with them: `_pw/` is still Playwright's Python
     client, still carries Microsoft's copyright headers, and is still
-    redistributed - which is why `pyproject.toml` still says
-    `MIT AND Apache-2.0`.
+    redistributed - which is why `pyproject.toml` still names `Apache-2.0`
+    beside our own license.
     """
     root = pathlib.Path(__file__).resolve().parent.parent
     licence = root / "src" / "invisible_playwright" / "_pw" / "LICENSE"

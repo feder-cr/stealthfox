@@ -362,7 +362,7 @@ spoofed browser is usually caught. Source:
 
 ## License
 
-MIT - see [LICENSE](https://github.com/oss-invisible/playwright/blob/main/LICENSE). The patched Firefox binary is distributed under the MPL-2.0 (Firefox upstream license). The C++ patches against mozilla-central that produce that binary are at [oss-invisible/firefox_antidetect_patch](https://github.com/oss-invisible/firefox_antidetect_patch).
+PolyForm Noncommercial 1.0.0 - see [LICENSE](https://github.com/oss-invisible/playwright/blob/main/LICENSE). Personal use, research and other noncommercial use are free. For a commercial use, write to the contact address in SECURITY.md (https://github.com/oss-invisible/playwright/blob/main/SECURITY.md) first: if no terms are asked within 30 days, that message is a free license for the use it describes (the section "Additional permission: commercial use" of LICENSE). Releases up to 0.62.0 keep the MIT License ([LICENSE-MIT](https://github.com/oss-invisible/playwright/blob/main/LICENSE-MIT)). The patched Firefox binary is distributed under the MPL-2.0 (Firefox upstream license). The C++ patches against mozilla-central that produce that binary are at [oss-invisible/firefox_antidetect_patch](https://github.com/oss-invisible/firefox_antidetect_patch).
 
 ---
 
@@ -379,7 +379,7 @@ This project is for educational purposes only. It is provided as-is, with no war
 
 <p align="center">
   <a href="https://github.com/oss-invisible/playwright/actions/workflows/tests.yml"><img src="https://github.com/oss-invisible/playwright/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
-  <a href="https://github.com/oss-invisible/playwright/blob/main/LICENSE"><img src="https://raw.githubusercontent.com/oss-invisible/playwright/main/docs/badges/license.svg" alt="License: MIT"></a>
+  <a href="https://github.com/oss-invisible/playwright/blob/main/LICENSE"><img src="https://raw.githubusercontent.com/oss-invisible/playwright/main/docs/badges/license.svg" alt="License: PolyForm Noncommercial"></a>
   <a href="https://www.python.org/downloads/"><img src="https://raw.githubusercontent.com/oss-invisible/playwright/main/docs/badges/python.svg" alt="Python 3.11+"></a>
   <a href="https://github.com/oss-invisible/firefox_antidetect_patch/releases"><img src="https://raw.githubusercontent.com/oss-invisible/playwright/main/docs/badges/firefox.svg" alt="Firefox 159.0"></a>
 </p>
