@@ -190,6 +190,11 @@ jobs:
       - name: The GeoIP database (made by the repository, same bytes every run)
         shell: bash
         run: python scripts/ci_lab_geoip.py build
+      # The signed add-on of the e2e of an add-on redirect (playwright issue #644): downloaded by the lab, never by a test, refused unless it has the
+      # sha256 of ci/addon-redirect.pin.json; INVPW_LAB_ADDON_XPI reaches every later step of the job.
+      - name: The add-on of the redirect e2e (pinned by sha256)
+        shell: bash
+        run: python scripts/ci_lab_addon.py fetch
 
       # test_release_e2e.py and test_upgrade_e2e.py (pip, uv, PyPI, the GitHub release) are NOT in this run or in the Windows legs below: tests/conftest.py leaves
       # them out of every run that does not name their file, and user-install.yml (the round after the publication) names it. tests/_post_publication.py.
@@ -567,6 +572,10 @@ jobs:
       # The GeoIP database made by the repository, as on the Linux run (no download, the same bytes every run).
       - name: The GeoIP database (made by the repository, same bytes every run)
         run: python scripts/ci_lab_geoip.py build
+      # The signed add-on of the e2e of an add-on redirect, as on the Linux run (pinned by sha256, never downloaded by a test).
+      - name: The add-on of the redirect e2e (pinned by sha256)
+        shell: bash
+        run: python scripts/ci_lab_addon.py fetch
       # The files of the part are the rows `wrapper.e2e.suite.windows.N` of ci/required-suites.json (files, and node ids where a file has tests that skip on
       # Windows or run in another suite): the same list the gate of the candidate runs on the engine under test, so what is measured here and there is one
       # partition. tests/test_the_e2e_suite_is_accounted_for.py holds it whole, and the suites declared `linux_only` are left out of it by name.

@@ -1,0 +1,8 @@
+{
+  "comment": "The signed add-on the e2e of playwright issue #644 installs: uBO Lite, whose declarativeNetRequest rules redirect a request to a resource the add-on bundles (a moz-extension:// channel the redirect arrives on). The engine loads only signed add-ons, as retail does, so the test cannot make its own. scripts/ci_lab_addon.py fetch downloads it from the release below, refuses it unless it has this sha256 and size, and exports INVPW_LAB_ADDON_XPI; the test reads the variable and is red without it. The add-on is GPL-3.0 and is not stored in this repository; its source is the release's repository.",
+  "url": "https://github.com/uBlockOrigin/uBOL-home/releases/download/2026.1127.1828/uBOLite_2026.1127.1828.firefox.signed.xpi",
+  "sha256": "05e7f89aae0d09e1a84d0db44fc6c252a941e6f7e840f6a27e60e03a1609ee49",
+  "bytes": 9451535,
+  "source": "https://github.com/uBlockOrigin/uBOL-home",
+  "license": "GPL-3.0"
+}
