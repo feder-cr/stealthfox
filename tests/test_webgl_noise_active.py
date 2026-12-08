@@ -258,13 +258,15 @@ _CAPTURE_START_JS = "() => {" + _SCENE_JS + """
   const v = document.createElement('video');
   v.muted = true; v.autoplay = true; v.srcObject = stream;
   document.body.appendChild(v);
-  window.__video = v; window.__track = stream.getVideoTracks()[0]; window.__frame = null;
+  window.__video = v; window.__stream = stream; window.__frame = null;
   v.play().catch(() => {});
   return true;
 }"""
 
 #: One look at the video: when it holds a frame with something on it, copy it through a 2D canvas (which reads as
-#: drawn) and say so; otherwise ask the track for a frame again.
+#: drawn) and say so; otherwise ask for a frame again. Firefox has `requestFrame` on the STREAM (CanvasCaptureMediaStream.webidl),
+#: not on the track as the specification says: asked of the track it is `not a function`, and the test failed whenever the first
+#: look found no frame yet (1 run of 5 of the Linux e2e hunt 47889255064).
 _CAPTURE_POLL_JS = """() => {
   if (window.__frame) return true;
   const v = window.__video;
@@ -274,7 +276,7 @@ _CAPTURE_POLL_JS = """() => {
     const d = x.getImageData(0, 0, 64, 64).data;
     if (d.some(b => b !== 0)) { window.__frame = Array.from(d); return true; }
   }
-  window.__track.requestFrame();
+  window.__stream.requestFrame();
   return false;
 }"""
 
