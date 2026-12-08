@@ -1158,6 +1158,13 @@ def _stop_trace(name: str) -> None:
         raise TraceError("ControlTraceW stop of %s failed with %d (0x%08X): %s" % (name, code, code, ctypes.FormatError(code).strip()), code)
 
 
+def _own_pid() -> int:
+    """The pid of the oracle itself: the opens of its own canaries are the ones this pid made, and no process of the tree can hold it while the oracle
+    runs. One function, so that a test runs the oracle under a pid none of its fake processes has (the real pid of a test run is whatever the machine
+    gave: wrapper #645's round, Linux, pytest had pid 2764, the pid of the tests' fake pingsender)."""
+    return os.getpid()
+
+
 def split_command_line(text: str) -> list:
     """The arguments of a Windows command line, by the rules of CommandLineToArgvW (quotes, and backslashes before a quote)."""
     args, cur, quoted, started, i, n = [], [], False, False, 0, len(text)
@@ -1523,7 +1530,7 @@ class WindowsTrace:
 
     def __init__(self, work: Path) -> None:
         self.work = Path(work)
-        self.name = "abhost-%d-%d" % (os.getpid(), time.time_ns() % 10 ** 9)
+        self.name = "abhost-%d-%d" % (_own_pid(), time.time_ns() % 10 ** 9)
         self.etl, self.xml = self.work / "files.etl", self.work / "files.xml"
         self.first_record = 0
         self.before = None
@@ -1679,13 +1686,13 @@ class WindowsTrace:
             lives = Lives(tree_pids)
             everything, events = etw_files(self.xml, None, exits, None, None, lives)
         got = attribute_opens(lives, tree, ORACLE_TOOLS)
-        seen = {(p, n) for p, n in everything if p == os.getpid()} | got["files"]
+        seen = {(p, n) for p, n in everything if p == _own_pid()} | got["files"]
         outside: dict = {}
         for p, n in everything:
-            if p not in tree_pids and p != os.getpid():
+            if p not in tree_pids and p != _own_pid():
                 outside.setdefault(self.images.get(p) or namer(p), set()).add(n)
         problems = []
-        mine = {name for pid, name in seen if pid == os.getpid()}
+        mine = {name for pid, name in seen if pid == _own_pid()}
         for label, canary in (("last start", self._start_canary), ("end", end_canary)):
             if not any(m.lower().endswith(os.path.basename(canary).lower()) for m in mine):
                 problems.append("the file trace did not see the %s canary file of the oracle (%s): the session was not recording" % (label, os.path.basename(canary)))
