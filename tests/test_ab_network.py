@@ -2109,7 +2109,8 @@ class _ClockOfTheTree:
     ``run_tree`` starts its clock at ``Popen``, before the child has made its grandchild; on a loaded machine the child is late and the timeout fires on a tree that was
     never made (the pid file never exists). With this clock the time the guard counts is the time of the tree. The tree exists when its pid file is there and the
     child's words ("the grandchild is alive", after its launch line) are in the output ``run_tree`` keeps in ``stdout_path``; the clock then runs from the moment of the
-    pid file (its mtime), which is before the launch line, so what the launch line allows (``_assert_alive_since_its_line``) is within what this clock has counted.
+    pid file (its mtime), which is before the launch line. What the launch line allows (``_assert_alive_since_its_line``) is checked on the system clock, the clock of the
+    line itself, from the same mtime: this clock is ``monotonic`` and the two disagree by a few microseconds over seconds.
     ``delay`` in the tests is how late the child is: it passes in the host's time, not in this clock's. Only ``monotonic`` is this clock's; the rest of ``time`` is
     the real one."""
 
@@ -2212,7 +2213,8 @@ def test_the_tree_guard_returns_at_the_timeout_kills_the_grandchild_and_names_th
         message = run.timeout_message("the network oracle", 3)
         assert message.startswith("the network oracle did not end within 3 s: the launch exit-pings of seed 11 (firefox-68-again) was alive for ")
         assert message.endswith(" s; its tree was killed")
-        _assert_alive_since_its_line(run, spent)
+        # the bound on the clock of the line (the system clock): from the pid file, written before the launch line, to now, after the run was read
+        _assert_alive_since_its_line(run, time.time() - pidfile.stat().st_mtime)
     finally:
         if pidfile.is_file():
             _kill_if_alive(int(pidfile.read_text()))
@@ -2220,6 +2222,11 @@ def test_the_tree_guard_returns_at_the_timeout_kills_the_grandchild_and_names_th
 
 def _assert_alive_since_its_line(run, spent):
     """The time the message gives is measured from the launch line the oracle wrote to the moment the run was read, and it is what the message says.
+
+    ``spent`` is read on the clock the line is read on, the system clock (``launch_line`` and ``last_launch`` use ``datetime.now``): from a moment before the line was
+    written to a moment after the run was read. A span of ``time.monotonic`` is another clock: on Windows (QueryPerformanceCounter against the system time) the two
+    disagreed by 66 microseconds over 3 s, and with the line's own whole second the check failed although the guard had done everything right (wrapper #631's round,
+    pytest windows-latest py3.11: ``4.154169 <= 3.1541030406951904 + 1``).
 
     ⛔ NOT A WINDOW OF SECONDS. This used to assert ``2 <= alive_s < 8``: a child that a loaded machine starts late writes its launch line late, so the launch was alive for
     less than 2 s when the tree was killed, and the check failed although the guard had done everything right (the wrapper's pre-push under the load of the whole suite:
@@ -2281,6 +2288,20 @@ def test_the_check_refuses_a_time_its_line_cannot_give(tmp_path):
         run.launch = crash.last_launch(text, now=killed)
         with pytest.raises(AssertionError):
             _assert_alive_since_its_line(run, spent=3.0)
+
+
+def test_the_launch_line_is_bounded_on_its_own_clock():
+    """The tree guard's check of the launch line's time reads its bound on the system clock, the clock of the line (``datetime.now`` in ``launch_line`` and
+    ``last_launch``), from the pid file's mtime: never a span of ``monotonic``, which disagrees with the system clock by microseconds (wrapper #631's round, Windows)."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(test_the_tree_guard_returns_at_the_timeout_kills_the_grandchild_and_names_the_launch_that_was_alive).lstrip())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_assert_alive_since_its_line"]
+    assert len(calls) == 1, "the tree guard's test checks the launch line once"
+    bound = ast.unparse(calls[0].args[1])
+    assert "time.time()" in bound and "st_mtime" in bound and "monotonic" not in bound and bound != "spent", (
+        "the bound of the launch line is %r: a span of the system clock from the pid file is needed" % bound)
 
 
 def test_the_tree_guard_is_silent_when_the_run_ends_by_itself_and_keeps_stdout_stderr_and_the_code_apart(tmp_path):
