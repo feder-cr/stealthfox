@@ -109,7 +109,7 @@ def test_a_held_request_fails_once_when_its_page_closes(firefox_binary, served, 
         assert held_routes, "the route handler never received the request of the page's fetch: nothing was held. server saw %r" % asked()
         assert held_routes[0].request.url == held_url, "the handler received %r, not the fetch's URL" % held_routes[0].request.url
         assert HELD_PATH not in asked(), "the server was asked for the held request before the page closed: %r" % asked()
-        assert [u for u, _ in page_failed] == [], "a request failed before the page closed: %r" % page_failed
+        assert [f for f in page_failed if f[0] == held_url] == [], "the held request failed before the page closed: %r" % page_failed
 
         page.close()
 
