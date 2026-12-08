@@ -86,5 +86,16 @@
   "fix": "oss-invisible/playwright@bb41402763990dc02c1fff5aca8b6d97fa23b441",
   "pr": "oss-invisible/playwright#649",
   "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_the_capture_poll_asks_the_stream_for_a_frame.py::test_the_capture_poll_asks_the_stream_for_a_frame_as_firefox_defines_it",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the capture test of test_webgl_noise_active.py asked the track for a frame (requestFrame), which Firefox defines on the stream: the poll threw `window.__track.requestFrame is not a function` whenever its first look found no frame yet (1 run of 5 of the Linux e2e hunt 47889255064)",
+  "fix": "oss-invisible/playwright@cc95b39d2af7bc0d54f13da9c601fa0b5698c135",
+  "pr": "oss-invisible/playwright#650",
+  "added": "2026-12-08"
  }
 ]
