@@ -25,5 +25,16 @@
       "tests/test_a_held_ice_port_blinds_the_loopback_checks_e2e.py": "the ICE port the engine draws is its alone: on Windows a second bind of 127.0.0.1 on it is refused (before, it took the checks of the pair and the connection opened late); on Linux the bind is refused on every engine",
       "tests/test_the_host_gl_probe_runs_only_on_an_undeclared_engine_linux_e2e.py": "a declared engine starts no GLX probe (gfxtest glx) from the launch to the page's WebGL context; on an older engine the probe runs declared or not"
     }
+  },
+  "firefox-73": {
+    "carries": [
+      "the answer of a listener to a channel that is not the request's current one goes back to that channel: an add-on's redirect of a request to a resource it bundles no longer ends the browser (issue 644)",
+      "page.requestGC() releases the memory of the browser: after the collection, what the browser keeps to be fast goes (the pages of the back-forward cache among it), and the command answers when that is done",
+      "a request ends with its channel and with its page: a request a route holds fails with NS_BINDING_ABORTED when its page closes, and a closed page keeps nothing of its network"
+    ],
+    "files": {
+      "tests/test_a_request_held_by_a_route_ends_when_its_page_closes_e2e.py": "a request a route holds ends once, failed with NS_BINDING_ABORTED, before page.close() returns; on an older engine no requestfailed comes for it",
+      "tests/test_request_gc_releases_the_pages_the_cache_holds_e2e.py": "after page.request_gc() a page left before the call is built again by go_back (pageshow not persisted); on an older engine it comes back from the back-forward cache"
+    }
   }
 }
