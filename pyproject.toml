@@ -9,9 +9,12 @@ description = "Playwright wrapper for a patched Firefox with deterministic steal
 readme = "README.md"
 requires-python = ">=3.11"
 # ⛔ TWO LICENSES, not one, since src/invisible_playwright/_pw/ is a fork of
-# Playwright's Python client (Apache-2.0). Our own code stays MIT; that
-# directory does not, and redistributing it under an MIT declaration would
-# misstate what the user is receiving.
+# Playwright's Python client (Apache-2.0). Our own code is under the
+# PolyForm Noncommercial License 1.0.0 with the additional permission for
+# commercial use at the end of LICENSE (the releases up to 0.62.0, and the code
+# contributed under them, keep the MIT License: LICENSE-MIT); that directory
+# does not, and redistributing it under our declaration would misstate what the
+# user is receiving.
 #
 # ⛔ THE NODE DRIVER WENT ON 2026-08-28 AND THIS LINE DID NOT MOVE, which is the
 # part worth writing down. `_driver/` was the other Apache-2.0 folder and is
@@ -27,7 +30,7 @@ requires-python = ">=3.11"
 # it must be declared.
 #
 # The file that makes the redistribution lawful is `_pw/LICENSE`, untouched.
-license = "MIT AND Apache-2.0"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0 AND MIT AND Apache-2.0"
 authors = [{ name = "feder-cr", email = "85809106+feder-cr@users.noreply.github.com" }]
 keywords = ["playwright", "firefox", "stealth", "anti-detect", "automation"]
 classifiers = [
