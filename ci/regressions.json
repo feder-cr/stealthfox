@@ -73,7 +73,7 @@
   ],
   "defect": "with uBO Lite installed the engine's parent exited with SIGSEGV (since firefox-69) when the add-on redirected an image to the stub it bundles: Juggler forwarded the moz-extension channel's notifications to nsBaseParentChannel and swallowed its refusal of the start, so the data reached nsBaseParentChannel::OnDataAvailable, a MOZ_CRASH (playwright issue #644)",
   "fix": "oss-invisible/firefox_antidetect_patch@a051f7f1d6ca39f391770e5fcd7b123d442231b8",
-  "pr": "oss-invisible/firefox_antidetect_patch#115",
+  "pr": "oss-invisible/firefox_antidetect_patch#116",
   "added": "2026-12-08"
  },
  {
