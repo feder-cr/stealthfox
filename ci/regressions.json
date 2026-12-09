@@ -130,5 +130,16 @@
   "fix": "oss-invisible/playwright@30e0e1d48b4797037870b8a6059e9ab28189999c",
   "pr": "oss-invisible/playwright#651",
   "added": "2026-12-09"
+ },
+ {
+  "test": "tests/test_the_network_oracle_declares_an_intended_difference.py::test_the_pair_of_the_run_is_green_with_the_declaration_and_is_reported_by_id",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the network A/B oracle had no way to declare a difference a release is known to make: candidate run 48257879159 (job 148231282064) was red on 1150 leaves that were all one intended change, the Pragma: no-cache and Cache-Control: no-cache that the published set sends on the requests of the routed tab of journey step 10 and the candidate no longer sends; the oracle now allows exactly that pair on the listed os and steps in the A/B, and is red on anything else in the request, on another step or os, and on an entry that explains nothing",
+  "fix": "oss-invisible/playwright@31c3fad7e5e304d19f792bfe9ac8003e24580dfa",
+  "pr": "oss-invisible/playwright#651",
+  "added": "2026-12-09"
  }
 ]
