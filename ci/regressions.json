@@ -119,5 +119,16 @@
   "fix": "oss-invisible/firefox_antidetect_patch@4170501e453abe0970cd595af9f7ca73248ea206",
   "pr": "oss-invisible/firefox_antidetect_patch#116",
   "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_page_close_ends_at_the_engine_s_detach.py::test_an_event_between_the_reply_and_the_detach_reaches_the_page_and_close_returns_after_the_detach",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "page.close() announced the page closed as soon as the engine answered Page.close, and a closed page drops every event: what the engine sends between that reply and its detach of the target (Network.requestFailed with NS_BINDING_ABORTED for each request a route still holds) was lost, so no requestfailed was heard; close() now returns when the engine's detach of the target has been handled, as the Playwright server's does, and the page's events reach its handlers until then",
+  "fix": "oss-invisible/playwright@30e0e1d48b4797037870b8a6059e9ab28189999c",
+  "pr": "oss-invisible/playwright#651",
+  "added": "2026-12-09"
  }
 ]
