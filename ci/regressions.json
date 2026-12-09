@@ -84,7 +84,7 @@
   ],
   "defect": "a context route sent Browser.setCacheDisabled, as Playwright does: every request of a page that existed when the route was set reached the server with Pragma: no-cache and Cache-Control: no-cache, the document and each resource, at every load, and nothing came from the cache (measured on the published 0.62.0, 2026-12-08); a Firefox sends those headers only for a forced reload",
   "fix": "oss-invisible/playwright@bb41402763990dc02c1fff5aca8b6d97fa23b441",
-  "pr": "oss-invisible/playwright#649",
+  "pr": "oss-invisible/playwright#651",
   "added": "2026-12-08"
  },
  {

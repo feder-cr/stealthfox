@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.0] - 2026-12-10
+
+### Changed
+- Pins invisible-core 73.87.0 on the engine firefox-73 (Firefox 159.0).
+- **License:** from this release the package is under the PolyForm Noncommercial License 1.0.0 with an additional permission for
+  commercial use (`LICENSE`). The releases up to and including 0.62.0 stay under the MIT License (`LICENSE-MIT`).
+- A context with a route keeps its HTTP cache, as a Firefox does. Playwright turns the cache off for a routed context; here a routed page
+  asks the network what an unrouted one asks.
+- `page.request_gc()` releases the memory of the browser, not only the garbage of the page's script: after the collection the browser
+  drops what it keeps to be fast (the pages of the back-forward cache among it) and the call returns when that is done. A page left
+  before the call is loaded again by `go_back()`.
+
+### Fixed
+- The browser no longer exits when an add-on redirects a request to a resource it bundles, as uBlock Origin Lite does for an image or a
+  script it replaces (#644).
+- A request that has not ended when its page closes ends with the page: a request held by a route fails once, with
+  `NS_BINDING_ABORTED`, before `page.close()` returns, and the browser keeps nothing of a closed page's requests and stored response
+  bodies. Before, such a request stayed in the browser for as long as it ran.
+- With `context.route()` set on a context whose page was already loaded, every request of that page carried `Pragma: no-cache` and
+  `Cache-Control: no-cache`, which a Firefox sends only for a forced reload.
+- Typed text with a character the layout has no key for goes in one whole grapheme cluster at a time, as a picker or an IME commits it:
+  a flag, an emoji with its variation selector and a decomposed letter are each one insertion, no longer one per code point.
+
 ## [0.62.0] - 2026-12-06
 
 ### Changed
