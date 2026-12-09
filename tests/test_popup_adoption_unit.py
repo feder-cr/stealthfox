@@ -42,6 +42,7 @@ def _bare_page():
     page.parent = None
     page._close_lock = threading.Lock()
     page._announced_closed = False
+    page._ended = threading.Event()
     page.disposed = False
     page._detach_listeners = lambda: None
     page.ended = []
