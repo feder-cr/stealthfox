@@ -24,6 +24,13 @@ path, the reason, and the A/A run that proved it. The list is born from the A/A 
 entry that matches no leaf of a run is red as stale. An entry that is ``optional`` names a thing that may or may not have happened in a run (a resumption): when one of the two runs
 has nothing under it, what the other has is excused; when both have something, it is compared; and a run that never has it on any seed while the other has it on some is red.
 
+DECLARED DIFFERENCES. ci/ab-network-expected.json (format ab-network-expected/1) lists the differences between the published set and a candidate that a release is known to make, each
+with its reason and its source, and each as narrow as the thing it explains. An entry says: on these os and these journey steps, a request whose published headers are the candidate's headers
+plus EXACTLY these trailing headers (in this order), and whose published header order is the candidate's plus those names, is explained. Only those leaves (the extra headers and the
+extra names of the order) leave the red; they are counted and reported as ``declared``, by id. Everything else stays red: a header value, another header, another order, the same pair on
+a step or an os the entry does not name. The entries apply to the A/B only, never to the A/A (the engine against itself has no intended difference). An entry that explains nothing in an A/B
+that walked its os and one of its steps is STALE and red, "remove it": when the published set carries the change the two sides agree and the entry goes.
+
 THE POOL. What a connection and a request SAY is the engine's and is compared; how many connections there are, which one a request rode, its stream, the frames after the first
 request, a connection opened and never used, how many datagrams QUIC sent, and where in the journey a connection landed are the pool's and the timers', and are not compared as such
 (``fold_wire``, ``journey_data``, the h3 ``udp``): one summary per role over the whole walk, the distinct fingerprints of the connections that carried a request, and every request
@@ -40,8 +47,8 @@ repeats the round trip until two consecutive rounds leave the lab's count of wha
 whether it stopped by itself). Both record the destinations they saw; the A/A says which one is stable.
 
     python ci_ab_network.py run --binary B --label L --out transcript.json [--seeds 11,12]
-    python ci_ab_network.py compare A.json B.json [--floor N] [--out diff.json] [--a-a]
-    python ci_ab_network.py ab --out DIR [--candidate BIN --candidate-seal SEAL] [--published-binary B] [--a-a] [--floor N]
+    python ci_ab_network.py compare A.json B.json [--floor N] [--out diff.json] [--a-a] [--declared FILE]
+    python ci_ab_network.py ab --out DIR [--candidate BIN --candidate-seal SEAL] [--published-binary B] [--a-a] [--floor N] [--declared FILE]
 
 HOW EACH LAUNCH ENDS. Every browser a run launches (the main launch of each seed and the idle and exit-ping launches of the first) is seen by a probe
 (scripts/ci_crash_evidence.py: the exit code of the browser's parent after the close the launch already makes, and a watcher on the crash folders): the transcript carries them
@@ -93,6 +100,12 @@ HUNT_ENV = "AB_NETWORK_HUNT"
 HUNT_MOZ_LOG = "sync,timestamp,nicer:5,signaling:5"
 VOLATILE_FORMAT = "ab-network-volatile/1"
 VOLATILE_FILE = ROOT / "ci" / "ab-network-volatile.json"
+DECLARED_FORMAT = "ab-network-expected/1"
+DECLARED_FILE = ROOT / "ci" / "ab-network-expected.json"
+#: What an entry of the declared file has, and nothing else.
+DECLARED_KEYS = ("id", "os", "steps", "published_trailing_headers", "reason", "source")
+#: The os an entry names, and the ``platform`` of a transcript (``sys.platform`` of the run) that is each.
+DECLARED_OS = ("linux", "windows")
 SEEDS_FILE = ROOT / "ci" / "persona-seeds.json"
 #: The seeds the A/B oracle of the page uses today (scripts/ci_host_gate.py: SEEDS), when ci/persona-seeds.json has no "candidate" key.
 FALLBACK_SEEDS = (11, 12, 13)
@@ -187,6 +200,123 @@ def load_volatile(path: Path = VOLATILE_FILE) -> List[Dict[str, str]]:
             raise SystemExit("%s: the pattern %r is listed twice" % (path, entry["pattern"]))
         seen.add(entry["pattern"])
     return entries
+
+
+def load_declared(path: Path = DECLARED_FILE) -> List[Dict[str, Any]]:
+    """The entries of ci/ab-network-expected.json (DECLARED_FILE when no path is given). Refused, with the file and the entry: another format or other keys in the file, an entry that
+    does not have exactly DECLARED_KEYS, an empty id, reason or source, an os that is not linux or windows, steps that are not two-digit journey steps, trailing headers that are not
+    a non-empty list of [name, value] pairs, two entries with one id."""
+    path = Path(path)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("format") != DECLARED_FORMAT:
+        raise SystemExit("%s is not an %s file" % (path, DECLARED_FORMAT))
+    if sorted(document) != ["declared", "format"] or not isinstance(document["declared"], list):
+        raise SystemExit("%s: the file has the keys %s, it must have exactly format and declared (a list)" % (path, sorted(document)))
+    ids = set()
+    for entry in document["declared"]:
+        name = entry.get("id") if isinstance(entry, dict) else entry
+        if not isinstance(entry, dict) or sorted(entry) != sorted(DECLARED_KEYS):
+            raise SystemExit("%s: the entry %r has the keys %s, it must have exactly %s" % (path, name, sorted(entry) if isinstance(entry, dict) else "none", sorted(DECLARED_KEYS)))
+        for field in ("id", "reason", "source"):
+            if not isinstance(entry[field], str) or not entry[field].strip():
+                raise SystemExit("%s: the entry %r has no %s" % (path, name, field))
+        if entry["id"] in ids:
+            raise SystemExit("%s: the entry %r is declared twice (one id)" % (path, name))
+        ids.add(entry["id"])
+        systems = entry["os"]
+        if not isinstance(systems, list) or not systems or len(set(systems)) != len(systems) or any(o not in DECLARED_OS for o in systems):
+            raise SystemExit("%s: the entry %r names the os %r, it is a list of linux and windows, each once" % (path, name, systems))
+        steps = entry["steps"]
+        if not isinstance(steps, list) or not steps or len(set(steps)) != len(steps) or any(not isinstance(x, str) or not re.fullmatch(r"\d\d", x) for x in steps):
+            raise SystemExit("%s: the entry %r names the steps %r, they are a list of journey steps as the transcript writes them (\"10\"), each once" % (path, name, steps))
+        trailing = entry["published_trailing_headers"]
+        if (not isinstance(trailing, list) or not trailing
+                or any(not isinstance(h, list) or len(h) != 2 or not all(isinstance(x, str) and x for x in h[:1]) or not isinstance(h[1], str) for h in trailing)):
+            raise SystemExit("%s: the entry %r has published_trailing_headers %r, they are a non-empty list of [name, value] pairs" % (path, name, trailing))
+    return document["declared"]
+
+
+def os_of_transcript(transcript: Dict[str, Any]) -> Optional[str]:
+    """``linux`` or ``windows`` from the ``platform`` a run wrote (``sys.platform``); None when it says neither (the declared entries are then not applied)."""
+    platform = str(transcript.get("platform") or "")
+    return "windows" if platform == "win32" else "linux" if platform.startswith("linux") else None
+
+
+def _requests_of(transcript: Dict[str, Any], seed: str, step: str) -> Optional[Dict[str, Any]]:
+    steps = ((((transcript.get("seeds") or {}).get(seed) or {}).get("journey") or {}).get("steps")) or {}
+    found = (steps.get(step) or {}).get("requests") if step in steps else None
+    return found if isinstance(found, dict) else None
+
+
+def _explains(entry: Dict[str, Any], published: Dict[str, Any], candidate: Dict[str, Any]) -> Optional[str]:
+    """None when ``entry`` explains the difference between the two records of one request: the published headers are the candidate's plus exactly the entry's trailing headers, and
+    each published header order is the candidate's plus the names of those headers, and the request is otherwise the same where it is judged here. Else why not."""
+    trailing = [list(h) for h in entry["published_trailing_headers"]]
+    suffix = "".join("," + h[0] for h in trailing)
+    ha, hb = published.get("headers"), candidate.get("headers")
+    oa, ob = published.get("name_orders"), candidate.get("name_orders")
+    if not all(isinstance(x, list) for x in (ha, hb, oa, ob)):
+        return "a request without its headers or its header orders"
+    if len(ha) != len(hb) + len(trailing) or not _same(ha[:len(hb)], hb):
+        return "the published headers are not the candidate's headers followed by %s" % ", ".join("%s: %s" % tuple(h) for h in trailing)
+    if not _same(ha[len(hb):], trailing):
+        return "the published request ends with %s, not with %s" % (", ".join("%s: %s" % tuple(h) for h in ha[len(hb):]), ", ".join("%s: %s" % tuple(h) for h in trailing))
+    if len(oa) != len(ob) or any(x != y + suffix for x, y in zip(oa, ob)):
+        return "the published header order is not the candidate's followed by %s" % suffix[1:]
+    return None
+
+
+def apply_declared(differences: List[Dict[str, Any]], a: Dict[str, Any], b: Dict[str, Any], declared: Optional[List[Dict[str, Any]]],
+                   label_a: str = "A", label_b: str = "B") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    """(the differences no entry explains, what the entries explain as ``{"id", "requests", "leaves"}``, the stale entries, the problems of a request an entry nearly explains).
+
+    ``a`` is the published set's transcript and ``b`` the candidate's. An entry is judged only when it names the os of the run (``platform`` of ``b``) and one of its steps is in
+    both transcripts; it explains a request of those steps only as ``_explains`` says, and then only the leaves of the extra headers and of the header order leave ``differences``
+    (the count and the body length of that request stay compared). An entry that explains nothing in a run it was judged in is stale."""
+    left = list(differences)
+    os_name = os_of_transcript(b)
+    if not declared or os_name is None:
+        return left, [], [], []
+    differing = {d["path"] for d in differences}
+    covered: List[Dict[str, Any]] = []
+    stale: List[Dict[str, Any]] = []
+    near: List[str] = []
+    gone: set = set()
+    for entry in declared:
+        if os_name not in entry["os"]:
+            continue
+        judged, requests, leaves = False, 0, 0
+        names = {h[0] for h in entry["published_trailing_headers"]}
+        for seed in sorted(set(a.get("seeds") or {}) & set(b.get("seeds") or {})):
+            for step in entry["steps"]:
+                ra, rb = _requests_of(a, seed, step), _requests_of(b, seed, step)
+                if ra is None or rb is None:
+                    continue
+                judged = True
+                for name in sorted(set(ra) & set(rb)):
+                    published, candidate = ra[name], rb[name]
+                    where = "seeds/%s/journey/steps/%s/requests/%s" % (seed, step, _key(name))
+                    mine = {p for p in differing if p.startswith(where + "/headers/") or p.startswith(where + "/name_orders/")}
+                    if not mine:
+                        continue
+                    why = _explains(entry, published, candidate)
+                    if why is None:
+                        paths = {where + "/headers/%d/%d" % (i, j) for i in range(len(candidate["headers"]), len(published["headers"])) for j in (0, 1)}
+                        paths |= {where + "/name_orders/%d" % k for k in range(len(published["name_orders"]))}
+                        paths &= mine
+                        gone |= paths
+                        requests, leaves = requests + 1, leaves + len(paths)
+                    elif names & {h[0] for h in published.get("headers") or [] if isinstance(h, list) and h}:
+                        near.append("seed %s, journey step %s, %s: the declared difference %r (%s) explains a published request that carries exactly %s more than the candidate's, and nothing else; "
+                                    "this one is not that: %s (%s %s | %s %s). Fix what else changed in the request, or it is a new difference to declare on its own"
+                                    % (seed, step, name, entry["id"], entry["reason"][:120], ", ".join("%s: %s" % tuple(h) for h in entry["published_trailing_headers"]), why,
+                                       label_a, json.dumps(published.get("headers"), sort_keys=True)[:200], label_b, json.dumps(candidate.get("headers"), sort_keys=True)[:200]))
+        if judged and not leaves:
+            stale.append(entry)
+        elif leaves:
+            covered.append({"id": entry["id"], "requests": requests, "leaves": leaves})
+    left = [d for d in left if d["path"] not in gone]
+    return left, covered, stale, near
 
 
 def direct_problems(transcript: Dict[str, Any], side: str) -> List[str]:
@@ -357,11 +487,15 @@ def exit_lines(transcript: Dict[str, Any], label: str, side: str) -> List[str]:
 
 
 def compare_transcripts(a: Dict[str, Any], b: Dict[str, Any], volatile: List[Dict[str, str]], floor: int = 0,
-                        label_a: str = "A", label_b: str = "B") -> Dict[str, Any]:
+                        label_a: str = "A", label_b: str = "B", declared: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The verdict on two transcripts (the ``seeds`` of each, as ``run`` writes them).
 
     Red when a compared leaf differs (``differences``: path and both values), when a side reached the network around the proxy, when the two sides did not
-    run the same seeds, when fewer than ``floor`` leaves were compared, or when an entry of the volatile list matches no leaf of either transcript (``stale``)."""
+    run the same seeds, when fewer than ``floor`` leaves were compared, or when an entry of the volatile list matches no leaf of either transcript (``stale``).
+
+    ``declared`` is the entries of ci/ab-network-expected.json and is the A/B's: ``a`` is the published set and ``b`` the candidate, the A/A passes none. The leaves an entry explains
+    are not differences and are in ``report["declared"]`` by id (the leaves still count in ``leaves``: they were compared); an entry that explains nothing in a run it applies to is
+    red and its id is in ``report["stale_declared"]``."""
     la, lb = flatten(a.get("seeds") or {}), flatten(b.get("seeds") or {})
     attribution, attribution_differences, unattributed = _udp_attribution(la, lb)
     overrun_paths, overruns = _udp_overruns(la, lb, label_a, label_b)
@@ -396,6 +530,7 @@ def compare_transcripts(a: Dict[str, Any], b: Dict[str, Any], volatile: List[Dic
         va, vb = la.get(path, MISSING), lb.get(path, MISSING)
         if not _same(va, vb):
             differences.append({"path": path, "a": _clip(va), "b": _clip(vb)})
+    differences, explained, stale_declared, nearly = apply_declared(differences, a, b, declared, label_a, label_b)
     stale = [e["pattern"] for e in volatile if not matched[e["pattern"]]]
     used = [{"pattern": e["pattern"], "leaves": len(matched[e["pattern"]]),
              "differing": sum(1 for p in matched[e["pattern"]] if not _same(la.get(p, MISSING), lb.get(p, MISSING)))} for e in volatile]
@@ -409,10 +544,13 @@ def compare_transcripts(a: Dict[str, Any], b: Dict[str, Any], volatile: List[Dic
     problems += overruns
     problems += turn_problems
     problems += ["the volatile entry %r matches no leaf of either transcript: it is stale, drop it" % p for p in stale]
+    problems += ["the declared difference %r (%s) does not show in this run, which walked its os and its steps %s: it is stale, remove it from ci/ab-network-expected.json (the published set carries the change now)"
+                 % (e["id"], e["reason"][:160], "/".join(e["steps"])) for e in stale_declared]
+    problems += nearly
     problems += ["%s: %s %s | %s %s" % (d["path"], label_a, json.dumps(d["a"], sort_keys=True)[:160], label_b, json.dumps(d["b"], sort_keys=True)[:160])
                  for d in differences]
     return {"format": DIFF_FORMAT, "verdict": "red" if problems else "green", "problems": problems, "differences": differences, "leaves": len(compared),
-            "by_category": dict(sorted(by_category.items())), "excused": excused, "volatile": used, "stale": stale, "direct": direct, "invariants": invariants, "unattributed_datagrams": unattributed, "floor": floor,
+            "by_category": dict(sorted(by_category.items())), "excused": excused, "volatile": used, "stale": stale, "declared": explained, "stale_declared": [e["id"] for e in stale_declared], "direct": direct, "invariants": invariants, "unattributed_datagrams": unattributed, "floor": floor,
             "a": label_a, "b": label_b}
 
 
@@ -433,6 +571,8 @@ def print_report(report: Dict[str, Any], control: bool) -> None:
     n = len(report["differences"])
     print("compared %d leaves (%s); %d leaves excused as volatile" % (report["leaves"], ", ".join("%s %d" % kv for kv in report["by_category"].items()) or "none",
                                                                        report["excused"]))
+    for e in report.get("declared") or []:
+        print("DECLARED %s: %d leaves of %d requests, each as ci/ab-network-expected.json says (the A/B only)" % (e["id"], e["leaves"], e["requests"]))
     for d in report["differences"][:PRINT_LIMIT]:
         print("DIFF %s: %s %s | %s %s" % (d["path"], report["a"], json.dumps(d["a"], sort_keys=True)[:160], report["b"], json.dumps(d["b"], sort_keys=True)[:160]))
     if n > PRINT_LIMIT:
@@ -2220,9 +2360,11 @@ def cmd_hunt(args: argparse.Namespace, spec: str) -> int:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def compare_files(a: Path, b: Path, out: Optional[Path], floor: int, volatile_path: Path, control: bool) -> Dict[str, Any]:
+def compare_files(a: Path, b: Path, out: Optional[Path], floor: int, volatile_path: Path, control: bool, declared_path: Optional[Path] = None) -> Dict[str, Any]:
+    """The comparison of two transcript files. ``declared_path`` is the A/B's file of declared differences (ci/ab-network-expected.json); the A/A never has one."""
     ta, tb = read_transcript(a), read_transcript(b)
-    report = compare_transcripts(ta, tb, load_volatile(volatile_path), floor, ta.get("label", "A"), tb.get("label", "B"))
+    declared = None if control or declared_path is None else load_declared(declared_path)
+    report = compare_transcripts(ta, tb, load_volatile(volatile_path), floor, ta.get("label", "A"), tb.get("label", "B"), declared)
     report["control"] = control
     if out is not None:
         write_json(out, report)
@@ -2231,6 +2373,8 @@ def compare_files(a: Path, b: Path, out: Optional[Path], floor: int, volatile_pa
 
 
 def cmd_ab(args: argparse.Namespace) -> int:
+    if args.candidate and not args.a_a:
+        load_declared(args.declared)  # a malformed file is refused before the runs, not after them
     if args.engine_tag is None:
         from ci_ab_oracle import default_tag
 
@@ -2271,7 +2415,7 @@ def cmd_ab(args: argparse.Namespace) -> int:
         if run_engine(args.candidate, args.candidate_seal, CANDIDATE, seeds, candidate) != 0 or not candidate.is_file():
             print("FAIL the run of the candidate did not produce a transcript")
             return 2
-        result = compare_files(first, candidate, out / "diff.json", args.floor, args.volatile, control=False)
+        result = compare_files(first, candidate, out / "diff.json", args.floor, args.volatile, control=False, declared_path=args.declared)
         return 2 if broken else judge(result, control=False)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -2297,6 +2441,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     c.add_argument("--out", type=Path, default=None)
     c.add_argument("--floor", type=int, default=0, help="the fewest leaves a comparison may hold (per operating system: the caller names it)")
     c.add_argument("--volatile", type=Path, default=VOLATILE_FILE)
+    c.add_argument("--declared", type=Path, default=DECLARED_FILE, help="the declared differences of the A/B (not applied with --a-a)")
     c.add_argument("--a-a", action="store_true", help="the two transcripts are of one engine: a difference is a broken control (exit 2)")
     j = sub.add_parser("judge", help="the exit code of a diff file")
     j.add_argument("diff", type=Path)
@@ -2311,6 +2456,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a.add_argument("--seeds", default=None)
     a.add_argument("--floor", type=int, default=0)
     a.add_argument("--volatile", type=Path, default=VOLATILE_FILE)
+    a.add_argument("--declared", type=Path, default=DECLARED_FILE, help="the declared differences of the A/B (the A/A never applies them)")
     a.add_argument("--a-a", action="store_true", help="only the A/A")
     a.add_argument("--measure", action="store_true", help="with a candidate: run the A/B even when the A/A is broken (the exit code is still 2)")
     args = ap.parse_args(argv)
@@ -2319,7 +2465,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "hunt-run":
         return hunt_run(args.binary, args.label, args.seed, args.n, args.out)
     if args.cmd == "compare":
-        return judge(compare_files(args.a, args.b, args.out, args.floor, args.volatile, args.a_a), args.a_a)
+        return judge(compare_files(args.a, args.b, args.out, args.floor, args.volatile, args.a_a, args.declared), args.a_a)
     if args.cmd == "judge":
         return judge(json.loads(args.diff.read_text(encoding="utf-8")), args.a_a)
     return cmd_ab(args)
