@@ -9,26 +9,29 @@ reads the events right after the return, with no wait:
    for it: a request that never reached the handler would prove nothing, because nothing would be there to end;
 2. after the close, exactly one `requestfailed` for the held URL, on the page and on the context, whose `failure` is "NS_BINDING_ABORTED"
    (the engine names the error by the key of the status, `Network.requestFailed` `errorCode`, and the client hands it on as
-   `request.failure`: `_juggler/server.py:4123` and `:4139`); no `requestfinished` for it; and the server still has not been asked.
+   `request.failure`: `_juggler/server.py:4134` and `:4150`); no `requestfinished` for it; and the server still has not been asked.
 
 Why the engine before this change is red: closing the page did not close the network of the page. The held request stayed in the network
 layer and never finished, and the session was detached before anything could say so, so no `requestfailed` came for it, ever. The test
 fails by its assertion (an empty list of failed requests), not by a timeout: nothing waits after `close()`.
 
-Why the engine with the change is in time: the network of the page is closed with the page's other listeners, before the target is
-destroyed, so the failure is sent before the reply of `Page.close`. The client reads events and replies in order on one connection and
-runs a page's event handler on that same reader (`_juggler/server.py:3875` `_route_juggler_event`, `:3889` `_deliver`), so the event has
-reached the listeners before `op_close` goes on and `page.close()` returns.
+Why the engine with the change is in time: the engine answers `Page.close` first and closes the tab in a later task of its main thread;
+while the target is disposed it closes the network of the page and sends `Network.requestFailed` for every request a route still holds,
+then `Browser.detachedFromTarget`. The wire order is the reply, the failure, the detach. The client reads events and replies in order on
+one connection and runs a page's event handler on that same reader (`_juggler/server.py:3878` `_route_juggler_event`, `:3892`
+`_deliver`), and `page.close()` returns when the engine's detach of the target has been handled (`PageDispatcher.op_close` waits for it;
+the detach announces the page closed on the reader, `BrowserDispatcher._handle_detach`), as the Playwright server's `_close()` awaits
+`closedPromise`. So the failure has reached the listeners before `page.close()` returns, and nothing after the detach reaches the page.
 
 The client does not make this event itself, nor abort a held route, so the test is not green by the client's own doing:
-- `requestfailed` is emitted at one place only, `_juggler/server.py:4120-4141`, in answer to the engine's `Network.requestFailed`; the
+- `requestfailed` is emitted at one place only, `_juggler/server.py:4131-4152`, in answer to the engine's `Network.requestFailed`; the
   context's and the page's `_on_request_failed` (`_pw/_impl/_browser_context.py:692-703`) only hand on what that event carried;
 - a route is aborted at one place only, `RouteDispatcher.op_abort` (`_juggler/server.py:3042-3053`), which runs when the caller calls
   `route.abort()`; the only command to the engine that answers a held request is `Network.abortInterceptedRequest`/`resumeInterceptedRequest`/
-  `fulfillInterceptedRequest` in `RouteDispatcher._send` (`:3009`), reached from the route's own methods (the one other release, `_let_through`, `:4320-4335`, runs when a request arrives that nobody holds, never at a close);
-- closing a page (`PageDispatcher.op_close`, `:4988-5010`, and `announce_closed`, `:5012-5060`) sends `Page.close`, leaves the
-  subscriptions (`_detach_listeners`, `:3912-3935`), and emits `close` and `__dispose__`: no request is touched; after `announce_closed`
-  an event of the page reaches nothing (`_deliver`, `:3907`);
+  `fulfillInterceptedRequest` in `RouteDispatcher._send` (`:3009`), reached from the route's own methods (the one other release, `_let_through`, `:4331-4346`, runs when a request arrives that nobody holds, never at a close);
+- closing a page (`PageDispatcher.op_close`, `:4999-5051`, and `announce_closed`, `:5048-5086`) sends `Page.close`, waits for the engine's
+  detach, leaves the subscriptions (`_detach_listeners`, `:3915-3929`), and emits `close` and `__dispose__`: no request is touched; after
+  `announce_closed` an event of the page reaches nothing (`_deliver`, `:3910`);
 - the client's `Page.close` (`_pw/_impl/_page.py:856`) only sends `close`; `_on_close` (`:352`) marks the page closed, and `_on_route`
   (`:294-300`) stalls requests that arrive after a close: nothing there answers or fails a route already held.
 """
