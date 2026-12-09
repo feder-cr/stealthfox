@@ -84,7 +84,7 @@
   ],
   "defect": "a context route sent Browser.setCacheDisabled, as Playwright does: every request of a page that existed when the route was set reached the server with Pragma: no-cache and Cache-Control: no-cache, the document and each resource, at every load, and nothing came from the cache (measured on the published 0.62.0, 2026-12-08); a Firefox sends those headers only for a forced reload",
   "fix": "oss-invisible/playwright@bb41402763990dc02c1fff5aca8b6d97fa23b441",
-  "pr": "oss-invisible/playwright#651",
+  "pr": "oss-invisible/playwright#652",
   "added": "2026-12-08"
  },
  {
@@ -128,7 +128,7 @@
   ],
   "defect": "page.close() announced the page closed as soon as the engine answered Page.close, and a closed page drops every event: what the engine sends between that reply and its detach of the target (Network.requestFailed with NS_BINDING_ABORTED for each request a route still holds) was lost, so no requestfailed was heard; close() now returns when the engine's detach of the target has been handled, as the Playwright server's does, and the page's events reach its handlers until then",
   "fix": "oss-invisible/playwright@30e0e1d48b4797037870b8a6059e9ab28189999c",
-  "pr": "oss-invisible/playwright#651",
+  "pr": "oss-invisible/playwright#652",
   "added": "2026-12-09"
  },
  {
@@ -139,7 +139,7 @@
   ],
   "defect": "the network A/B oracle had no way to declare a difference a release is known to make: candidate run 48257879159 (job 148231282064) was red on 1150 leaves that were all one intended change, the Pragma: no-cache and Cache-Control: no-cache that the published set sends on the requests of the routed tab of journey step 10 and the candidate no longer sends; the oracle now allows exactly that pair on the listed os and steps in the A/B, and is red on anything else in the request, on another step or os, and on an entry that explains nothing",
   "fix": "oss-invisible/playwright@31c3fad7e5e304d19f792bfe9ac8003e24580dfa",
-  "pr": "oss-invisible/playwright#651",
+  "pr": "oss-invisible/playwright#652",
   "added": "2026-12-09"
  }
 ]
