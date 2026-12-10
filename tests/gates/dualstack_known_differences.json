@@ -26,14 +26,38 @@
     },
     {
       "cell": "e1-permission",
+      "signature": "webrtc.host -rel:ports_consecutive=False +rel:ports_consecutive=True",
+      "why": "With the microphone permission on the dual-stack home, the UDP ports of our IPv4 and IPv6 host candidates are consecutive numbers where those of retail's two host candidates are not. The cause is not yet found: ours builds the IPv6 host candidate from the declared prefix and a random identifier, while retail takes the address from its own interface.",
+      "closes": "74: E1"
+    },
+    {
+      "cell": "e1-permission",
+      "signature": "webrtc.reflexive +rel:srflx/6/udp/matches_host=False +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public +srflx/udp/6/public",
+      "why": "With the microphone permission on the dual-stack home, ours gathers two IPv6 server-reflexive candidates at a public address, neither at the port of a host candidate; retail gathers none over IPv6 (nICEr prunes it).",
+      "closes": "74: E1"
+    },
+    {
+      "cell": "e1-permission",
       "signature": "webrtc.relation.host +host6=other -host6=public",
       "why": "With the microphone permission on the dual-stack home, ours builds the IPv6 host candidate from the declared prefix and a random identifier, so it is not the public IPv6 address of the machine; retail shows its public IPv6 address as the host candidate, the address a page compares with the one a STUN server reports (and no IPv6 server-reflexive candidate, because nICEr prunes it).",
       "closes": "74: E1"
     },
     {
+      "cell": "e1-permission",
+      "signature": "webrtc.relation.srflx -srflx6=no +srflx6=yes",
+      "why": "The same fact as the reflexive candidates: with the permission on the dual-stack home ours has an IPv6 server-reflexive candidate and retail has none.",
+      "closes": "74: E1"
+    },
+    {
       "cell": "e1e-permission-no-udp",
-      "signature": "webrtc.relation.host +host6=none -host6=public",
-      "why": "With the permission, on an exit that has IPv6 and carries no UDP, retail still shows its public IPv6 address as a host candidate (a host candidate needs no packet); ours shows none.",
+      "signature": "webrtc.host -rel:ports_consecutive=False +rel:ports_consecutive=True",
+      "why": "With the permission, on an exit that has IPv6 and carries no UDP, the UDP ports of our IPv4 and IPv6 host candidates are consecutive numbers where those of retail's are not (the same fact as in e1-permission).",
+      "closes": "74: E1"
+    },
+    {
+      "cell": "e1e-permission-no-udp",
+      "signature": "webrtc.relation.host +host6=other -host6=public",
+      "why": "With the permission, on an exit that has IPv6 and carries no UDP, ours still has an IPv6 host candidate (a host candidate needs no packet), built from the declared prefix and a random identifier, so it is not the public IPv6 address of the machine; retail shows its public IPv6 address.",
       "closes": "74: E1"
     },
     {
@@ -119,6 +143,168 @@
       "signature": "doh.types ours=A+AAAA expected=A",
       "why": "With v6=0 declared the resolver of the page asks the DoH for the AAAA record of a name that has no A record (v6only.test) after the question for A, where the declaration of IPv4 only expects A alone.",
       "closes": "74: E4"
+    },
+    {
+      "cell": "proxy-socks5-extra-v4",
+      "signature": "doh.types ours=A+AAAA expected=A",
+      "why": "With v6=0 declared the resolver of the page asks the DoH for the AAAA record of a name that has no A record (v6only.test) after the question for A, where the declaration of IPv4 only expects A alone.",
+      "closes": "74: E4"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "tcp.dual ours=error retail=ok/6/h2",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "tcp.h3hint ours=error retail=ok/6/h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "tcp.v6only ours=error retail=ok/6/h2",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "h3.dual ours=n/a retail=h3/6",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads it over IPv6 through the UDP relay.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "h3.h3hint ours=n/a retail=h3/6",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads it over IPv6 through the UDP relay.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "h3.v6only ours=n/a retail=h3/6",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads it over IPv6 through the UDP relay.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "doh.types ours=none expected=A+AAAA",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the DoH is never asked, so no query of the page reaches it, where an exit with IPv6 expects A and AAAA.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "tcp.dual ours=error retail=ok/6/h2",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "tcp.h3hint ours=error retail=ok/6/h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "tcp.v6only ours=error retail=ok/6/h2",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "h3.dual ours=n/a retail=no-h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads none over HTTP/3 on the road that carries no UDP.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "h3.h3hint ours=n/a retail=no-h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads none over HTTP/3 on the road that carries no UDP.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "h3.v6only ours=n/a retail=no-h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads none over HTTP/3 on the road that carries no UDP.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "doh.types ours=none expected=A+AAAA",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the DoH is never asked, so no query of the page reaches it, where an exit with IPv6 expects A and AAAA.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "tcp.dual ours=error retail=ok/6/h2",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "tcp.h3hint ours=error retail=ok/6/h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "tcp.v6only ours=error retail=ok/6/h2",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "h3.dual ours=n/a retail=no-h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads none over HTTP/3 on the road that carries no UDP.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "h3.h3hint ours=n/a retail=no-h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads none over HTTP/3 on the road that carries no UDP.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "h3.v6only ours=n/a retail=no-h3",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: no visit succeeds, so no destination can be read over HTTP/3 (n/a), where retail reads none over HTTP/3 on the road that carries no UDP.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "doh.types ours=none expected=A+AAAA",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the DoH is never asked, so no query of the page reaches it, where an exit with IPv6 expects A and AAAA.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
+      "cell": "proxy-http-v6",
+      "signature": "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns",
+      "why": "On an exit with IPv6 only ours still declares a private IPv4 address for the machine, so it gathers two host candidates more than a retail Firefox at a home that has only IPv6 (a TCP one and a UDP one, both hidden behind an mDNS name).",
+      "closes": "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    },
+    {
+      "cell": "proxy-https-v6",
+      "signature": "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns",
+      "why": "On an exit with IPv6 only ours still declares a private IPv4 address for the machine, so it gathers two host candidates more than a retail Firefox at a home that has only IPv6 (a TCP one and a UDP one, both hidden behind an mDNS name).",
+      "closes": "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns",
+      "why": "On an exit with IPv6 only ours still declares a private IPv4 address for the machine, so it gathers two host candidates more than a retail Firefox at a home that has only IPv6 (a TCP one and a UDP one, both hidden behind an mDNS name).",
+      "closes": "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6",
+      "signature": "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns",
+      "why": "On an exit with IPv6 only ours still declares a private IPv4 address for the machine, so it gathers two host candidates more than a retail Firefox at a home that has only IPv6 (a TCP one and a UDP one, both hidden behind an mDNS name).",
+      "closes": "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6",
+      "signature": "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns",
+      "why": "On an exit with IPv6 only ours still declares a private IPv4 address for the machine, so it gathers two host candidates more than a retail Firefox at a home that has only IPv6 (a TCP one and a UDP one, both hidden behind an mDNS name).",
+      "closes": "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
     }
   ]
 }

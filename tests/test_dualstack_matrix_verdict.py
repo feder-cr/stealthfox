@@ -1220,18 +1220,26 @@ def test_the_signatures_of_the_known_file_are_the_ones_the_checks_write_and_the_
     assert "Http2StreamTunnel.cpp:309-312" in entries[(h2, LIT6_UNBRACKETED)]["why"] and "name" in entries[(h2, V6ONLY_NAME)]["why"]
 
 
-def test_the_declared_differences_of_e1_are_the_ones_the_relation_writes_and_say_the_fact():
-    entries = {e["cell"]: e for e in m.read_known()["differences"] if e["signature"].startswith("webrtc.relation.host")}
-    retail = webrtc([candidate("host", 4, "cli46.lan4"), candidate("host", 6, "cli46.lan6")])
-    with_host = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other")])
-    no_host_6 = webrtc([candidate("host", 4, "private")])
-    for cell_id, ours in (("e1-permission", with_host), ("e1e-permission-no-udp", no_host_6)):
-        got, ref = m.readings(record(rtc=ours), dests=[]), m.readings(record(rtc=retail), dests=[])
-        differences, _ = m.compare(got, ref, ref)
-        assert entries[cell_id]["signature"] in [d.signature for d in differences], cell_id
-        assert entries[cell_id]["closes"] == "74: E1" and entries[cell_id]["why"].strip()
-    assert set(entries) == {"e1-permission", "e1e-permission-no-udp"}
-    assert entries["e1-permission"]["signature"] == "webrtc.relation.host +host6=other -host6=public" and entries["e1e-permission-no-udp"]["signature"] == "webrtc.relation.host +host6=none -host6=public"
+def test_the_declared_differences_of_e1_are_the_ones_the_columns_write_and_say_the_fact():
+    """The engine 73 gives an IPv6 host candidate also on an exit with no UDP (a host candidate needs no packet), built from the declared prefix and a random identifier (run 48654348789, e1-permission and
+    e1e-permission-no-udp): both cells read ``host6=other`` against the public address of retail."""
+    entries = {}
+    for e in m.read_known()["differences"]:
+        if e["cell"] in ("e1-permission", "e1e-permission-no-udp"):
+            entries.setdefault(e["cell"], {})[e["signature"]] = e
+    retail = webrtc([candidate("host", 4, "cli46.lan4"), candidate("host", 6, "cli46.lan6"), candidate("srflx", 4, "rt46.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}], consecutive=False)
+    with_udp = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other"), candidate("srflx", 4, "rt46.wan4"), candidate("srflx", 6, "cli46.lan6"), candidate("srflx", 6, "cli46.lan6")],
+                      [{"family": 4, "protocol": "udp", "matches_host": False}] + [{"family": 6, "protocol": "udp", "matches_host": False}] * 2, consecutive=True)
+    no_udp_retail = webrtc([candidate("host", 4, "cli46u.lan4"), candidate("host", 6, "cli46u.lan6")], consecutive=False)
+    no_udp = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other")], consecutive=True)
+    for cell_id, ours, reference in (("e1-permission", with_udp, retail), ("e1e-permission-no-udp", no_udp, no_udp_retail)):
+        got, ref = m.readings(record(rtc=ours), dests=[]), m.readings(record(rtc=reference), dests=[])
+        written = [d.signature for d in m.compare(got, ref, ref)[0]]
+        assert sorted(entries[cell_id]) == sorted(written), "%s: the file declares what the columns write for the measured shape: %s" % (cell_id, written)
+        for entry in entries[cell_id].values():
+            assert entry["closes"] == "74: E1" and entry["why"].strip()
+    assert entries["e1-permission"]["webrtc.relation.host +host6=other -host6=public"]["why"].count("random identifier") == 1
+    assert "webrtc.relation +host6=none -host6=public" not in entries["e1e-permission-no-udp"] and not any(sig.startswith("webrtc.relation +") for e in entries.values() for sig in e), "no entry is of the old column"
 
 
 def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_rest_is_red():
@@ -1360,3 +1368,22 @@ def test_the_host_relation_is_read_against_the_reference_of_the_families_and_the
     no_srflx, srflx = (m.readings(record(rtc=webrtc([candidate("host", 6, "other")] + extra)), dests=[]) for extra in ([], [candidate("srflx", 6, "px.wan6")]))
     assert [d.column for d in m.compare(no_srflx, no_srflx, srflx)[0]] == ["webrtc.reflexive", "webrtc.relation.srflx"], "the reference of the UDP judges the server-reflexive candidates"
     assert m.compare(no_srflx, srflx, no_srflx)[0] == [], "the reference of the families does not"
+
+
+def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the_line_that_closes_them():
+    """Behind a SOCKS5 proxy whose exit has only IPv6 the DoH bootstrap of the core (one IPv4 address, prefs.py) is out of reach: nothing resolves, whatever the UDP mode. A machine declared with a private IPv4
+    address has two host candidates more than a retail home that has only IPv6, on every proxy road with such an exit."""
+    bootstrap = "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    host = "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    declared: Dict[str, Dict[str, str]] = {}
+    for e in m.read_known()["differences"]:
+        declared.setdefault(e["cell"], {})[e["signature"]] = e["closes"]
+    for cell, h3 in (("proxy-socks5-both-v6", "h3/6"), ("proxy-socks5-none-v6", "no-h3"), ("proxy-socks5-v4-v6", "no-h3")):
+        wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6/h3": bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
+                  "doh.types ours=none expected=A+AAAA": bootstrap, "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}
+        wanted.update({"h3.%s ours=n/a retail=%s" % (dest, h3): bootstrap for dest in ("dual", "h3hint", "v6only")})
+        assert declared[cell] == wanted, cell
+    for cell in ("proxy-http-v6", "proxy-https-v6"):
+        assert declared[cell] == {"webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}, cell
+    assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4"}
+    assert not any(sig.startswith("tcp.h3hint") and "/h2 retail=" in sig for sigs in declared.values() for sig in sigs), "a visit that reads h2 where retail reads h3 is not declared: the connectivity service's DNS answers close it"
