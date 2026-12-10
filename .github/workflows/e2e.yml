@@ -1577,25 +1577,31 @@ jobs:
 
   # ``The network matrix of the dual-stack lab``: tests/test_dualstack_matrix_e2e.py, our browser and RETAIL Firefox 159 reading the same cells in the same lab (tests/_dualstack_lab.py),
   # the verdict "the same outcome as retail" or a difference declared in tests/gates/dualstack_known_differences.json. The file is split by DUALSTACK_PART (i/n) in the rows
-  # `wrapper.e2e.dualstack.linux.1` to `.8` and `wrapper.e2e.dualstack.windows.1` to `.3` of ci/required-suites.json, each part a job of its own, of 15 minutes at most (the cells share the machine with no other
-  # browser, no xdist, no rerun); the shared e2e jobs leave the file out (the exclusion of tests/test_the_e2e_suite_is_accounted_for.py). Linux builds the lab with network namespaces
-  # and so runs as root, the way the root suite does (`sudo -H -E env -u XDG_RUNTIME_DIR`, the engine copied to /opt/ff); Windows is an administrator and makes one loopback adapter.
+  # `wrapper.e2e.dualstack.linux.1` to `.4` and `wrapper.e2e.dualstack.windows.1` to `.3` of ci/required-suites.json, of 15 minutes at most (the cells share the machine with no other
+  # browser, no xdist, no rerun); the shared e2e jobs leave the file out (the exclusion of tests/test_the_e2e_suite_is_accounted_for.py). Windows runs one part in a job, as an administrator,
+  # on one loopback adapter. Linux builds the lab with network namespaces and so runs as root, the way the root suite does (`sudo -H -E env -u XDG_RUNTIME_DIR`, the engine copied to /opt/ff), and
+  # runs TWO parts in a job, the parts 2*pair-1 and 2*pair of 2 * the rows of the system, as two root processes at the same time, each with a lab of its own: the prefix of its namespaces
+  # (DUALSTACK_NS_PREFIX, one of DUALSTACK_PREFIXES), its folder of work, its report folder, its junit and its GeoIP record, and no name, port or file in common (tests/_dualstack_lab.py: every
+  # name of the namespace space of the machine carries the prefix, nothing of a lab is in the root namespace). The step waits for both, and is red when either is.
   # The retail build is the official Firefox 159.0, fetched and verified by the core's scripts/retail/firefox_build.py (signature and sha256), never installed;
   # scripts/dualstack_probe.py retail-env writes where it is. The file of known differences may only shorten against main: origin/main is fetched, and a copy of main's file named by
   # DUALSTACK_MAIN_KNOWN (a root run has no business reading the runner's checkout through git). The report of each part (JSON and Markdown, DUALSTACK_REPORT_DIR) is uploaded.
-  # The number of parts is written in no job: a step counts the rows of its system in ci/required-suites.json (DUALSTACK_PARTS), and
-  # tests/test_the_e2e_suite_is_accounted_for.py holds the `part` list of each job to the numbers of those rows. The input `core_ref` (a dispatch only) installs a commit
+  # The number of parts is written in no job: a step counts the rows of its system in ci/required-suites.json (DUALSTACK_PARTS: the rows, times the parts a job runs), and
+  # tests/test_the_e2e_suite_is_accounted_for.py holds the `part` (Windows) or `pair` (Linux) list of each job to the numbers of those rows. The input `core_ref` (a dispatch only) installs a commit
   # of oss-invisible/core in place of the pinned core, for a proof of the matrix on a core that is not on the index yet.
   e2e-dualstack-linux:
-    name: e2e (dualstack, linux, part ${{ matrix.part }})
+    name: e2e (dualstack, linux, pair ${{ matrix.pair }})
     needs: [core-on-index, linux-deps-e2e]
     if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # The prefixes of the labs a job runs at the same time, one per part (the number of them is the number of parts of a job): [a-z0-9]{1,4}, tests/_dualstack_lab.py PREFIX_PATTERN.
+      DUALSTACK_PREFIXES: "d1 d2"
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        pair: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with: { fetch-depth: 1 }
@@ -1638,7 +1644,7 @@ jobs:
           prefix = "wrapper.e2e.dualstack.%s." % os.environ["SYSTEM"]
           rows = [r["id"] for r in json.load(open("ci/required-suites.json", encoding="utf-8")) if r["id"].startswith(prefix)]
           assert rows, "no row of the registry starts with " + prefix
-          print("DUALSTACK_PARTS=%d" % len(rows))
+          print("DUALSTACK_PARTS=%d" % (len(rows) * len(os.environ["DUALSTACK_PREFIXES"].split())))
           PY
       - name: The Linux packages (the run's linux-deps-e2e job, no mirror)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1695,49 +1701,113 @@ jobs:
           python core/scripts/retail/firefox_build.py fetch --version 159.0 --work /opt/retail
           chmod -R go+rX /opt/retail
           python scripts/dualstack_probe.py retail-env --work /opt/retail >> "$GITHUB_ENV"
-      - name: The matrix, part ${{ matrix.part }}, as root (network namespaces), alone on the machine
+      # Two parts, parts 2*pair-1 and 2*pair of DUALSTACK_PARTS, two root processes at the same time on this machine. Each one has a lab of its own and shares nothing with the other: the prefix
+      # of its namespaces (DUALSTACK_NS_PREFIX), its folder of work (--basetemp), its report folder, its junit and its GeoIP record (GEOIP_USED_OUT). What both read and neither writes is the engine
+      # in /opt/ff, the retail build in /opt/retail, the GeoIP database and the security state. The step waits for both: it is red when either is, with the outcome of each in the log.
+      - name: The matrix, parts of pair ${{ matrix.pair }}, as root (network namespaces), two labs on the machine
         env:
           PYTHONUNBUFFERED: "1"
+          PAIR: ${{ matrix.pair }}
         run: |
+          set -uo pipefail
           sudo rm -rf /opt/ff
           sudo cp -a "$(dirname "$FF")" /opt/ff
           sudo chown -R root:root /opt/ff
           sudo chmod -R go+rX /opt/ff
           ROOT_FF="/opt/ff/$(basename "$FF")"
           mkdir -p "$RUNNER_TEMP/dualstack-report"
-          JUNIT="${RUNNER_TEMP}/dualstack-e2e.xml"
-          sudo -H -E env -u PYTEST_ADDOPTS -u XDG_RUNTIME_DIR "PATH=$PATH" INVPW_BINARY_PATH="$ROOT_FF" STEALTHFOX_E2E_BINARY="$ROOT_FF" DUALSTACK_PART="${{ matrix.part }}/$DUALSTACK_PARTS" DUALSTACK_REPORT_DIR="$RUNNER_TEMP/dualstack-report" python -u -m pytest tests/test_dualstack_matrix_e2e.py -m e2e -o addopts= -o junit_family=xunit2 -q -p no:cacheprovider -p no:rerunfailures -rs --junitxml="$JUNIT"
-          python - "$JUNIT" <<'PY'
+          set -- $DUALSTACK_PREFIXES
+          PER_JOB=$#
+          SLOT=0
+          PIDS=()
+          PARTS=()
+          set +e
+          for PREFIX in "$@"; do
+            SLOT=$((SLOT + 1))
+            PART=$(( (PAIR - 1) * PER_JOB + SLOT ))
+            PARTS+=("$PART")
+            mkdir -p "$RUNNER_TEMP/dualstack-report/part-$PART"
+            ( sudo -H -E env -u PYTEST_ADDOPTS -u XDG_RUNTIME_DIR "PATH=$PATH" INVPW_BINARY_PATH="$ROOT_FF" STEALTHFOX_E2E_BINARY="$ROOT_FF" \
+              DUALSTACK_NS_PREFIX="$PREFIX" DUALSTACK_PART="$PART/$DUALSTACK_PARTS" DUALSTACK_REPORT_DIR="$RUNNER_TEMP/dualstack-report/part-$PART" \
+              GEOIP_USED_OUT="$(dirname "$GEOIP_USED_OUT")/geoip-used-$PART.json" \
+              python -u -m pytest tests/test_dualstack_matrix_e2e.py -m e2e -o addopts= -o junit_family=xunit2 -q -p no:cacheprovider -p no:rerunfailures -rs \
+              --basetemp="/tmp/dualstack-work-$PREFIX" --junitxml="$RUNNER_TEMP/dualstack-e2e-$PART.xml"
+              echo "$?" > "$RUNNER_TEMP/dualstack-exit-$PART" ) 2>&1 | sed -u "s/^/[part $PART, $PREFIX] /" &
+            PIDS+=("$!")
+          done
+          STATUS=0
+          for I in "${!PIDS[@]}"; do
+            wait "${PIDS[$I]}"
+            CODE="$(cat "$RUNNER_TEMP/dualstack-exit-${PARTS[$I]}" 2>/dev/null || echo missing)"
+            if [ "$CODE" = "0" ]; then
+              echo "part ${PARTS[$I]}: the matrix is green"
+            else
+              echo "part ${PARTS[$I]}: the matrix is RED (exit $CODE)"
+              STATUS=1
+            fi
+          done
+          python - "$PAIR" "$RUNNER_TEMP" "${PARTS[@]}" <<'PY' || STATUS=1
           import sys, xml.etree.ElementTree as ET
-          root = ET.parse(sys.argv[1]).getroot()
-          suite = root if root.tag == "testsuite" else root.find("testsuite")
-          counts = {k: int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")}
-          print(counts)
-          sys.exit(0 if counts == {"tests": 3, "failures": 0, "errors": 0, "skipped": 0} else 1)
+          sys.path.insert(0, "scripts")
+          import ci_verdict
+          pair, temp, parts = sys.argv[1], sys.argv[2], sys.argv[3:]
+          row = ci_verdict.find_suite(ci_verdict.effective_rows("ci/required-suites.json"), "wrapper.e2e.dualstack.linux." + pair, "linux")
+          # The row counts the tests of the junits of its parts together: every part is the same three tests (the control of the lab, the file of known differences, the cells).
+          total, bad = 0, []
+          for part in parts:
+              try:
+                  root = ET.parse("%s/dualstack-e2e-%s.xml" % (temp, part)).getroot()
+              except (OSError, ET.ParseError) as failure:
+                  bad.append("part %s: no readable junit (%s)" % (part, failure))
+                  continue
+              suite = root if root.tag == "testsuite" else root.find("testsuite")
+              counts = {k: int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")}
+              print("part %s: %s" % (part, counts))
+              total += counts["tests"]
+              if counts["failures"] or counts["errors"] or counts["skipped"] or counts["tests"] * len(parts) != row["min_tests"]:
+                  bad.append("part %s: %s, the row %s wants %d tests in all, %d for each of its %d parts, none failed, none skipped" % (part, counts, row["id"], row["min_tests"], row["min_tests"] // len(parts), len(parts)))
+          print("%s: %d tests in the junits of the parts, the row wants %d" % (row["id"], total, row["min_tests"]))
+          if total != row["min_tests"]:
+              bad.append("%s: %d tests in all, not %d" % (row["id"], total, row["min_tests"]))
+          for line in bad:
+              print("RED " + line)
+          sys.exit(1 if bad else 0)
           PY
-      - name: The leg ran with the pinned GeoIP database
+          exit "$STATUS"
+      - name: Each part ran with the pinned GeoIP database
         if: always()
         shell: bash
         run: |
           python scripts/ci_lab_geoip.py evidence --out "$(dirname "$GEOIP_USED_OUT")/geoip-evidence.json" > /dev/null
-          python scripts/ci_lab_geoip.py verify --evidence "$(dirname "$GEOIP_USED_OUT")/geoip-evidence.json" --used "$GEOIP_USED_OUT"
-      - name: The lab torn down and what it left closed (namespaces, servers, browsers)
+          set -- $DUALSTACK_PREFIXES
+          for I in $(seq 1 $#); do
+            PART=$(( (PAIR - 1) * $# + I ))
+            python scripts/ci_lab_geoip.py verify --evidence "$(dirname "$GEOIP_USED_OUT")/geoip-evidence.json" --used "$(dirname "$GEOIP_USED_OUT")/geoip-used-$PART.json"
+          done
+        env:
+          PAIR: ${{ matrix.pair }}
+      - name: The labs torn down and what they left closed (namespaces, servers, browsers; each lab by its prefix)
         if: always()
-        run: sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python scripts/dualstack_probe.py cleanup
-      - name: The report and the junit belong to the runner user
+        run: |
+          for PREFIX in $DUALSTACK_PREFIXES; do
+            sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python scripts/dualstack_probe.py cleanup --prefix "$PREFIX"
+          done
+      - name: The reports and the junits belong to the runner user
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/dualstack-report"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/dualstack-report"
-          if [ -e "$RUNNER_TEMP/dualstack-e2e.xml" ]; then sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/dualstack-e2e.xml"; fi
-      - name: Upload the report of the part (JSON and Markdown) and the junit
+          for FILE in "$RUNNER_TEMP"/dualstack-e2e-*.xml "$RUNNER_TEMP"/geoip/geoip-used-*.json; do
+            if [ -e "$FILE" ]; then sudo chown "$(id -u):$(id -g)" "$FILE"; fi
+          done
+      - name: Upload the reports of the parts (JSON and Markdown) and their junits
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: dualstack-linux-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: dualstack-linux-${{ matrix.pair }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/dualstack-report
-            ${{ runner.temp }}/dualstack-e2e.xml
+            ${{ runner.temp }}/dualstack-e2e-*.xml
           if-no-files-found: warn
           retention-days: 14
 

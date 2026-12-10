@@ -114,7 +114,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
         stack.callback(linux.teardown)
         linux.build()
         description["linux"] = linux.describe()
-        server_prefix, server_ns = linux.exec_prefix(lab.SERVER_NS), lab.SERVER_NS
+        server_prefix, server_ns = linux.exec_prefix(lab.server_ns()), lab.server_ns()
         prefix_of: Callable[[str], List[str]] = lambda label: linux.exec_prefix(lab.client(label).ns)      # noqa: E731
         extra_services: List[str] = []
     else:
@@ -392,7 +392,9 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
                                            "dns.names": {"ours": matrix.dns_names(mine.dns_log), "retail": matrix.dns_names(theirs.dns_log)}}
                                     for name, (mine, theirs) in measured.diagnoses.items()}
     if measured.world.trap_log is not None:
-        diagnosis["queries_at_the_dns_trap"] = len(lab.read_jsonl(measured.world.trap_log))
+        leaks, service = lab.trap_queries(lab.read_jsonl(measured.world.trap_log))
+        diagnosis["queries_at_the_dns_trap"] = len(leaks)
+        diagnosis["connectivity_service_queries_at_the_dns_trap"] = len(service)
     perimeter = {cell_id: [list(item) for item in p.why_os] for cell_id, p in measured.perimeters.items() if p.why_os}
     report = {"part": "%d/%d" % part, "platform": measured.world.platform, "known_file": matrix.KNOWN_RELATIVE, "red": outcome.red, "known": outcome.verdict.known, "cells": report_cells, "os_perimeter": perimeter,
               "diagnosis": diagnosis}
@@ -432,7 +434,7 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> Any:
         pytest.fail(str(failure), pytrace=False)
     with contextlib.ExitStack() as stack:
         try:
-            world = build_world(stack, tmp_path_factory.mktemp("dualstack-matrix"))
+            world = build_world(stack, tmp_path_factory.mktemp("dualstack-matrix-" + lab.ns_prefix()))
         except Exception as failure:      # noqa: BLE001  the lab that was not built is a red run with its words, and the stack tears down what was made
             pytest.fail("the lab was not built, no finding about ours: %s: %s" % (type(failure).__name__, failure), pytrace=False)
         yield run_matrix(world, part), part

@@ -1,7 +1,7 @@
 """The dual-stack probe: retail Firefox 159 in the dual-stack lab reaches the sites over IPv6 where it must and over IPv4 where it must.
 
     python scripts/dualstack_probe.py run [--out result/dualstack]    # build the lab, run the cases, write the record and the summary, tear the lab down
-    python scripts/dualstack_probe.py cleanup                         # tear the lab down and close what it left (a step with ``if: always()``)
+    python scripts/dualstack_probe.py cleanup [--prefix P | --all]    # tear the lab of the prefix down (default: DUALSTACK_NS_PREFIX, ds) and close what it left, or every lab of the machine (a step with ``if: always()``)
     python scripts/dualstack_probe.py retail-env --work DIR           # print ``INVPW_RETAIL_FIREFOX=<path>`` for a build that firefox_build.py fetched into DIR
     python scripts/dualstack_probe.py retail-case --client LABEL --out DIR --port N   # (internal) the cases of one client, run inside its namespace
     python scripts/dualstack_probe.py udp-listen --log FILE --ports-file FILE            # (internal) the UDP listener of the server namespace
@@ -200,7 +200,7 @@ def row(case: str, destination: str, expected: str, read: str, ok: Optional[bool
 def proxy_rows(case: Dict[str, Any], trap_log: Path, before: int, after: int) -> List[Dict[str, Any]]:
     """The two checks of the browser behind a proxy that was started without one: the trap saw a query, and nothing reached the server namespace (``before`` and ``after`` count its logs)."""
     measured = not case.get("error")
-    queries = len(lab.read_jsonl(trap_log))
+    queries = len(lab.trap_queries(lab.read_jsonl(trap_log))[0])
     return [row(lab.PROXY_CLIENT, "dns-trap", ">= 1 query", "%d queries" % queries, (queries >= 1) if measured else None),
             row(lab.PROXY_CLIENT, "requests-at-ds-srv", "0", str(after - before), (after == before) if measured else None)]
 
@@ -325,14 +325,14 @@ def build_and_measure(out: Path, diagnosis: Dict[str, Any]) -> Dict[str, Dict[st
         try:
             linux.build()
             diagnosis["linux"] = linux.describe()
-            servers = start_servers(linux.exec_prefix(lab.SERVER_NS), lab.SERVER_NS, out)
+            servers = start_servers(linux.exec_prefix(lab.server_ns()), lab.server_ns(), out)
             proxies = lab.router("px")
             extra: List[lab.ServerProcess] = [
                 lab.ServerProcess("trap", linux.exec_prefix(proxies.ns) + lab.trap_argv(proxies.ns, out / "trap-log.jsonl"), out),
-                lab.ServerProcess("udp", linux.exec_prefix(lab.SERVER_NS) + [sys.executable, str(Path(__file__).resolve()), "udp-listen", "--log", str(out / "udp-log.jsonl"),
+                lab.ServerProcess("udp", linux.exec_prefix(lab.server_ns()) + [sys.executable, str(Path(__file__).resolve()), "udp-listen", "--log", str(out / "udp-log.jsonl"),
                                                                               "--ports-file", str(out / UDP_PORTS)], out)]
             context = lab.router(lab.CONTEXT_PROXY)
-            for ns, name in ((lab.SERVER_NS, "peer-srv"), (context.ns, "peer-pxa")):
+            for ns, name in ((lab.server_ns(), "peer-srv"), (context.ns, "peer-pxa")):
                 extra.append(lab.ServerProcess(name, linux.exec_prefix(ns) + [sys.executable, str(Path(__file__).resolve()), "peer-listen", "--ports-file", str(out / (name + "-" + PEER_PORTS))], out))
             for server in extra:
                 servers.append(server)
@@ -414,8 +414,13 @@ def run_probe(out: Path) -> int:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the rest
 
-def cleanup() -> int:
-    """The lab torn down whatever state a failed run left: the processes of the lab first, then the namespaces (Linux) or the rule and the adapter (Windows)."""
+def cleanup(prefix: Optional[str] = None, everything: bool = False) -> int:
+    """The lab torn down whatever state a failed run left. On Linux: the namespaces of the lab of ``prefix`` (``DUALSTACK_NS_PREFIX``, ``ds`` when it is not set) and the processes in them, and
+    nothing of another lab on the machine; with ``everything``, the processes of the lab by their command lines first, then the namespaces of every prefix. On Windows (one lab per machine): the
+    processes of the lab, the rule and the adapter."""
+    if sys.platform.startswith("linux") and not everything:
+        lab.LinuxLab.teardown(prefix)
+        return EXIT_PASS
     import psutil
 
     me = os.getpid()
@@ -423,7 +428,7 @@ def cleanup() -> int:
         if process.info["pid"] != me and any(marker in " ".join(process.info["cmdline"] or []) for marker in LEFTOVER_MARKERS):
             lab.kill_tree(process.info["pid"])
     if sys.platform.startswith("linux"):
-        lab.LinuxLab.teardown()
+        lab.LinuxLab.teardown(everything=True)
     else:
         lab.WindowsLab.teardown()
     return EXIT_PASS
@@ -500,7 +505,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run")
     run.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    sub.add_parser("cleanup")
+    clean = sub.add_parser("cleanup")
+    clean.add_argument("--prefix", default=None, help="the prefix of the lab to remove (default: DUALSTACK_NS_PREFIX, then ds)")
+    clean.add_argument("--all", action="store_true", help="every lab of the machine, whatever its prefix, and the leftover processes of the lab by their command lines")
     env = sub.add_parser("retail-env")
     env.add_argument("--work", type=Path, required=True)
     case = sub.add_parser("retail-case")
@@ -531,7 +538,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "run":
         return run_probe(args.out)
     if args.command == "cleanup":
-        return cleanup()
+        return cleanup(args.prefix, args.all)
     if args.command == "retail-env":
         return retail_env(args.work)
     retail_case(args.client, args.out, args.port)

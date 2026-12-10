@@ -13,6 +13,7 @@ What is held:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -113,6 +114,7 @@ def test_the_prefs_both_browsers_get():
     with_permission = parsed(webrtc={"permission": True, "stun": [], "stun_port": None}, prefs={"media.navigator.streams.fake": False, "a.b": 1})
     prefs = cells.effective_prefs(with_permission)
     assert prefs["media.navigator.permission.disabled"] is True, "the permission is given without a prompt"
+    assert prefs["media.navigator.permission.fake"] is True, "a fake device counts as capturing (DeviceListener::CapturingAudio), the condition that stops the host addresses being hidden"
     assert prefs["media.navigator.streams.fake"] is False, "a pref of the case wins over the media prefs"
     assert prefs["a.b"] == 1 and prefs[HTTP3_PREF] is False
     assert cells.effective_prefs(parsed(prefs={HTTP3_PREF: True}))[HTTP3_PREF] is True, "a pref of the case wins"
@@ -170,6 +172,17 @@ def test_the_address_of_each_destination():
     assert cells.visit_url(case, "lit4", 1) == "https://%s:%d/family?v=1" % (lab.SITE4, SITE_PORT)
     assert cells.visit_url(case, "h3hint", 2) == "https://h3hint.test/family?v=2", "the hint site is at 443: no port in the address"
     assert cells.visit_url(dict(case, hint_port=HINT_PORT + 1), "h3hint", 2) == "https://h3hint.test:%d/family?v=2" % (HINT_PORT + 1)
+
+
+def test_the_udp_stun_servers_of_ours_are_the_lab_stun_over_ipv4_and_over_ipv6_in_brackets():
+    servers = cells.exit_stun_servers(STUN_PORT)
+    assert servers == ["%s:%d" % (services.STUN4, STUN_PORT), "[%s]:%d" % (services.STUN6, STUN_PORT)]
+    assert parsed(udp_stun=servers)["udp_stun"] == servers and parsed()["udp_stun"] == []
+    with pytest.raises(cells.CaseError, match="ours only"):
+        parsed("retail", udp_stun=servers)
+    for bad in ("x", [1], [""]):
+        with pytest.raises(cells.CaseError, match="udp_stun"):
+            parsed(udp_stun=bad)
 
 
 def test_the_stun_servers_of_a_case():
@@ -282,6 +295,34 @@ def test_the_relations_between_candidates():
     assert cells.relations_of(hidden)["srflx_matches_host"][0]["matches_host"] is False, "a name is not known to be an address"
 
 
+def _beside(address: str) -> str:
+    """Another address of the same /64 (the host a declared prefix and a random identifier give), built from the number of the plan's address."""
+    return str(ipaddress.ip_address(int(ipaddress.ip_address(address)) ^ 0xABCD))
+
+
+def test_the_public_address_of_a_family_is_what_the_plan_says_a_server_sees():
+    public = cells.public_addresses()
+    home = lab.client("cli46")
+    assert ipaddress.ip_address(home.v6.client) in public[6] and ipaddress.ip_address(lab.router("rt46").wan4.client) in public[4]
+    assert ipaddress.ip_address(home.v4.client) not in public[4], "the private address of a home behind NAT44 is not public"
+    assert all(ipaddress.ip_address(c.exit_address(f)) in public[f] for c in lab.CLIENTS for f in (4, 6) if c.exit_address(f) is not None)
+
+
+def test_the_host_candidates_against_the_public_address_of_each_family():
+    home = lab.client("cli46")
+    same = cells.relations_of(candidates(line(home.v4.client, 4000), line(home.v6.client, 4001), line(lab.router("rt46").wan4.client, 4002, "srflx", related=home.v4.client, related_port=4000)))
+    assert same["host_is_public"] == {"v4": False, "v6": True}, "the host at the address the lab sees is public; the private one of IPv4 is not"
+    assert same["has_srflx"] == {"v4": True, "v6": False}
+    built = cells.relations_of(candidates(line(home.v4.client, 4000), line(_beside(home.v6.client), 4001), line(home.v6.client, 4001, "srflx")))
+    assert built["host_is_public"]["v6"] is False and built["has_srflx"]["v6"] is True, "a host built from the prefix is not the public address"
+    mixed = cells.relations_of(candidates(line(home.v6.client, 4001), line(_beside(home.v6.client), 4001, protocol="TCP")))
+    assert mixed["host_is_public"]["v6"] is False, "one host that is not public is the reading"
+    hidden = cells.relations_of(candidates(line("name.local", 4000)))
+    assert hidden["host_is_public"] == {"v4": None, "v6": None} and hidden["has_srflx"] == {"v4": False, "v6": False}, "a name has no address to compare"
+    assert cells.relations_of([])["host_is_public"] == {"v4": None, "v6": None}
+    assert cells.relations_of(candidates(line(home.v6.client, 4001)), public={4: set(), 6: set()})["host_is_public"]["v6"] is False, "the public addresses are the ones given"
+
+
 def test_consecutive_host_ports_of_the_two_families():
     home = lab.client("cli46")
     consecutive = candidates(line(home.v4.client, 4000), line(home.v6.client, 4001))
@@ -343,6 +384,15 @@ def test_the_script_of_the_page_is_one_text_for_every_side():
         cells.unwrap(None)
     with pytest.raises(cells.CellScriptError, match="ReferenceError"):
         cells.unwrap(json.dumps({"ok": False, "error": "ReferenceError: x is not defined"}))
+
+
+def test_the_page_is_capturing_while_the_ice_gathers():
+    """Firefox 159 shows the host addresses only while the window actively captures (or has a persistent permission): the stream is taken before the connection, kept, and never stopped by the script."""
+    script = cells.webrtc_start_js([], True)
+    assert len(re.findall(r"\bgather\b", script)) == 2 and script.index("getUserMedia") < script.index("begin.then(gather)"), "the connection is made only by gather, which runs after the stream is granted"
+    assert "window.__cellStream = stream" in script, "the page keeps the stream"
+    assert not re.search(r"\.stop\(|getTracks|removeTrack|\.close\(", script), "nothing in the script ends the capture"
+    assert cells.MEDIA_PREFS["media.navigator.permission.fake"] is True and cells.MEDIA_PREFS["media.navigator.streams.fake"] is True
 
 
 def test_the_webrtc_script_ends_at_an_event_and_uses_no_timer():
@@ -560,13 +610,38 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
     cells.run_side("ours", case, record)
     assert record["launch"]["ok"] is True and seen["measured"] and seen["closed"]
     assert seen["args"] == (7,) and seen["kwargs"]["headless"] is True
+    assert seen["kwargs"]["udp_stun_servers"] is None, "a case that names no STUN servers leaves the launch on the defaults"
     assert seen["kwargs"]["proxy"] == {"server": "http://px.test:8", "username": "u", "password": "p"}
-    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.permission.fake": True,
+                                         "media.navigator.streams.fake": True}
     assert record["prefs_that_differ"][HTTP3_PREF] is False, "the record lists it among the prefs that differ from the retail default"
     assert seen["page_options"] == {"ignore_https_errors": True}
     assert seen["environment"] == {"REQUESTS_CA_BUNDLE": "ca.pem", "STEALTHFOX_GEOIP_MMDB": "geo.mmdb", "STEALTHFOX_WEBRTC_NETWORK": "v4=a;v6=0;p6="}
     assert record["declaration"] == "v4=a;v6=0;p6=" and "password" not in json.dumps(record) and record["road"] == {"kind": "http", "host": "px.test", "port": 8}
     assert os.environ.get("REQUESTS_CA_BUNDLE") != "ca.pem", "the environment of the process is what it was when the run ends"
+
+
+def test_the_wrapper_is_launched_with_the_udp_stun_servers_of_the_case(monkeypatch):
+    import invisible_playwright
+
+    seen: Dict[str, Any] = {}
+
+    class Recording:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen["kwargs"] = kwargs
+
+        def __enter__(self) -> Any:
+            return object()
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Recording)
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: None)
+    servers = cells.exit_stun_servers(STUN_PORT)
+    cells.run_side("ours", parsed(udp_stun=servers), cells.new_record("ours", "unit"))
+    assert seen["kwargs"]["udp_stun_servers"] == servers and servers[1].startswith("[") and servers[1].endswith("]:%d" % STUN_PORT)
+    assert "udp_stun" not in cells.side_prefs("retail", parsed("retail")) and "udp_stun" not in cells.effective_prefs(parsed(udp_stun=servers)), "no pref carries it: the retail browser has no such input"
 
 
 def test_a_retail_launch_that_fails_is_a_record_too(monkeypatch):
@@ -808,87 +883,147 @@ def test_the_record_that_says_a_quic_connection_arrived():
     assert cells.quic_target(case, "dual") == ("dual.test", SITE_PORT) and cells.quic_target(case, "lit6") == (None, SITE_PORT) and cells.quic_target(case, "h3hint") == ("h3hint.test", HINT_PORT)
 
 
-class QuicTab(FakeTab):
-    """A tab on a site that answers h2 until a QUIC connection reached it: the connection arrives (a record in the log) some looks after the page that carried the Alt-Svc."""
+class FakeClock:
+    """The time of a test: it only moves when the tab says a visit took a second."""
 
-    def __init__(self, log: Path, looks_until_quic: int, family: int = 6) -> None:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class QuicTab(FakeTab):
+    """A tab on a site that serves the pages over h2 until the visit ``quic_from``, and from then over QUIC (the Alt-Svc map of the browser is ready): the site writes what it served in its log, each request with
+    the query of the visit. A visit takes a second of the fake clock, nothing else moves it."""
+
+    def __init__(self, log: Path, quic_from: Optional[int], clock: FakeClock, family: int = 6, handshake_at: Optional[int] = None) -> None:
         super().__init__(self.answer)
-        self.log, self.looks_until_quic, self.family, self.looks, self.visits_at_quic = log, looks_until_quic, family, 0, None
-        self.quic_arrived = False
+        self.log, self.quic_from, self.clock, self.family, self.handshake_at = log, quic_from, clock, family, handshake_at
+        self.seq = 0
         self.events: List[str] = []
 
+    def write(self, **record: Any) -> None:
+        self.seq += 1
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"seq": self.seq, "service": "site", "family": self.family, "port": SITE_PORT, "path": services.FAMILY_PATH, **record}) + "\n")
+
+    def over_quic(self, n: int) -> bool:
+        return self.quic_from is not None and n >= self.quic_from
+
     def answer(self, url: str) -> Dict[str, Any]:
-        return {"family": 6, "protocol": "h3" if self.quic_arrived else "h2"}
+        return {"family": self.family, "protocol": "h3" if self.over_quic(int(url.rsplit("v=", 1)[1])) else "h2"}
 
     def goto(self, url: str) -> Optional[str]:
+        n = int(url.rsplit("v=", 1)[1])
         self.events.append("visit")
+        self.clock.now += 1.0
+        if self.handshake_at == n:
+            self.write(event="handshake", transport="quic", host="dual.test", alpn="h3")
+        quic = self.over_quic(n)
+        self.write(event="request", transport="quic" if quic else "tcp", host="dual.test:%d" % SITE_PORT, alpn="h3" if quic else "h2", query="?v=%d" % n)
         return super().goto(url)
 
     def pause(self) -> None:
-        self.events.append("look")
-        self.looks += 1
-        if self.looks == self.looks_until_quic:
-            self.quic_arrived = True
-            with open(self.log, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(quic_record(1 + len(self.visited), family=self.family)) + "\n")
+        self.events.append("pause")
 
 
 def quic_case(log: Path, **changes: Any) -> Dict[str, Any]:
     return parsed(**{"destinations": ["dual"], "h3_visits": 4, "site_log": str(log), "quic_road": True, **changes})
 
 
-def test_the_next_visit_waits_for_the_quic_connection_of_the_visit_before(tmp_path):
-    log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=3)
+def run_visits(tab: QuicTab, case: Dict[str, Any]) -> Dict[str, Any]:
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
+    cells.visit_destination(tab, case, record, "default", "dual", tab.clock)
+    return record
+
+
+def reading(record: Dict[str, Any]) -> str:
+    """What the matrix reads of the column h3 (``_dualstack_matrix``: the first visit that is ``ok`` and says h3)."""
+    rows = [r for r in record["visits"] if r["outcome"] == "ok" and r["protocol"] == "h3"]
+    return "h3/%s" % rows[0]["family"] if rows else "no-h3"
+
+
+def test_the_request_over_quic_of_a_visit_is_the_record_with_its_query():
+    records = [dict(quic_record(1), event="request", path="/family", query="?v=2", host="dual.test:%d" % SITE_PORT), dict(quic_record(2), event="request", path="/family", query="?v=3", host="")]
+    assert cells.quic_request(records, 0, "dual.test", SITE_PORT, 2)["seq"] == 1
+    assert cells.quic_request(records, 0, "dual.test", SITE_PORT, 3)["seq"] == 2
+    assert cells.quic_request(records, 0, "dual.test", SITE_PORT, 4) is None, "no other visit's request"
+    assert cells.quic_request(records, 1, "dual.test", SITE_PORT, 2) is None, "a request before the visit is not the visit's"
+    assert cells.quic_request(records, 0, "v4only.test", SITE_PORT, 2) is None, "another name is another destination"
+    assert cells.quic_request(records, 0, None, SITE_PORT, 2)["family"] == 6, "a literal has no name: the port says which site"
+    assert cells.quic_request(records, 0, None, SITE_PORT + 1, 2) is None
+    assert cells.quic_request([dict(quic_record(3), event="handshake", query="?v=2", path="/family")], 0, None, SITE_PORT, 2) is None, "a handshake is not a request"
+    assert cells.quic_request([dict(quic_record(4, transport="tcp"), event="request", query="?v=2", path="/family")], 0, None, SITE_PORT, 2) is None, "a request over TCP is not QUIC"
+
+
+def test_the_third_visit_is_the_one_served_over_quic_and_a_visit_more_confirms_it(tmp_path):
+    log = tmp_path / "services.jsonl"
+    tab = QuicTab(log, quic_from=3, clock=FakeClock())
+    record = run_visits(tab, quic_case(log))
     rows = record["visits"]
-    assert [(r["n"], r["protocol"]) for r in rows] == [(1, "h2"), (2, "h3"), (3, "h3")], "the second visit finds the connection the first one made"
-    assert rows[0]["quic"] == {"handshake": True, "family": 6}
-    assert rows[1]["quic"] is None and rows[2]["quic"] is None, "an h3 visit is not waited after, and neither is the last"
-    assert tab.events[:5] == ["visit", "look", "look", "look", "visit"], "the looks came between the two visits, and nothing else decided when the second one was made"
+    assert [(r["n"], r["protocol"]) for r in rows] == [(1, "h2"), (2, "h2"), (3, "h3"), (4, "h3")], "the third visit reads h3 and one more confirms it, and no more"
+    assert [r["quic"]["request"] for r in rows] == [False, False, True, True] and rows[2]["quic"]["family"] == 6 and rows[0]["quic"]["family"] is None
+    assert not any(r["quic"]["deadline"] for r in rows) and reading(record) == "h3/6"
+    assert tab.events == ["visit"] * 4, "nothing between two visits: each visit is the stimulus of the next"
 
 
-def test_without_the_quic_connection_the_next_visit_is_made_and_the_record_says_it_did_not_come(tmp_path, monkeypatch):
-    monkeypatch.setattr(cells, "QUIC_DEADLINE_S", 0.0)
+def test_a_visit_beyond_the_old_budget_is_still_waited_for(tmp_path):
+    """RED on the code that spent a budget: ``h3_visits`` 2 gave three visits, all h2, and the column read no-h3, while the browser used QUIC from the sixth visit."""
     log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=10 ** 9)
+    tab = QuicTab(log, quic_from=6, clock=FakeClock())
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
-    assert [r["n"] for r in record["visits"]] == [1, 2, 3, 4, 5], "every visit of the budget is made"
-    assert [r["quic"] for r in record["visits"]] == [{"handshake": False, "family": None}] + [None] * 4, "only the first visit of a destination is waited after"
-    assert cells.QUIC_DEADLINE_S == 0.0 and QUIC_DEADLINE_DEFAULT >= 30.0
+    cells.visit_destination(tab, quic_case(log, h3_visits=2), record, "default", "dual")
+    assert [(r["n"], r["protocol"]) for r in record["visits"]] == [(1, "h2"), (2, "h2"), (3, "h2"), (4, "h2"), (5, "h2"), (6, "h3"), (7, "h3")]
+    assert reading(record) == "h3/6"
 
 
-def test_the_wait_for_quic_is_made_after_the_first_visit_only(tmp_path, monkeypatch):
-    """Where UDP reaches the site the first visit is waited after and no other: the second visit still h2 is followed by the third at once."""
-    calls: List[Any] = []
-    monkeypatch.setattr(cells, "wait_for_quic", lambda tab, case, dest, mark: calls.append(dest) or {"handshake": False, "family": None})
+def test_the_request_over_quic_at_the_second_visit_gives_h3_at_the_second(tmp_path):
+    log = tmp_path / "services.jsonl"
+    record = run_visits(QuicTab(log, quic_from=2, clock=FakeClock()), quic_case(log))
+    assert [(r["n"], r["protocol"]) for r in record["visits"]] == [(1, "h2"), (2, "h3"), (3, "h3")] and reading(record) == "h3/6"
+
+
+def test_a_first_visit_that_is_already_served_over_quic_gets_the_confirmation_only(tmp_path):
+    log = tmp_path / "services.jsonl"
+    record = run_visits(QuicTab(log, quic_from=1, clock=FakeClock()), quic_case(log))
+    assert [(r["n"], r["protocol"], r["quic"]["request"]) for r in record["visits"]] == [(1, "h3", True), (2, "h3", True)]
+
+
+def test_with_no_request_over_quic_the_deadline_ends_the_visits_and_the_reading_is_no_h3(tmp_path):
+    log = tmp_path / "services.jsonl"
+    clock = FakeClock()
+    tab = QuicTab(log, quic_from=None, clock=clock, handshake_at=2)
+    record = run_visits(tab, quic_case(log, h3_visits=1))
+    rows = record["visits"]
+    assert len(rows) == 1 + int(cells.QUIC_DEADLINE_S) and clock.now == len(rows), "a visit takes a second: the first, and the thirty of the deadline"
+    assert {r["protocol"] for r in rows} == {"h2"} and reading(record) == "no-h3"
+    assert [r["quic"]["deadline"] for r in rows] == [False] * (len(rows) - 1) + [True], "the record says the deadline ended it"
+    assert not any(r["quic"]["request"] for r in rows) and rows[0]["quic"]["handshake"] is False and rows[-1]["quic"]["handshake"] is True, "the handshake alone is not the use of QUIC"
+    assert cells.QUIC_DEADLINE_S == QUIC_DEADLINE_DEFAULT >= 30.0
+
+
+def test_a_visit_that_fails_ends_the_repetition_at_once(tmp_path):
     log = tmp_path / "services.jsonl"
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(QuicTab(log, looks_until_quic=10 ** 9), quic_case(log), record, "default", "dual")
-    assert [r["n"] for r in record["visits"]] == [1, 2, 3, 4, 5]
-    assert calls == ["dual"] and [r["n"] for r in record["visits"] if r["quic"] is not None] == [1]
+    cells.visit_destination(FakeTab(lambda url: {"error": "connectionFailure"}), quic_case(log), record, "default", "dual", FakeClock())
+    assert [(r["outcome"], r["quic"]) for r in record["visits"]] == [("error:connectionFailure", None)]
 
 
 @pytest.mark.parametrize("h3_visits", [0, 1, 4])
 def test_a_network_with_no_udp_to_the_site_waits_for_nothing(tmp_path, h3_visits):
-    """``quic_road`` false (cli46u, a proxy that carries no UDP): the event cannot come, so no visit is followed by a wait, though the budget of extra visits is spent."""
+    """``quic_road`` false (cli46u, a proxy that carries no UDP): the event cannot come, so the budget of extra visits (0 in a case of the matrix: one visit) is all there is, and no visit looks at the log."""
     log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=1)
-    record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log, h3_visits=h3_visits, quic_road=False), record, "default", "dual")
+    tab = QuicTab(log, quic_from=None, clock=FakeClock())
+    record = run_visits(tab, quic_case(log, h3_visits=h3_visits, quic_road=False))
     assert [r["n"] for r in record["visits"]] == list(range(1, h3_visits + 2)), "the budget is spent as it was"
-    assert [r["quic"] for r in record["visits"]] == [None] * (h3_visits + 1) and "look" not in tab.events
+    assert all(r["quic"] is None for r in record["visits"]) and "pause" not in tab.events
 
 
-def test_the_first_visit_that_is_already_h3_is_not_waited_after(tmp_path):
+def test_a_workload_with_no_extra_visits_makes_one_visit_even_where_udp_reaches_the_site(tmp_path):
     log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=1)
-    tab.quic_arrived = True
-    record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
-    assert [r["quic"] for r in record["visits"]] == [None, None] and "look" not in tab.events
+    record = run_visits(QuicTab(log, quic_from=None, clock=FakeClock()), quic_case(log, h3_visits=0))
+    assert [r["n"] for r in record["visits"]] == [1] and record["visits"][0]["quic"] is None
 
 
 def test_the_case_says_whether_udp_reaches_the_site():
@@ -898,20 +1033,74 @@ def test_the_case_says_whether_udp_reaches_the_site():
 
 
 def test_a_case_with_no_log_waits_for_nothing(tmp_path):
-    tab = QuicTab(tmp_path / "services.jsonl", looks_until_quic=1)
+    tab = QuicTab(tmp_path / "services.jsonl", quic_from=None, clock=FakeClock())
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, parsed(destinations=["dual"], h3_visits=2), record, "default", "dual")
-    assert [r["quic"] for r in record["visits"]] == [None, None, None] and "look" not in tab.events
-
-
-def test_a_visit_that_failed_is_not_waited_after(tmp_path):
-    log = tmp_path / "services.jsonl"
-    record = cells.new_record("ours", "unit")
-    cells.visit_destination(FakeTab(lambda url: {"error": "connectionFailure"}), quic_case(log), record, "default", "dual")
-    assert [(r["outcome"], r["quic"]) for r in record["visits"]] == [("error:connectionFailure", None)]
+    cells.visit_destination(tab, parsed(destinations=["dual"], h3_visits=2), record, "default", "dual", tab.clock)
+    assert [r["quic"] for r in record["visits"]] == [None, None, None] and "pause" not in tab.events
 
 
 def test_the_case_carries_the_log_of_the_sites():
     assert parsed()["site_log"] is None and parsed(site_log="services.jsonl")["site_log"] == "services.jsonl"
     with pytest.raises(cells.CaseError, match="site_log"):
         parsed(site_log=3)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the connectivity service of the retail side
+
+CONNECTIVITY_PREF, CAPTIVE_PREF = "network.connectivity-service.enabled", "network.captive-portal-service.enabled"
+
+
+def test_the_retail_profile_has_the_connectivity_and_captive_portal_services_on_as_a_user_firefox_has_them():
+    """Marionette's recommended prefs turn both off (remote/shared/RecommendedPreferences.sys.mjs:372 and :375); the defaults of Firefox 159 are connectivity-service true (modules/libpref/init/all.js:3261) and
+    captive-portal-service true for the desktop browser (browser/app/profile/firefox.js:1492)."""
+    assert cells.RETAIL_RESTORED_PREFS == {CAPTIVE_PREF: True, CONNECTIVITY_PREF: True}
+    retail_prefs = cells.side_prefs("retail", parsed("retail"))
+    assert retail_prefs[CONNECTIVITY_PREF] is True and retail_prefs[CAPTIVE_PREF] is True
+    ours = cells.side_prefs("ours", parsed("ours"))
+    assert CONNECTIVITY_PREF not in ours and CAPTIVE_PREF not in ours, "ours is not driven by Marionette: it keeps its own defaults, and the two prefs are not set in its profile"
+    assert cells.effective_prefs(parsed("retail")).keys() == ours.keys(), "the prefs of both browsers are the same; the two of the retail side are on top of them"
+
+
+def test_the_retail_session_is_launched_with_the_two_prefs_and_the_record_lists_them(monkeypatch):
+    made: Dict[str, Any] = {}
+
+    class Fake(cells.CellRetailSession):
+        def __enter__(self) -> "Fake":
+            made["prefs"] = self.prefs
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(cells, "CellRetailSession", Fake)
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: None)
+    record = cells.new_record("retail", "unit")
+    cells.run_side("retail", parsed("retail"), record)
+    assert made["prefs"][CONNECTIVITY_PREF] is True and made["prefs"][CAPTIVE_PREF] is True
+    assert record["prefs_that_differ"][CONNECTIVITY_PREF] is True and record["prefs_that_differ"][CAPTIVE_PREF] is True
+
+
+def test_ours_is_launched_without_the_two_prefs(monkeypatch):
+    import invisible_playwright
+
+    made: Dict[str, Any] = {}
+
+    class Refusing:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            made["extra_prefs"] = kwargs["extra_prefs"]
+
+        def __enter__(self) -> Any:
+            raise RuntimeError("stop here: only the arguments are read")
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Refusing)
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", parsed("ours"), record)
+    assert CONNECTIVITY_PREF not in made["extra_prefs"] and CAPTIVE_PREF not in made["extra_prefs"] and CONNECTIVITY_PREF not in record["prefs_that_differ"]
+
+
+def test_a_pref_of_the_case_wins_over_the_restored_one():
+    assert cells.side_prefs("retail", parsed("retail", prefs={CONNECTIVITY_PREF: False}))[CONNECTIVITY_PREF] is False

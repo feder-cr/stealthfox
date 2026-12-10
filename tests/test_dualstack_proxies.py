@@ -536,6 +536,65 @@ def test_socks5_udp_v4_relays_only_ipv4_and_drops_and_records_ipv6(env, sites):
     assert all(r["family"] == 4 for r in forwarded), "no datagram may be recorded as forwarded over IPv6: %s" % forwarded
 
 
+SITES_OF = {4: (1, LOOP4), 6: (4, LOOP6)}
+
+
+def _udp_round(env, sites, proxy, sent: Tuple[int, ...]) -> Tuple[List[int], List[Dict[str, Any]]]:
+    """Send one datagram to the loopback site of each family of ``sent``; (the families the sites saw, the records of the datagrams going out). The datagrams are sent one after the other:
+    a relayed one is answered, a dropped one is awaited by its record, so no clock decides."""
+    control = associate(proxy, LOOP4)
+    client = udp_client(LOOP4)
+    mark = len(sites.udp_families)
+    try:
+        for family in sent:
+            atyp, host = SITES_OF[family]
+            client.sendto(udp_request(atyp, host, sites.udp_port), (control.host, control.port))
+            env.records.wait_for(proxy, "the datagram to the IPv%d site" % family, command="UDP", direction="out", family=family)
+            if [r for r in env.records.of(proxy) if r.get("direction") == "out" and r.get("family") == family and r.get("outcome") == px.FORWARDED]:
+                udp_answer(client.recvfrom(65535)[0])
+    finally:
+        client.close()
+        control.sock.close()
+    out = [r for r in env.records.of(proxy) if r.get("command") == "UDP" and r.get("direction") == "out"]
+    return sites.udp_families[mark:], out
+
+
+@pytest.mark.parametrize("udp", [px.UDP_BOTH, px.UDP_STRICT])
+@pytest.mark.parametrize("policy,carried,refused", [(px.V4, 4, 6), (px.V6, 6, 4)])
+def test_socks5_udp_both_and_strict_carry_only_the_families_of_the_exit_policy(env, sites, udp, policy, carried, refused):
+    """The relay is coherent with the exit (the core's rule: it carries every family the exit has and none the exit lacks): the families of ``preference(policy)``, as for the connections."""
+    proxy = env.proxy(px.SOCKS5, udp=udp, policy=policy)
+    reached, out = _udp_round(env, sites, proxy, (refused, carried))
+    assert reached == [carried], "under policy %s only the IPv%d site may receive a datagram; the sites saw families %s" % (policy, carried, reached)
+    dropped = [r for r in out if r["outcome"] == px.DROPPED_FAMILY]
+    assert [r["family"] for r in dropped] == [refused], "the datagram to the IPv%d site must be dropped and recorded with its family: %s" % (refused, out)
+    assert [r["family"] for r in out if r["outcome"] == px.FORWARDED] == [carried], "only the IPv%d datagram may be forwarded: %s" % (carried, out)
+
+
+@pytest.mark.parametrize("udp", [px.UDP_BOTH, px.UDP_STRICT])
+@pytest.mark.parametrize("policy", [px.V6FIRST, px.V4FIRST])
+def test_socks5_udp_both_and_strict_carry_both_families_when_the_policy_has_both(env, sites, udp, policy):
+    proxy = env.proxy(px.SOCKS5, udp=udp, policy=policy)
+    reached, out = _udp_round(env, sites, proxy, (4, 6))
+    assert sorted(reached) == [4, 6], "under policy %s both sites must receive a datagram; the sites saw families %s" % (policy, reached)
+    assert not [r for r in out if r["outcome"] == px.DROPPED_FAMILY], "no datagram may be dropped for its family under %s: %s" % (policy, out)
+
+
+@pytest.mark.parametrize("policy", [px.V4, px.V6])
+def test_socks5_udp_extra_carries_both_families_whatever_the_policy_is(env, sites, policy):
+    """``extra`` is the incoherent relay: it carries the family the exit lacks."""
+    assert px.UDP_EXTRA in px.UDP_MODES, "the mode extra must be in the vocabulary of the udp modes"
+    proxy = env.proxy(px.SOCKS5, udp=px.UDP_EXTRA, policy=policy)
+    reached, out = _udp_round(env, sites, proxy, (4, 6))
+    assert sorted(reached) == [4, 6], "extra under policy %s must relay to both sites; the sites saw families %s" % (policy, reached)
+    assert not [r for r in out if r["outcome"] == px.DROPPED_FAMILY], "extra must not drop a family: %s" % out
+
+
+def test_socks5_udp_extra_is_read_from_a_configuration():
+    config = px.ProxyConfig.from_dict({"name": "x", "type": "socks5", "host": LOOP4, "port": 0, "policy": "v4", "udp": "extra"})
+    assert config.udp == px.UDP_EXTRA, "a configuration with udp extra must be accepted: %s" % config
+
+
 def test_socks5_udp_none_refuses_the_association_with_reply_7(env):
     proxy = env.proxy(px.SOCKS5, udp=px.UDP_NONE)
     control = associate(proxy, LOOP4)
