@@ -1,7 +1,7 @@
 """A launch of an e2e test is told where it leaves from; no service of the internet is asked (no browser).
 
 The core's ``prepare_session_geo`` measures the exit of a session (``measure_exit``), and with no proxy that is HTTP requests to "what is my
-address" services (the address a site sees, and the IPv4 and IPv6 exits). ``tests/_lab_egress.py`` and the session fixture ``_the_lab_declares_the_exit`` of ``tests/conftest.py`` declare the exit of the lab
+address" services (the IPv4 and IPv6 exits). ``tests/_lab_egress.py`` and the session fixture ``_the_lab_declares_the_exit`` of ``tests/conftest.py`` declare the exit of the lab
 instead, so that the 222 launches that name neither ``timezone=`` nor ``proxy=`` depend on nothing outside the machine. This file is the proof, on the
 real composition of a session and with every way out of the process closed:
 
@@ -116,16 +116,15 @@ def test_a_question_behind_a_proxy_goes_to_what_answered_it_before(monkeypatch):
 
 
 def test_the_lab_exit_has_no_ipv6_and_an_echo_of_one_family_finds_no_route_to_the_other():
-    """The lab exit is an IPv4 address: the echo of IPv4 and the one a site sees answer it, the echo of IPv6 has no route (as on a network with no IPv6)."""
+    """The lab exit is an IPv4 address: the echo of IPv4 answers it, the echo of IPv6 has no route (as on a network with no IPv6)."""
     from invisible_core import _geo
 
     exit_ = _lab_egress.DeclaredExit(None)
-    assert exit_(_geo._NAME_ECHOES["seen"][0]).text == _lab_egress.LAB_EGRESS_IP
     assert exit_(_geo._NAME_ECHOES["v4"][0]).text == _lab_egress.LAB_EGRESS_IP
     with pytest.raises(ConnectionError):
         exit_(_geo._NAME_ECHOES["v6"][0])
     assert exit_.direct_questions == 1, (
-        "three echoes were asked with no proxy (the address a site sees, IPv4, IPv6) and %d counted as the question each measurement makes once; "
+        "two echoes were asked with no proxy (IPv4, IPv6) and %d counted as the question each measurement makes once; "
         "only the first echo of IPv4 is it" % exit_.direct_questions)
     assert _lab_egress.answer(_geo._LITERAL_ECHOES["v4"][0], "203.0.113.7").text == "fl=1\nip=203.0.113.7\nts=0\n"
 
@@ -161,7 +160,7 @@ def test_the_real_measurement_is_proved_against_an_echo_service_on_loopback(loca
     assert found.seen == _lab_egress.LAB_EGRESS_IP
     assert local_egress_echo.questions == 1, "the real function asked %d time(s) and only the echo of the test may be asked" % local_egress_echo.questions
     assert all(url.startswith("http://127.0.0.1:") for urls in _geo._NAME_ECHOES.values() for url in urls)
-    assert len(_geo._NAME_ECHOES["v4"]) == 1 and not _geo._NAME_ECHOES["v6"] and not _geo._NAME_ECHOES["seen"], (
+    assert len(_geo._NAME_ECHOES["v4"]) == 1 and not _geo._NAME_ECHOES["v6"], (
         "the lab exit has IPv4 only, and a session with no proxy asks the echo of IPv4: %r" % (_geo._NAME_ECHOES,))
 
 

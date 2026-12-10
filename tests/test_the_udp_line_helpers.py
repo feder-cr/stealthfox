@@ -84,7 +84,7 @@ def test_the_chain_answers_the_core_measurement_coherent():
 
 
 def test_each_proxy_has_the_tcp_exit_of_its_own_gateway():
-    url = _geo._NAME_ECHOES["seen"][0]
+    url = _geo._NAME_ECHOES["v4"][0]
     with coherent(exit_ip="203.0.113.7") as first, coherent(exit_ip="198.51.100.77") as second:
         echo = egress_by_proxy(first, second)
 
