@@ -1327,3 +1327,49 @@ def test_the_declaration_that_main_has_no_fragments_while_its_folder_exists_is_r
 def test_main_s_list_without_its_folder_and_without_the_declaration_stays_red(tmp_path, capsys):
     code, _r = _judge(tmp_path, GREEN, extra=["--main-required", _main_list_only(tmp_path, [_suite()])])
     assert code == 1 and "main's fragments are not known" in capsys.readouterr().out
+
+
+# --- a main with no folder: its consumed.json is judged by main's retired list ------------------------------------
+def _main_list_only_with_retired(tmp_path, rows, retired):
+    """main's list with NO folder next to it, and the retired list of main next to it."""
+    main = _main_list_only(tmp_path, rows)
+    (Path(main).parent / verdict.RETIRED_NAME).write_text(json.dumps(retired), encoding="utf-8")
+    return main
+
+
+def _against_a_release_without_fragments(tmp_path, main_min, consumed, cases=GREEN, judged_min=4, retired=None):
+    main = _main_list_only_with_retired(tmp_path, [_suite(min_tests=main_min)], [_retired_test()] if retired is None else retired)
+    return _judge(tmp_path, cases, rows=[_suite(min_tests=judged_min)], consumed=consumed,
+                  extra=["--main-required", main, "--main-has-no-fragments"])
+
+
+def test_a_consumed_json_seeded_with_retirements_a_release_without_fragments_already_applied_is_green(tmp_path, capsys):
+    """The release judged against was cut after the retirement left its base list (min_tests 4) and before the folder existed."""
+    code, _r = _against_a_release_without_fragments(tmp_path, main_min=4, consumed=[GONE_NODE])
+    assert code == 0, capsys.readouterr().out
+
+
+def test_a_consumed_nodeid_that_main_never_retired_is_red_against_a_release_without_fragments(tmp_path, capsys):
+    code, _r = _against_a_release_without_fragments(tmp_path, main_min=4, consumed=[GONE_NODE], retired=[_retired_test("tests/test_a.py::test_other")])
+    out = capsys.readouterr().out
+    assert code == 1 and GONE_NODE in out and "not a retired test of main" in out
+
+
+def test_a_consumed_nodeid_that_the_judged_leg_still_collects_is_red_against_a_release_without_fragments(tmp_path, capsys):
+    cases = GREEN + [_case(FILE_A, "test_gone")]
+    code, _r = _against_a_release_without_fragments(tmp_path, main_min=5, consumed=[GONE_NODE], cases=cases, judged_min=5)
+    out = capsys.readouterr().out
+    assert code == 1 and GONE_NODE in out and "still collects it" in out
+
+
+def test_a_retirement_the_release_without_fragments_had_not_applied_to_its_list_stays_red_by_the_minimum(tmp_path, capsys):
+    """consumed.json names the retirement, but main's base list still counts the test: the consumed nodeid gives the minimum no allowance."""
+    code, _r = _against_a_release_without_fragments(tmp_path, main_min=5, consumed=[GONE_NODE], judged_min=4)
+    out = capsys.readouterr().out
+    red = [line for line in out.splitlines() if line.startswith("VERDICT RED")]
+    assert code == 1 and len(red) == 1 and "the minimum of s.one went down: 5 on main, 4 here" in red[0]
+
+
+def test_an_empty_consumed_json_against_a_release_without_fragments_is_still_green(tmp_path, capsys):
+    code, _r = _against_a_release_without_fragments(tmp_path, main_min=4, consumed=[])
+    assert code == 0, capsys.readouterr().out
