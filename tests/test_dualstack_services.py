@@ -1025,3 +1025,55 @@ def test_who_holds_on_windows_lists_the_sockets_of_the_port_and_names_each_proce
     monkeypatch.setattr(_ports.subprocess, "run", lambda command, **kwargs: asked.append(command) or subprocess.CompletedProcess(command, 0, table, ""))
     said = _ports.who_holds(80)
     assert asked == [["netstat", "-ano"]] and said == "; held by: TCP    0.0.0.0:80             0.0.0.0:0              LISTENING       4 (System)", said
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the resolver trap and the connectivity service
+
+def _ask_trap(names_and_types: List[Tuple[str, int]]) -> Tuple[List[Tuple[int, List[Tuple[int, bytes]]]], List[Dict[str, object]]]:
+    """The answers of the DNS trap of the browser behind a proxy (``_dualstack_trap.RefusingServer``) to the questions, in order, and the records it wrote."""
+    import _dualstack_trap as trap
+
+    records: List[Dict[str, object]] = []
+    server = trap.RefusingServer([LOOP4], 0, records.append, "unit")
+    server.start()
+    answers = []
+    try:
+        for name, qtype in names_and_types:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.settimeout(DEAD_MAN)
+                client.sendto(encode_query(name, qtype), (LOOP4, server.ports[(LOOP4, "udp")]))
+                answers.append(read_message(client.recvfrom(4096)[0]))
+    finally:
+        server.stop()
+    return answers, records
+
+
+def test_the_trap_answers_the_names_of_the_connectivity_service_as_the_zone_of_the_lab_does():
+    """A retail Firefox behind a proxy at home asks them of the home's DNS and is answered; with no answer the service reports DNS_HTTPS as not available and the browser never asks the HTTPS record of a site."""
+    questions = [(name, qtype) for name in services.CONNECTIVITY_HOSTS for qtype in (QTYPE_A, QTYPE_AAAA, QTYPE_HTTPS)]
+    answers, records = _ask_trap(questions)
+    expected = [_ask_zone(name, qtype) for name, qtype in questions]
+    assert answers == expected, "the trap answers the names of the connectivity service as the zone of the lab does"
+    assert [a for a in answers if a[0] == 0 and a[1]], "and some of those answers carry records"
+    assert any(t == QTYPE_HTTPS for a in answers for t, _r in a[1]), "the HTTPS record of cloudflare-dns.com is among them"
+    assert [r["name"] for r in records] == [name for name, _t in questions] and all(r[lab.TRAP_CONNECTIVITY_FIELD] is True for r in records), "each question is recorded and marked as the service's"
+
+
+@pytest.mark.parametrize("name", ["example.com", "www.example.org", "cloudflare-dns.com.evil.test", "ipv6only.arpa", "firefox-portal-detection.net", "dual.test", "leak.test"])
+def test_every_other_name_gets_no_answer_from_the_trap_and_is_a_leak(name):
+    answers, records = _ask_trap([(name, QTYPE_A), (name, QTYPE_HTTPS)])
+    assert answers == [(5, []), (5, [])], "a name that is not one of the service's is refused with no record: %s" % answers
+    assert len(records) == 2 and all(lab.TRAP_CONNECTIVITY_FIELD not in r for r in records), "and its record is not marked: %s" % records
+
+
+def test_the_report_tells_the_questions_of_the_service_from_the_leaks():
+    _answers, records = _ask_trap([("example.org", QTYPE_A), ("a-name-of-a-leak.test", QTYPE_A), ("ipv4only.arpa", QTYPE_A), ("a-name-of-a-leak.test", QTYPE_AAAA)])
+    leaks, service = lab.trap_queries(records)
+    assert [r["name"] for r in service] == ["example.org", "ipv4only.arpa"] and [(r["name"], r["type"]) for r in leaks] == [("a-name-of-a-leak.test", "A"), ("a-name-of-a-leak.test", "AAAA")]
+    assert lab.trap_queries([]) == ([], []) and lab.trap_queries([{"name": "x"}])[0] == [{"name": "x"}], "a record with no mark is a leak"
+
+
+def test_the_zone_and_the_trap_serve_the_same_table_of_the_connectivity_names():
+    table = services.connectivity_zone()
+    assert tuple(table) == services.CONNECTIVITY_HOSTS, "one entry for each name of the service, in the order of CONNECTIVITY_HOSTS"
+    assert all(services.zone_records()[name] == records for name, records in table.items()) and set(table) <= set(services.build_zone())

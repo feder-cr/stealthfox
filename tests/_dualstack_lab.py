@@ -539,7 +539,8 @@ def connectivity_host_names() -> List[str]:
 
 
 def trap_argv(namespace: str, log: Path) -> List[str]:
-    """The DNS trap of the proxies' namespace: it listens on the LAN addresses of the proxies, records every query that arrives (a leak of the system resolver) and refuses it."""
+    """The DNS trap of the proxies' namespace: it listens on the LAN addresses of the proxies, records every query that arrives and refuses it (a leak of the system resolver), except the four names of Firefox's connectivity
+    service, which it answers and marks (``trap_queries`` tells them apart)."""
     argv = [sys.executable, str(TRAP_SCRIPT), "serve", "--ns", namespace, "--log", str(log), "--port", str(DNS_PORT)]
     for address in (PROXY_LAN4, PROXY_LAN6):
         argv += ["--bind", address]
@@ -1016,6 +1017,17 @@ def read_jsonl(path: Path) -> List[Dict[str, Any]]:
     if not path.is_file():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+#: The field the DNS trap writes (true) in the record of a question of Firefox's connectivity service, which the trap answers: a question the browser asks of the system's resolver at any road, which a retail
+#: Firefox behind a proxy asks of the resolver of its home too. Every other record of the trap is a leak.
+TRAP_CONNECTIVITY_FIELD = "connectivity"
+
+
+def trap_queries(records: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``(the leaks, the questions of the connectivity service)`` of the records of the DNS trap: the second are the ones it answered and marked ``TRAP_CONNECTIVITY_FIELD``."""
+    service = [r for r in records if r.get(TRAP_CONNECTIVITY_FIELD) is True]
+    return [r for r in records if r.get(TRAP_CONNECTIVITY_FIELD) is not True], service
 
 
 def resolve_families(name: str, port: int) -> Dict[str, Any]:

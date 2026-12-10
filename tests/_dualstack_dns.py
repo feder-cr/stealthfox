@@ -181,6 +181,10 @@ class ZoneServer:
             except OSError:
                 pass
 
+    def _tag(self, query: "Query") -> Dict[str, object]:
+        """Fields a subclass adds to the record of a query (none here)."""
+        return {}
+
     def _handle(self, packet: bytes, source: str, over_tcp: bool) -> Optional[bytes]:
         query = parse(packet)
         if query is None:
@@ -188,7 +192,7 @@ class ZoneServer:
         if self.log is not None:
             mapped = source.split("%", 1)[0].lower().startswith("::ffff:")
             self.log({"name": query.name, "type": query.type_name, "family": 6 if ":" in source and not mapped else 4,
-                      "client": lab.client_of_source(source), "ns": self.namespace, "transport": "tcp" if over_tcp else "udp"})
+                      "client": lab.client_of_source(source), "ns": self.namespace, "transport": "tcp" if over_tcp else "udp", **self._tag(query)})
         response = answer(query, self.zone)
         if not over_tcp and len(response) > UDP_LIMIT:
             response = struct.pack(">HHHHHH", query.ident, 0x8200 | 0x0400 | (query.flags & 0x0100), 1, 0, 0, 0) + query.question
