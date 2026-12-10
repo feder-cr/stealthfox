@@ -31,7 +31,7 @@ pytestmark = pytest.mark.unit
 
 E2E = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "e2e.yml"
 EXPECTED_WINDOWS_JOBS = {
-    "e2e-windows-control-a", "e2e-windows", "e2e-network-windows", "e2e-host-windows", "e2e-page-windows", "e2e-page-final-windows",
+    "e2e-windows-control-a", "e2e-windows", "e2e-network-windows", "e2e-host-windows", "e2e-page-windows", "e2e-page-final-windows", "e2e-dualstack-windows",
 }
 SUMMARY_STEP = "      - name: What Windows Error Reporting kept of a crashing python.exe (size, faulting module, in the evidence)\n"
 WER_STEP = "      - name: Windows Error Reporting keeps a full dump of a python.exe that crashes (into the evidence)\n"

@@ -84,6 +84,25 @@ def test_an_entry_is_a_reviewed_sentence_of_a_closed_kind():
     assert shared == [], "one reason written for entries of different rules says nothing of either: %s" % shared
     for item in document["debt"]:
         assert item["rule"] in clocks.RULES and item["class"] == clocks.CLASS[item["rule"]], item
+    problems = clocks.protocol_port_problems(document, clocks.scan())
+    assert problems == [], "an entry of kind protocol-port is not exact:\n  " + "\n  ".join(problems)
+
+
+def test_a_protocol_port_entry_is_on_the_rule_port_and_on_a_number_a_protocol_fixes():
+    port = clocks.Violation("_lab.py", "<module>.DNS_PORT", "port", 1, 3, "DNS_PORT = 53")
+    entry = {"file": "_lab.py", "scope": "<module>.DNS_PORT", "rule": "port", "nth": 1, "kind": "protocol-port", "reason": "x" * 40 + "."}
+    assert clocks.protocol_port_problems({"entries": [entry]}, [port]) == [], "53 is the DNS port"
+    other = clocks.Violation("_lab.py", "<module>.ALT_PORT", "port", 1, 4, "ALT_PORT = 8443")
+    on_8443 = dict(entry, scope="<module>.ALT_PORT")
+    problems = clocks.protocol_port_problems({"entries": [on_8443]}, [other])
+    assert len(problems) == 1 and "8443" in problems[0] and "bind port 0" in problems[0] and problems[0].startswith("_lab.py <module>.ALT_PORT port #1"), problems
+    sleep = clocks.Violation("_lab.py", "wait", "sleep", 1, 5, "time.sleep(1)")
+    on_sleep = dict(entry, scope="wait", rule="sleep")
+    problems = clocks.protocol_port_problems({"entries": [on_sleep]}, [sleep])
+    assert len(problems) == 1 and "rule sleep" in problems[0] and problems[0].startswith("_lab.py wait sleep #1"), problems
+    assert clocks.protocol_port_problems({"entries": [on_8443]}, []) != [], "an entry that matches no occurrence has no port a protocol fixes"
+    assert clocks.protocol_port_problems({"entries": [dict(on_8443, kind="virtual-port")]}, [other]) == [], "the check is only of the kind protocol-port"
+    assert clocks.port_of("s.bind(('127.0.0.1', 53))") is None, "only a named constant is read as a port"
 
 
 def test_the_conftest_declares_the_exit_of_the_lab():

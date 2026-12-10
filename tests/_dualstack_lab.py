@@ -1,0 +1,935 @@
+"""The dual-stack network lab of the wrapper's network tests: the plan of its addresses, and the building and tearing down of the network (Linux and Windows).
+
+One plan, here. The DNS server (``_dualstack_dns.py``), the echo server (``_dualstack_echo.py``) and the probe (``scripts/dualstack_probe.py``) read the addresses, the names, the
+ports and the clients from this module and keep no copy. No address is written out as text in this repository: the plan builds its addresses from numbers (``v4``, ``v6``), as
+``scripts/ci_lab_geoip.py`` does. The sites, the DNS and the services are in the documentation ranges; the exits of the homes are public (the core accepts only public exits, and our engine refuses the documentation
+IPv6 range as a prefix): IPv4 networks of ``scripts/ci_lab_geoip.py`` NETWORKS, IPv6 prefixes in 3000::/5 (its NETWORKS6), read from that script.
+
+WHAT THE LAB IS. A browser reads three facts about the network before it asks for an IPv6 address (netwerk/dns/GetAddrInfo.cpp: ``SkipIPv6DNSLookup`` asks
+``nsINetworkLinkService::HasNonLocalIPv6Address``):
+
+* Linux (netwerk/system/netlink/NetlinkService.cpp, ``CalculateIDForFamily``): a default route of the family whose gateway has its MAC in the neighbour table. An address on
+  ``lo`` is not enough. So every client has a veth to the server namespace, a default route per family it has, and a PERMANENT neighbour entry for each gateway (the browser sees
+  the route at start-up, whatever the neighbour discovery has done by then).
+* Windows (netwerk/system/win32/nsNotifyAddrListener.cpp): an adapter that is up, is not the software loopback, and has an IPv6 address that is neither link-local nor loopback. An
+  address added to the runner's own adapter took the runner off the network (wrapper ci/required-suites.json, runs 43314251547 and 43334169682), and the software loopback takes no
+  address, so the lab is one Microsoft KM-TEST Loopback adapter made with devcon.
+
+THE NAMESPACES (Linux), the topology of ``LinuxLab``. ``ds-srv`` holds the sites, the DNS and the services on a dummy interface and forwards nothing. A home is a router and its client:
+``ds-rt4``/``ds-cli4`` (IPv4 only, NAT44), ``ds-rt46``/``ds-cli46`` (dual stack: NAT44 and IPv6 routed without NAT) and ``ds-rt46u``/``ds-cli46u`` (as the last, and the router drops every
+forwarded UDP datagram except those to port 53 of the lab's DNS); ``ds-cli6`` (IPv6 only) is linked to the server without a router. ``ds-px`` is the namespace of the proxies (public WAN, forwarding
+off) and ``ds-clipx`` the browser behind a proxy: its default routes lead to ``ds-px``, which forwards nothing, and its resolver is a trap (``_dualstack_trap.py``). ``/etc/netns/<ns>/resolv.conf``
+and ``nsswitch.conf`` (``hosts: files dns``) are read by ``ip netns exec``, so the resolver of the host never answers in place of the lab.
+
+Everything here that starts a process closes it with its whole tree (``kill_tree``).
+"""
+from __future__ import annotations
+
+import glob
+import importlib.util
+import ipaddress
+import json
+import os
+import queue
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from _waits import wait_until
+
+HERE = Path(__file__).resolve().parent
+DNS_SCRIPT = HERE / "_dualstack_dns.py"
+ECHO_SCRIPT = HERE / "_dualstack_echo.py"
+TRAP_SCRIPT = HERE / "_dualstack_trap.py"
+
+#: What a server prints, alone on a line, once its sockets are bound and it is listening: the probe waits for this line, never for a time.
+READY_LINE = "READY"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- addresses
+
+def v4(a: int, b: int, c: int, d: int) -> str:
+    """A dotted address from its four numbers."""
+    return ".".join(str(n) for n in (a, b, c, d))
+
+
+def v6(*groups: int) -> str:
+    """The compressed text of an IPv6 address from its eight 16-bit groups."""
+    if len(groups) != 8:
+        raise ValueError("an IPv6 address has eight groups, got %d" % len(groups))
+    value = 0
+    for group in groups:
+        value = (value << 16) | group
+    return str(ipaddress.IPv6Address(value))
+
+
+#: The wildcard of an IPv6 listening socket (dual stack with IPV6_V6ONLY off), by number like every other address.
+ANY6 = str(ipaddress.IPv6Address(0))
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the plan
+
+SERVER_NS = "ds-srv"
+NS_PREFIX = "ds-"
+
+#: The sites (what the names of the zone and the literals point to) and the DNS, both on the dummy interface of the server namespace.
+SITE4 = v4(198, 51, 100, 65)
+SITE6 = v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x65)
+DNS4 = v4(198, 51, 100, 53)
+DNS6 = v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x53)
+#: The addresses the DNS server listens on and the sites answer on.
+DNS_BINDS = (DNS4, DNS6)
+DNS_PORT = 53
+#: The echo server binds port 0 and publishes the port it got (``--ports-file``, read by ``read_echo_port``): no port of the lab is fixed but the DNS port, which a resolver
+#: configuration cannot name.
+
+#: The zone the lab answers for: name -> {record type: [addresses]}. Any other name is NXDOMAIN; any other type of these names is NODATA.
+NAMES = {"dual": "dual.test", "v6only": "v6only.test", "v4only": "v4only.test"}
+ZONE_RECORDS: Dict[str, Dict[str, List[str]]] = {
+    NAMES["dual"]: {"A": [SITE4], "AAAA": [SITE6]},
+    NAMES["v6only"]: {"AAAA": [SITE6]},
+    NAMES["v4only"]: {"A": [SITE4]},
+}
+#: The suffix the Windows name-resolution policy rule covers.
+ZONE_SUFFIX = ".test"
+
+
+class LabError(RuntimeError):
+    """The lab could not be built, or a step of it failed: the probe could not measure."""
+
+
+@dataclass(frozen=True)
+class Leg:
+    """One family of one client: its own address, its gateway and the prefix length. For a client the gateway is the address of its router on the LAN (or of the server, when it has no
+    router); for the WAN leg of a router ``client`` is the router's own address and ``gateway`` the server's end of the link."""
+    client: str
+    gateway: str
+    prefix: int
+
+
+@lru_cache(maxsize=None)
+def _geoip_tables() -> Tuple[Dict[str, Tuple[Any, ...]], Dict[str, Tuple[Any, ...]]]:
+    """``(NETWORKS, NETWORKS6)`` of scripts/ci_lab_geoip.py: the one table of the lab's public networks (the core accepts only public exits, and the GeoIP database of every leg is made from
+    it), read from the script itself so that no network is written twice."""
+    spec = importlib.util.spec_from_file_location("ci_lab_geoip_of_the_lab", HERE.parent / "scripts" / "ci_lab_geoip.py")
+    if spec is None or spec.loader is None:
+        raise LabError("scripts/ci_lab_geoip.py cannot be loaded from %s" % HERE.parent)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.NETWORKS, module.NETWORKS6
+
+
+def _network_of(country: str, version: int) -> Any:
+    table = _geoip_tables()[0 if version == 4 else 1]
+    found = [ipaddress.ip_network(cidr) for cidr, row in table.items() if row[0] == country]
+    if len(found) != 1:
+        raise LabError("the GeoIP table of scripts/ci_lab_geoip.py has %d IPv%d networks for %s, the plan needs exactly one" % (len(found), version, country))
+    return found[0]
+
+
+def wan4(country: str) -> Leg:
+    """The IPv4 WAN link of a router whose exit is the network of ``country``: the router is the .5 of the /24 (as the tests of the GeoIP database look it up), the server the .1."""
+    base = int(_network_of(country, 4).network_address)
+    return Leg(str(ipaddress.IPv4Address(base + 5)), str(ipaddress.IPv4Address(base + 1)), 24)
+
+
+def subnet6(country: str, index: int) -> Leg:
+    """The ``index``-th /64 of the /48 of ``country`` (3000::/5, scripts/ci_lab_geoip.py NETWORKS6): the host is ::2, its gateway ::1."""
+    base = int(_network_of(country, 6).network_address) + (index << 64)
+    return Leg(str(ipaddress.IPv6Address(base + 2)), str(ipaddress.IPv6Address(base + 1)), 64)
+
+
+def lan6(country: str) -> Leg:
+    """The first /64 of the /48 of ``country``: the client is ::2, its gateway ::1."""
+    return subnet6(country, 0)
+
+
+def link6(country: str) -> Leg:
+    """The second /64 of the /48 of ``country``: the IPv6 WAN link of a router (the router ::2, the server ::1). The LAN prefix is routed through it, without NAT."""
+    return subnet6(country, 1)
+
+
+@dataclass(frozen=True)
+class Router:
+    """A router namespace of a home (or a namespace of proxies, which forwards nothing). ``wan4`` and ``wan6`` are its links to the server namespace (None: none of that family).
+    ``behind`` names the router of a home it hangs from, through an uplink on that home's extended LAN (``up4``, ``up6``: ``client`` is its own address on it, ``gateway`` the home router's):
+    the home router routes to it without translation, and it has routes back to the home's clients."""
+    label: str
+    wan4: Optional[Leg]
+    wan6: Optional[Leg]
+    forwards: bool = True
+    nat44: bool = False
+    drops_udp: bool = False
+    behind: Optional[str] = None
+    up4: Optional[Leg] = None
+    up6: Optional[Leg] = None
+
+    @property
+    def ns(self) -> str:
+        return NS_PREFIX + self.label
+
+
+@dataclass(frozen=True)
+class Client:
+    """A client namespace: its LAN legs (``v4``, ``v6``), the router it sits behind (None: linked to the server directly), whether it has a direct road out (``direct``: False for the
+    browser that is meant to reach the world only through a proxy), and the resolver its resolv.conf names (None: the lab's DNS of each family it has)."""
+    label: str
+    v4: Optional[Leg]
+    v6: Optional[Leg]
+    router: Optional[str] = None
+    direct: bool = True
+    resolver: Optional[Tuple[str, ...]] = None
+
+    @property
+    def ns(self) -> str:
+        return NS_PREFIX + self.label
+
+    @property
+    def families(self) -> Tuple[int, ...]:
+        """The families of its LAN legs."""
+        return tuple(f for f, leg in ((4, self.v4), (6, self.v6)) if leg is not None)
+
+    @property
+    def reach(self) -> Tuple[int, ...]:
+        """The families over which it reaches the sites: its own, or none when it has no direct road."""
+        return self.families if self.direct else ()
+
+    @property
+    def nameservers(self) -> Tuple[str, ...]:
+        """What the namespace's resolv.conf names: the resolver of the plan, or the lab's DNS of each family the client has (IPv4 first)."""
+        if self.resolver is not None:
+            return self.resolver
+        return tuple(a for a, leg in ((DNS4, self.v4), (DNS6, self.v6)) if leg is not None)
+
+    def exit_address(self, family: int) -> Optional[str]:
+        """The source address a server sees of this client over ``family`` (None: it has none): its own IPv6 address, and its IPv4 address, which is the router's WAN address when the
+        router translates it."""
+        leg = self.v4 if family == 4 else self.v6
+        if leg is None:
+            return None
+        home = router(self.router) if self.router else None
+        if family == 4 and home is not None and home.nat44 and home.wan4 is not None:
+            return home.wan4.client
+        return leg.client
+
+    @property
+    def seen(self) -> Tuple[str, ...]:
+        """The source addresses a server sees of this client: its IPv4 exit and its IPv6 one."""
+        return tuple(a for a in (self.exit_address(4), self.exit_address(6)) if a is not None)
+
+
+#: THE table of the routers: each one's links to the server. Exits are public: the IPv4 network is the one of ``scripts/ci_lab_geoip.py`` NETWORKS for the country named, the IPv6 prefix
+#: one of its NETWORKS6 (3000::/5, see there). A home's IPv4 and IPv6 exits are in different countries on purpose.
+ROUTERS: Tuple[Router, ...] = (
+    Router("rt4", wan4("JP"), None, nat44=True),
+    Router("rt46", wan4("DE"), link6("PT"), nat44=True),
+    Router("rt46u", wan4("IN"), link6("ES"), nat44=True, drops_udp=True),
+    Router("px", wan4("BR"), lan6("KR"), forwards=False),
+    # The proxies of context A: reachable from the dual-stack home over its extended LAN (private IPv4, a second /64 of the home's prefix, no translation) and leaving by an exit of their own.
+    Router("pxa", wan4("AU"), lan6("AU"), forwards=False, behind="rt46", up4=Leg(v4(192, 168, 146, 2), v4(192, 168, 146, 1), 24), up6=subnet6("PT", 2)),
+)
+
+#: The LAN of the proxies (the namespace of the proxies is the gateway of ``clipx``): where the proxies listen and where the DNS trap listens.
+PROXY_LAN4 = v4(192, 168, 200, 1)
+PROXY_LAN6 = v6(0x3000, 0x651, 0xC, 0, 0, 0, 0, 1)
+
+#: THE table of the clients (the one place their addresses are written). Homes: ``cli4`` (IPv4 only, NAT44), ``cli46`` (dual stack: NAT44 and IPv6 routed without NAT), ``cli46u`` (as cli46,
+#: and the router drops every forwarded UDP datagram except those to port 53 of the lab's DNS), ``cli6`` (IPv6 only, linked to the server without a router), ``clipx`` (the browser behind a
+#: proxy: its default routes lead to the proxies' namespace, which forwards nothing, and its resolver is a trap that records every query and refuses it).
+CLIENTS: Tuple[Client, ...] = (
+    Client("cli4", Leg(v4(192, 168, 4, 2), v4(192, 168, 4, 1), 24), None, router="rt4"),
+    Client("cli6", None, lan6("CA")),
+    Client("cli46", Leg(v4(192, 168, 46, 2), v4(192, 168, 46, 1), 24), lan6("PT"), router="rt46"),
+    Client("cli46u", Leg(v4(192, 168, 47, 2), v4(192, 168, 47, 1), 24), lan6("ES"), router="rt46u"),
+    Client("clipx", Leg(v4(192, 168, 200, 2), PROXY_LAN4, 24), Leg(v6(0x3000, 0x651, 0xC, 0, 0, 0, 0, 2), PROXY_LAN6, 64), router="px", direct=False,
+           resolver=(PROXY_LAN4, PROXY_LAN6)),
+)
+DUAL_STACK = "cli46"
+LABEL_ON_WINDOWS = "windows"
+#: The client whose resolver is the trap.
+PROXY_CLIENT = "clipx"
+#: The namespace of the proxies of context A, and the home it is reachable from.
+CONTEXT_PROXY = "pxa"
+
+
+def client(label: str) -> Client:
+    for c in CLIENTS:
+        if c.label == label:
+            return c
+    raise KeyError("no client %r in the plan (%s)" % (label, ", ".join(c.label for c in CLIENTS)))
+
+
+def context_proxy_host(family: int = 4) -> str:
+    """The address the proxies of context A listen on, as the home reaches it: ``pxa``'s address on the home's extended LAN (private IPv4, or the second /64 of the home's IPv6 prefix)."""
+    leg = router(CONTEXT_PROXY).up4 if family == 4 else router(CONTEXT_PROXY).up6
+    if leg is None:
+        raise KeyError("the proxies of context A have no IPv%d address on the extended LAN" % family)
+    return leg.client
+
+
+def context_proxy_exits() -> Tuple[str, ...]:
+    """The addresses a site sees of a connection the proxies of context A open (their own public exits, IPv4 then IPv6). A connection that reaches the sites from the exit of the home
+    (``client(DUAL_STACK).seen``) while the context is in use did not go through them: it is a leak."""
+    wan = router(CONTEXT_PROXY)
+    return tuple(leg.client for leg in (wan.wan4, wan.wan6) if leg is not None)
+
+
+def router(label: Optional[str]) -> Router:
+    for r in ROUTERS:
+        if r.label == label:
+            return r
+    raise KeyError("no router %r in the plan (%s)" % (label, ", ".join(r.label for r in ROUTERS)))
+
+
+def client_of_source(address: str) -> str:
+    """The label of the client a server sees at ``address`` (a source address; ``Client.seen``: the router's WAN address for a home with NAT44), ``unknown`` for any other. A zone id and an
+    IPv4-mapped form are read through."""
+    text = address.split("%", 1)[0]
+    try:
+        parsed = ipaddress.ip_address(text)
+    except ValueError:
+        return "unknown"
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    for c in CLIENTS:
+        if any(ipaddress.ip_address(seen) == parsed for seen in c.seen):
+            return c.label
+    return "unknown"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the cases
+
+#: The five destinations of a case, in the order they are visited: the three names of the zone, the IPv6 literal of the site and the IPv4 literal of the site.
+DESTINATIONS = ("dual", "v6only", "v4only", "lit6", "lit4")
+
+
+def destination_host(key: str) -> str:
+    if key in NAMES:
+        return NAMES[key]
+    if key == "lit6":
+        return "[%s]" % SITE6
+    if key == "lit4":
+        return SITE4
+    raise KeyError(key)
+
+
+def destination_url(key: str, port: int) -> str:
+    return "http://%s:%d/family" % (destination_host(key), port)
+
+
+ERROR = "error"
+
+
+def expected(families: Sequence[int], key: str) -> str:
+    """What a retail Firefox that reaches the sites over ``families`` reads for ``key``: the family the echo saw (``4`` or ``6``, a dual-stack name prefers IPv6), or ``error`` (a page of
+    errors: no address of a family it has, or no route)."""
+    has4, has6 = 4 in families, 6 in families
+    if key == "dual":
+        return "6" if has6 else "4" if has4 else ERROR
+    if key == "v6only" or key == "lit6":
+        return "6" if has6 else ERROR
+    if key == "v4only" or key == "lit4":
+        return "4" if has4 else ERROR
+    raise KeyError(key)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- processes
+
+def run(argv: Sequence[str], check: bool = True, timeout: float = 120.0) -> "subprocess.CompletedProcess[str]":
+    """A command, its output captured. ``check``: a failure raises ``LabError`` with the command and what it said."""
+    try:
+        done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as failure:
+        raise LabError("cannot run %s: %s" % (" ".join(argv), failure)) from failure
+    if check and done.returncode != 0:
+        raise LabError("%s exited %d: %s %s" % (" ".join(argv), done.returncode, done.stdout.strip(), done.stderr.strip()))
+    return done
+
+
+def kill_tree(pid: int) -> None:
+    """The process and everything below it, killed; nothing if it is gone already."""
+    import psutil
+
+    try:
+        root = psutil.Process(pid)
+    except psutil.Error:
+        return
+    victims = root.children(recursive=True) + [root]
+    for victim in victims:
+        try:
+            victim.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(victims, timeout=30)
+
+
+def wait_for_line(process: "subprocess.Popen[str]", wanted: str, seconds: float) -> bool:
+    """True once ``process`` has printed ``wanted`` alone on a line; False when it ends or ``seconds`` pass first. A thread reads the pipe, so the wait is on the line."""
+    lines: "queue.Queue[Optional[str]]" = queue.Queue()
+
+    def pump() -> None:
+        assert process.stdout is not None
+        for line in process.stdout:
+            lines.put(line.strip())
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            line = lines.get(timeout=max(0.0, end - time.monotonic()))
+        except queue.Empty:
+            return False
+        if line is None:
+            return False
+        if line == wanted:
+            return True
+
+
+class ServerProcess:
+    """A server of the lab (DNS or echo) as a child process: started with a prefix (``ip netns exec ds-srv`` on Linux), ready when it prints ``READY``, closed with its tree."""
+
+    def __init__(self, name: str, argv: Sequence[str], folder: Path) -> None:
+        self.name, self.argv, self.folder = name, list(argv), folder
+        self.process: Optional["subprocess.Popen[str]"] = None
+        self._stderr = None
+
+    def start(self, seconds: float = 60.0) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._stderr = open(self.folder / ("%s.stderr.txt" % self.name), "w", encoding="utf-8")
+        self.process = subprocess.Popen(self.argv, stdout=subprocess.PIPE, stderr=self._stderr, text=True)
+        if not wait_for_line(self.process, READY_LINE, seconds):
+            code = self.process.poll()
+            self.stop()
+            raise LabError("the %s server did not report %s (exit %r): %s" % (self.name, READY_LINE, code, (self.folder / ("%s.stderr.txt" % self.name)).read_text(encoding="utf-8")[-600:]))
+
+    @property
+    def pid(self) -> int:
+        return self.process.pid if self.process is not None else 0
+
+    def stop(self) -> None:
+        if self.process is not None:
+            kill_tree(self.process.pid)
+            try:
+                self.process.wait(30)
+            except Exception:       # the process is gone already
+                pass
+            self.process = None
+        if self._stderr is not None:
+            self._stderr.close()
+            self._stderr = None
+
+
+def dns_argv(namespace: str, log: Path) -> List[str]:
+    argv = [sys.executable, str(DNS_SCRIPT), "serve", "--ns", namespace, "--log", str(log), "--port", str(DNS_PORT)]
+    for address in DNS_BINDS:
+        argv += ["--bind", address]
+    return argv
+
+
+def echo_argv(log: Path, ports_file: Path) -> List[str]:
+    return [sys.executable, str(ECHO_SCRIPT), "serve", "--log", str(log), "--ports-file", str(ports_file)]
+
+
+def held_addresses() -> List[Tuple[int, str]]:
+    """``(family, address)`` of the services (``_dualstack_services.addresses_to_hold``): what the server namespace and the Windows adapter hold besides the sites and the DNS. A services module
+    that cannot be read, or a core that asks an echo host it has no family for, is a lab that cannot be built (``LabError``), never a crash of the probe."""
+    try:
+        import _dualstack_services as services
+
+        return services.addresses_to_hold()
+    except (ImportError, AttributeError, ValueError, RuntimeError) as failure:
+        raise LabError("the addresses of the services: %s: %s" % (type(failure).__name__, failure)) from failure
+
+
+def echo_host_names() -> List[str]:
+    """The hosts the core asks where it leaves from (``_dualstack_services.echo_hosts``), sorted; ``LabError`` when they cannot be read."""
+    try:
+        import _dualstack_services as services
+
+        return sorted(services.echo_hosts()[0])
+    except (ImportError, AttributeError, ValueError, RuntimeError) as failure:
+        raise LabError("the echo hosts of the core: %s: %s" % (type(failure).__name__, failure)) from failure
+
+
+def trap_argv(namespace: str, log: Path) -> List[str]:
+    """The DNS trap of the proxies' namespace: it listens on the LAN addresses of the proxies, records every query that arrives (a leak of the system resolver) and refuses it."""
+    argv = [sys.executable, str(TRAP_SCRIPT), "serve", "--ns", namespace, "--log", str(log), "--port", str(DNS_PORT)]
+    for address in (PROXY_LAN4, PROXY_LAN6):
+        argv += ["--bind", address]
+    return argv
+
+
+def read_echo_port(ports_file: Path) -> int:
+    """The port the echo server got, from the file it wrote before it printed ``READY``."""
+    try:
+        return int(json.loads(ports_file.read_text(encoding="utf-8"))["port"])
+    except (OSError, ValueError, KeyError) as failure:
+        raise LabError("the echo server published no port in %s: %s" % (ports_file, failure)) from failure
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- Linux
+
+def firewall_tool() -> str:
+    """The tool that makes NAT and filters: nft when it is installed, otherwise iptables (and ip6tables). Neither is an error of the lab: it cannot be built."""
+    if shutil.which("nft"):
+        return "nft"
+    if shutil.which("iptables") and shutil.which("ip6tables"):
+        return "iptables"
+    raise LabError("neither nft nor iptables and ip6tables is installed: the homes' NAT44 and the UDP filter cannot be made")
+
+
+class LinuxLab:
+    """The namespaces, veths, routes, neighbours, NAT, filters and resolver files of the plan. Needs root and iproute2 (and nft or iptables). ``teardown`` removes everything with the
+    prefix ``ds-``, whatever state a failed build left.
+
+    THE TOPOLOGY. ``ds-srv`` holds the sites, the DNS and the addresses of the services on a dummy interface, forwards nothing, and has a link to each router and to ``ds-cli6``.
+    A home is a router namespace (``ds-rt4``, ``ds-rt46``, ``ds-rt46u``) with its client behind it: the router forwards, translates IPv4 (NAT44, masquerade on its WAN) and routes the
+    client's IPv6 prefix without translation; ``ds-rt46u`` also drops every forwarded UDP datagram except those to port 53 of the lab's DNS. ``ds-px`` is the namespace of the proxies:
+    public WAN links to the server, forwarding OFF, a LAN to ``ds-clipx`` whose default routes lead to it, so a direct connection of that client cannot succeed. Every gateway has a PERMANENT
+    neighbour entry in the namespace that uses it, so the browser sees its routes at start-up."""
+
+    ETC = Path("/etc/netns")
+
+    def __init__(self) -> None:
+        self.forwarding: Dict[str, Dict[str, str]] = {}
+        self.firewall = ""
+        self.fast_reject = False
+        self._links = 0
+        self._neighbours: List[Tuple[str, str, str, str, str]] = []
+
+    @staticmethod
+    def ip(*args: str, ns: Optional[str] = None, check: bool = True) -> "subprocess.CompletedProcess[str]":
+        return run(["ip"] + (["-n", ns] if ns else []) + list(args), check=check)
+
+    @staticmethod
+    def sysctl(ns: str, setting: str) -> None:
+        run(["ip", "netns", "exec", ns, "sysctl", "-qw", setting])
+
+    @staticmethod
+    def sysctl_read(ns: str, key: str) -> str:
+        return run(["ip", "netns", "exec", ns, "sysctl", "-n", key]).stdout.strip()
+
+    @staticmethod
+    def exec_prefix(ns: str) -> List[str]:
+        return ["ip", "netns", "exec", ns]
+
+    def mac(self, ns: str, device: str) -> str:
+        info = json.loads(self.ip("-j", "link", "show", "dev", device, ns=ns).stdout)
+        return info[0]["address"]
+
+    def namespaces(self) -> List[str]:
+        return [SERVER_NS] + [r.ns for r in ROUTERS] + [c.ns for c in CLIENTS]
+
+    # ------------------------------------------------------------------------------------------------------------------------------------ building blocks
+
+    def link(self, ns_a: str, dev_a: str, ns_b: str, dev_b: str) -> None:
+        """A veth pair, one end in each namespace under its name, both up."""
+        self._links += 1
+        first, second = "ta%d" % self._links, "tb%d" % self._links
+        self.ip("link", "add", first, "type", "veth", "peer", "name", second)
+        for temporary, ns, device in ((first, ns_a, dev_a), (second, ns_b, dev_b)):
+            self.ip("link", "set", temporary, "netns", ns)
+            self.ip("link", "set", temporary, "name", device, ns=ns)
+            self.sysctl(ns, "net.ipv6.conf.%s.accept_ra=0" % device)
+            self.ip("link", "set", device, "up", ns=ns)
+
+    def add_address(self, ns: str, device: str, address: str, prefix: int) -> None:
+        self.ip("addr", "add", "%s/%d" % (address, prefix), "dev", device, *(["nodad"] if ":" in address else []), ns=ns)
+
+    def default_route(self, ns: str, device: str, gateway: str) -> None:
+        self.ip(*(["-6"] if ":" in gateway else []), "route", "add", "default", "via", gateway, "dev", device, ns=ns)
+
+    def gateway_is(self, ns: str, device: str, gateway: str, peer_ns: str, peer_device: str) -> None:
+        """Remember that ``ns`` reaches ``gateway`` through ``device``, whose other end is ``peer_device`` of ``peer_ns``: ``permanent_neighbours`` writes the entry once every link exists."""
+        self._neighbours.append((ns, device, gateway, peer_ns, peer_device))
+
+    def permanent_neighbours(self) -> None:
+        for ns, device, gateway, peer_ns, peer_device in self._neighbours:
+            self.ip(*(["-6"] if ":" in gateway else []), "neigh", "replace", gateway, "lladdr", self.mac(peer_ns, peer_device), "dev", device, "nud", "permanent", ns=ns)
+
+    def _sysctls(self, ns: str) -> None:
+        """Every setting of a new namespace the plan relies on, written EXPLICITLY at its creation: a new namespace inherits these from the namespace the runner started in (which runs Docker, and
+        so forwards IPv4), and a value nobody wrote is a value the lab does not control. Forwarding is 1 in the routers of the homes and 0 in every other namespace (the server, the proxies,
+        the clients); router advertisements are not accepted (the plan's addresses and routes are static); the reverse-path filter is off (the lab's paths are symmetric, and a filter in
+        a router that translates would be a second, silent policy)."""
+        forwards = ns in [r.ns for r in ROUTERS if r.forwards]
+        for setting in ("net.ipv4.ip_forward=%d" % forwards, "net.ipv6.conf.all.forwarding=%d" % forwards,
+                        "net.ipv6.conf.all.accept_ra=0", "net.ipv6.conf.default.accept_ra=0",
+                        "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0"):
+            self.sysctl(ns, setting)
+
+    # ------------------------------------------------------------------------------------------------------------------------------------ the build
+
+    def build(self) -> None:
+        if not sys.platform.startswith("linux") or os.geteuid() != 0:
+            raise LabError("the Linux lab needs root on Linux (ip netns): running as uid %s on %s" % (getattr(os, "geteuid", lambda: "?")(), sys.platform))
+        if shutil.which("ip") is None:
+            raise LabError("iproute2 (the ip command) is not installed")
+        self.firewall = firewall_tool()
+        self.teardown()
+        for ns in self.namespaces():
+            self.ip("netns", "add", ns)
+            self.ip("link", "set", "lo", "up", ns=ns)
+            self._sysctls(ns)
+        self._server()
+        for r in ROUTERS:
+            self._router(r)
+        for c in CLIENTS:
+            self._client(c)
+        self.permanent_neighbours()
+        for r in ROUTERS:
+            self._firewall(r)
+        for c in CLIENTS:
+            self._resolver_files(c.ns, c.nameservers)
+        for r in ROUTERS:
+            if not r.forwards:
+                self._resolver_files(r.ns, (DNS4, DNS6))
+        self.forwarding = {ns: {"ipv4": self.sysctl_read(ns, "net.ipv4.ip_forward"), "ipv6": self.sysctl_read(ns, "net.ipv6.conf.all.forwarding")} for ns in self.namespaces()}
+        for ns, seen in self.forwarding.items():
+            routes = ns in [r.ns for r in ROUTERS if r.forwards]
+            if seen != ({"ipv4": "1", "ipv6": "1"} if routes else {"ipv4": "0", "ipv6": "0"}):
+                raise LabError("%s forwards as %r: only the routers of the homes forward, every other namespace (the server, the proxies, the clients) must not" % (ns, seen))
+
+    def _server(self) -> None:
+        """The server: the sites, the DNS and the addresses of the services on a dummy interface; nothing is forwarded."""
+        self.ip("link", "add", "lab0", "type", "dummy", ns=SERVER_NS)
+        self.ip("link", "set", "lab0", "up", ns=SERVER_NS)
+        for address in (SITE4, DNS4):
+            self.add_address(SERVER_NS, "lab0", address, 32)
+        for address in (SITE6, DNS6):
+            self.add_address(SERVER_NS, "lab0", address, 128)
+        for family, address in held_addresses():
+            self.add_address(SERVER_NS, "lab0", address, 32 if family == 4 else 128)
+
+    def _router(self, r: Router) -> None:
+        """The WAN of a router: a link to the server with its public addresses, the router's default routes through the server's end."""
+        device = "s-" + r.label
+        self.link(SERVER_NS, device, r.ns, "wan0")
+        for leg in (r.wan4, r.wan6):
+            if leg is None:
+                continue
+            self.add_address(SERVER_NS, device, leg.gateway, leg.prefix)
+            self.add_address(r.ns, "wan0", leg.client, leg.prefix)
+            self.default_route(r.ns, "wan0", leg.gateway)
+            self.gateway_is(r.ns, "wan0", leg.gateway, SERVER_NS, device)
+        if r.behind is not None:
+            self._uplink(r)
+
+    def _uplink(self, r: Router) -> None:
+        """The uplink of a router that hangs from a home: a link to the home's router on the extended LAN (the home router gets the gateway address, no translation), and routes back to the
+        home's clients through it (the default routes stay on the WAN, so what the router itself opens leaves by its own exit)."""
+        home = router(r.behind)
+        self.link(home.ns, "lan1", r.ns, "up0")
+        for leg in (r.up4, r.up6):
+            if leg is None:
+                continue
+            self.add_address(home.ns, "lan1", leg.gateway, leg.prefix)
+            self.add_address(r.ns, "up0", leg.client, leg.prefix)
+            self.gateway_is(r.ns, "up0", leg.gateway, home.ns, "lan1")
+        for c in CLIENTS:
+            if c.router != r.behind:
+                continue
+            for leg, uplink in ((c.v4, r.up4), (c.v6, r.up6)):
+                if leg is not None and uplink is not None:
+                    prefix = ipaddress.ip_interface("%s/%d" % (leg.client, leg.prefix)).network
+                    self.ip(*(["-6"] if ":" in leg.client else []), "route", "add", str(prefix), "via", uplink.gateway, "dev", "up0", ns=r.ns)
+
+    def _client(self, c: Client) -> None:
+        """A client: its link to its router (or to the server), its addresses and default routes; the server's route back to its IPv6 prefix through the router's WAN."""
+        home = router(c.router) if c.router else None
+        near_ns, near_device = (home.ns, "lan0") if home is not None else (SERVER_NS, "s-" + c.label)
+        self.link(near_ns, near_device, c.ns, "eth0")
+        for leg in (c.v4, c.v6):
+            if leg is None:
+                continue
+            self.add_address(near_ns, near_device, leg.gateway, leg.prefix)
+            self.add_address(c.ns, "eth0", leg.client, leg.prefix)
+            self.default_route(c.ns, "eth0", leg.gateway)
+            self.gateway_is(c.ns, "eth0", leg.gateway, near_ns, near_device)
+        if home is not None and home.wan6 is not None and c.v6 is not None and home.forwards:
+            prefix = ipaddress.ip_interface("%s/%d" % (c.v6.client, c.v6.prefix)).network
+            self.ip("-6", "route", "add", str(prefix), "via", home.wan6.client, "dev", "s-" + home.label, ns=SERVER_NS)
+            self.gateway_is(SERVER_NS, "s-" + home.label, home.wan6.client, home.ns, "wan0")
+
+    # ------------------------------------------------------------------------------------------------------------------------------------ NAT and filters
+
+    def _tool(self, ns: str, *argv: str) -> None:
+        run(["ip", "netns", "exec", ns] + list(argv))
+
+    def _firewall(self, r: Router) -> None:
+        nft = self.firewall == "nft"
+        if r.nat44:
+            if nft:
+                self._tool(r.ns, "nft", "add", "table", "ip", "dsnat")
+                self._tool(r.ns, "nft", "add", "chain", "ip", "dsnat", "post", "{ type nat hook postrouting priority 100 ; }")
+                self._tool(r.ns, "nft", "add", "rule", "ip", "dsnat", "post", "oifname", "wan0", "masquerade")
+            else:
+                self._tool(r.ns, "iptables", "-w", "-t", "nat", "-A", "POSTROUTING", "-o", "wan0", "-j", "MASQUERADE")
+        if r.drops_udp:
+            # What came back for something that was let out passes; the DNS of the lab (port 53, over UDP) is let out; every other forwarded UDP datagram is dropped.
+            if nft:
+                self._tool(r.ns, "nft", "add", "table", "inet", "dsfilter")
+                self._tool(r.ns, "nft", "add", "chain", "inet", "dsfilter", "forward", "{ type filter hook forward priority 0 ; policy accept ; }")
+                for rule in (["ct", "state", "established,related", "accept"], ["ip", "daddr", DNS4, "udp", "dport", str(DNS_PORT), "accept"],
+                             ["ip6", "daddr", DNS6, "udp", "dport", str(DNS_PORT), "accept"], ["meta", "l4proto", "udp", "drop"]):
+                    self._tool(r.ns, "nft", "add", "rule", "inet", "dsfilter", "forward", *rule)
+            else:
+                for tool, dns in (("iptables", DNS4), ("ip6tables", DNS6)):
+                    self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+                    self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-p", "udp", "-d", dns, "--dport", str(DNS_PORT), "-j", "ACCEPT")
+                    self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-p", "udp", "-j", "DROP")
+        if not r.forwards and r.behind is None and nft:
+            # The proxies' namespace forwards nothing, so a direct connection of its client gets no answer; a refusal at the entrance makes the browser's error immediate instead of a timeout.
+            self._tool(r.ns, "nft", "add", "table", "inet", "dsreject")
+            self._tool(r.ns, "nft", "add", "chain", "inet", "dsreject", "entrance", "{ type filter hook prerouting priority -300 ; }")
+            self._tool(r.ns, "nft", "add", "rule", "inet", "dsreject", "entrance", "iifname", "lan0", "fib", "daddr", "type", "unicast", "reject")
+            self.fast_reject = True
+
+    def _resolver_files(self, ns: str, nameservers: Sequence[str]) -> None:
+        folder = self.ETC / ns
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "resolv.conf").write_text("".join("nameserver %s\n" % a for a in nameservers), encoding="utf-8")
+        # The host's own nsswitch.conf with its hosts line replaced: the other databases (passwd, group) stay as the host has them.
+        host = Path("/etc/nsswitch.conf")
+        lines = host.read_text(encoding="utf-8").splitlines() if host.is_file() else []
+        kept = [line for line in lines if not line.lstrip().startswith("hosts:")]
+        (folder / "nsswitch.conf").write_text("\n".join(kept + ["hosts: files dns", ""]), encoding="utf-8")
+
+    def describe(self) -> Dict[str, Any]:
+        """What the network looks like from each namespace, for the record: addresses, routes, neighbours, forwarding, and the NAT and filter rules as the tool prints them."""
+        out: Dict[str, Any] = {"firewall": self.firewall, "fast_reject_of_the_proxies": self.fast_reject, "forwarding": self.forwarding}
+        for ns in self.namespaces():
+            rules = run(["ip", "netns", "exec", ns, "nft", "list", "ruleset"] if self.firewall == "nft" else ["ip", "netns", "exec", ns, "iptables-save"], check=False).stdout
+            folder = self.ETC / ns
+            out[ns] = {
+                "addr": run(["ip", "-n", ns, "addr", "show"], check=False).stdout,
+                "route4": run(["ip", "-n", ns, "route", "show"], check=False).stdout,
+                "route6": run(["ip", "-n", ns, "-6", "route", "show"], check=False).stdout,
+                "neigh": run(["ip", "-n", ns, "neigh", "show"], check=False).stdout,
+                "rules": rules,
+                "resolv.conf": (folder / "resolv.conf").read_text(encoding="utf-8") if (folder / "resolv.conf").is_file() else "",
+            }
+        return out
+
+    @classmethod
+    def teardown(cls) -> None:
+        """Every namespace with the lab's prefix deleted (and the processes in it), and its resolver folder; safe to call twice."""
+        names = [line.split()[0] for line in run(["ip", "netns", "list"], check=False).stdout.splitlines() if line.strip()]
+        for name in names:
+            if name.startswith(NS_PREFIX):
+                for pid in run(["ip", "netns", "pids", name], check=False).stdout.split():
+                    if pid.isdigit():
+                        kill_tree(int(pid))
+                run(["ip", "netns", "delete", name], check=False)
+        if cls.ETC.is_dir():
+            for folder in cls.ETC.glob(NS_PREFIX + "*"):
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- Windows
+
+ADAPTER_ALIAS = "ds-lab"
+ADAPTER_DESCRIPTION = "Microsoft KM-TEST Loopback Adapter"
+DEVCON_PATTERNS = (r"C:\Program Files (x86)\Windows Kits\10\Tools\*\x64\devcon.exe", r"C:\Program Files (x86)\Windows Kits\10\Tools\x64\devcon.exe")
+LOOPBACK_HARDWARE_ID = "*MSLOOP"
+
+
+def powershell(script: str, check: bool = True, timeout: float = 180.0) -> "subprocess.CompletedProcess[str]":
+    return run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference = 'Stop'; " + script], check=check, timeout=timeout)
+
+
+def find_devcon() -> Optional[str]:
+    for pattern in DEVCON_PATTERNS:
+        found = sorted(glob.glob(pattern))
+        if found:
+            return found[-1]
+    return None
+
+
+#: What the Windows lab does not make, and why: configuration -> (why, what that costs). The probe and the tests of the matrix read it to say "not here" with the reason, never to skip silently.
+WINDOWS_WHY_OS: Dict[str, Tuple[str, str]] = {
+    "direct IPv6 only": (
+        "The runner's own IPv4 stays: an address added to the runner's adapter took it off the network (ci/required-suites.json, runs 43314251547 and 43334169682), and removing its IPv4 "
+        "would do the same. The software loopback takes no address, so the only adapter the lab can own is the loopback adapter, and the runner keeps its own road beside it.",
+        "No Windows leg proves a client that has no IPv4 at all; the Linux leg (ds-cli6) is the only one."),
+    "home with NAT44": (
+        "There are no network namespaces: every connection of the lab is local, on the one adapter, so no router stands between the browser and the sites and no address is translated.",
+        "The echo sees the address the browser chose, never a translated one; the NAT44 behaviour is proved on Linux only."),
+    "dual-stack network that filters UDP": (
+        "No namespaces and no router to drop a forwarded datagram: a local connection is never forwarded, and a host firewall rule on the one adapter would also cut the lab's own DNS.",
+        "The cells that need UDP dropped are Linux only."),
+    "proxies with an exit of their own, reached from a home": (
+        "There is one adapter and no second network: a proxy of the lab listens on an address of that adapter and a connection it opens to a site leaves from the adapter's own address, which is "
+        "also the browser's, so a connection that bypasses the proxy cannot be told from one that went through it by its source.",
+        "The leak of context A past its proxy is measured on Linux only (ds-pxa and its exit)."),
+    "browser with a proxy and no direct road": (
+        "The browser shares the one adapter with the sites, so it has a direct road to everything the adapter holds; there is no namespace whose routes lead only to the proxies.",
+        "A leak past the proxy cannot be measured by a missing road on Windows; the Linux leg (ds-clipx) measures it."),
+}
+
+
+def windows_addresses() -> List[Tuple[str, int]]:
+    """Every address of the Windows adapter, with its prefix length: the sites and the DNS, the addresses of the services (``_dualstack_services.addresses_to_hold``), the dual-stack home's
+    own addresses (its LAN legs, with their prefix) and the exit of its router (the public IPv4 address its NAT44 would show). The lab's addresses are hosts (/32, /128)."""
+    out: List[Tuple[str, int]] = [(SITE4, 32), (DNS4, 32), (SITE6, 128), (DNS6, 128)]
+    out += [(address, 32 if family == 4 else 128) for family, address in held_addresses()]
+    home = client(DUAL_STACK)
+    out += [(leg.client, leg.prefix) for leg in (home.v4, home.v6) if leg is not None]
+    wan = router(home.router).wan4
+    if wan is not None:
+        out.append((wan.client, 32))
+    return list(dict.fromkeys(out))
+
+
+class WindowsLab:
+    """One KM-TEST loopback adapter with the lab's addresses, and a name-resolution policy rule for the zone. ``online`` (optional) is the probe's check that the runner is still on the
+    network, returning ``(reachable, detail)``; ``checks`` is the record of it after each step (empty without one)."""
+
+    def __init__(self, online: Optional[Callable[[], Tuple[bool, str]]] = None) -> None:
+        self.online = online
+        self.checks: List[Dict[str, Any]] = []
+        self.nrpt_rule: Optional[str] = None
+        self.adapter_made = False
+
+    def check_online(self, after: str) -> None:
+        if self.online is None:
+            return
+        ok, detail = self.online()
+        self.checks.append({"after": after, "online": ok, "detail": detail})
+        if not ok:
+            raise LabError("the runner is off the network after %s (%s)" % (after, detail))
+
+    def build(self) -> None:
+        if sys.platform != "win32":
+            raise LabError("the Windows lab runs on Windows")
+        import ctypes
+
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            raise LabError("the Windows lab needs an administrator (devcon installs a device, the policy rule is machine-wide)")
+        devcon = find_devcon()
+        if devcon is None:
+            raise LabError("devcon.exe not found: searched %s" % "; ".join(DEVCON_PATTERNS))
+        self.check_online("start")
+        inf = os.path.join(os.environ.get("windir", r"C:\Windows"), "inf", "netloop.inf")
+        self.teardown()
+        done = run([devcon, "install", inf, LOOPBACK_HARDWARE_ID], check=False, timeout=300)
+        if done.returncode not in (0, 1):      # 1 is "installed, a reboot is wanted": the adapter works without one
+            raise LabError("devcon install %s %s exited %d: %s %s" % (inf, LOOPBACK_HARDWARE_ID, done.returncode, done.stdout.strip(), done.stderr.strip()))
+        self.adapter_made = True
+        self._wait_for_adapter()
+        self.check_online("the adapter was made")
+        self._addresses()
+        self.check_online("the addresses were added")
+        self._nrpt()
+        self.check_online("the name-resolution rule was added")
+
+    def _wait_for_adapter(self, seconds: float = 120.0) -> None:
+        script = ("$a = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '%s*' } | Select-Object -First 1; "
+                  "if ($a) { Rename-NetAdapter -Name $a.Name -NewName '%s' -ErrorAction SilentlyContinue; "
+                  "Get-NetAdapter -Name '%s' | ForEach-Object { [string]$_.Status } }" % (ADAPTER_DESCRIPTION, ADAPTER_ALIAS, ADAPTER_ALIAS))
+        seen: List[str] = []
+
+        def up() -> bool:
+            seen.append(powershell(script, check=False).stdout.strip())
+            return seen[-1] == "Up"
+
+        if not wait_until(up, seconds, lambda: time.sleep(1.0)):
+            raise LabError("the adapter %r did not come up in %.0f s (last: %r)" % (ADAPTER_DESCRIPTION, seconds, seen[-1] if seen else ""))
+
+    def _addresses(self, seconds: float = 120.0) -> None:
+        wanted = windows_addresses()
+        lines = ["Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv4 -Dhcp Disabled -DadTransmits 0" % ADAPTER_ALIAS,
+                 "Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv6 -DadTransmits 0 -RouterDiscovery Disabled" % ADAPTER_ALIAS]
+        for address, prefix in wanted:
+            lines.append("New-NetIPAddress -InterfaceAlias '%s' -IPAddress '%s' -PrefixLength %d | Out-Null" % (ADAPTER_ALIAS, address, prefix))
+        powershell("; ".join(lines))
+        state: List[str] = []
+
+        def preferred() -> bool:
+            state.append(powershell("Get-NetIPAddress -InterfaceAlias '%s' | ForEach-Object { '{0} {1}' -f $_.IPAddress, [string]$_.AddressState }" % ADAPTER_ALIAS, check=False).stdout)
+            held = set()
+            for row in state[-1].splitlines():
+                parts = row.split()
+                if len(parts) == 2 and parts[1] == "Preferred":
+                    held.add(str(ipaddress.ip_address(parts[0].split("%", 1)[0])))
+            return all(str(ipaddress.ip_address(a)) in held for a, _ in wanted)
+
+        if not wait_until(preferred, seconds, lambda: time.sleep(1.0)):
+            raise LabError("the addresses of the adapter were not all preferred in %.0f s (last: %s)" % (seconds, state[-1] if state else ""))
+
+    def _nrpt(self) -> None:
+        # The rule sends the names of the zone (.test) and the hosts the core asks where it leaves from to the lab's DNS (IPv4 address); the DNS client cache is cleared so nothing answered before the rule is served after it.
+        namespaces = ",".join("'%s'" % n for n in [ZONE_SUFFIX] + echo_host_names())
+        out = powershell("(Add-DnsClientNrptRule -Namespace %s -NameServers '%s' -PassThru).Name" % (namespaces, DNS4)).stdout.strip()
+        if not out:
+            raise LabError("Add-DnsClientNrptRule returned no rule name")
+        self.nrpt_rule = out.splitlines()[-1].strip()
+        powershell("Clear-DnsClientCache")
+
+    def diagnose(self, names: Sequence[str]) -> Dict[str, Any]:
+        """Resolve-DnsName of each name (A and AAAA) as Windows answers it, and the adapter as Windows lists it. Reported, never judged."""
+        out: Dict[str, Any] = {}
+        for name in names:
+            for kind in ("A", "AAAA"):
+                done = powershell("Resolve-DnsName -Name '%s' -Type %s -DnsOnly | Select-Object Name, Type, IPAddress | ConvertTo-Json -Compress" % (name, kind), check=False)
+                out["%s %s" % (name, kind)] = (done.stdout.strip() or done.stderr.strip())[:400]
+        out["adapter"] = powershell("Get-NetAdapter -Name '%s' | Format-List Name, InterfaceDescription, Status, InterfaceType | Out-String" % ADAPTER_ALIAS, check=False).stdout
+        out["addresses"] = powershell("Get-NetIPAddress -InterfaceAlias '%s' | Format-Table IPAddress, PrefixLength, AddressState -AutoSize | Out-String" % ADAPTER_ALIAS, check=False).stdout
+        return out
+
+    def state(self) -> Dict[str, Any]:
+        return {"nrpt_rule": self.nrpt_rule, "adapter_made": self.adapter_made}
+
+    @classmethod
+    def teardown(cls, nrpt_rule: Optional[str] = None) -> None:
+        """The policy rule (the named one, and any rule for the zone), then the adapter, removed; safe to call twice."""
+        if sys.platform != "win32":
+            return
+        if nrpt_rule:
+            powershell("Remove-DnsClientNrptRule -Name '%s' -Force -ErrorAction SilentlyContinue" % nrpt_rule, check=False)
+        powershell("Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '%s' } | ForEach-Object { Remove-DnsClientNrptRule -Name $_.Name -Force }; Clear-DnsClientCache" % ZONE_SUFFIX, check=False)
+        devcon = find_devcon()
+        if devcon is not None:
+            run([devcon, "remove", LOOPBACK_HARDWARE_ID], check=False, timeout=300)
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+class JsonLog:
+    """One JSON object per line, written and flushed under a lock (the record of a server read by the probe after the server is closed)."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(path, "w", encoding="utf-8")
+        self._lock = threading.Lock()
+
+    def __call__(self, record: Dict[str, object]) -> None:
+        with self._lock:
+            self._file.write(json.dumps(record, sort_keys=True) + "\n")
+            self._file.flush()
+
+
+def read_jsonl(path: Path) -> List[Dict[str, Any]]:
+    """The records of a server's log (one JSON object per line); no file is no record."""
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def resolve_families(name: str, port: int) -> Dict[str, Any]:
+    """What the system resolver gives for ``name`` as Firefox asks it (the flags of nsHostResolver: stream sockets, no canonical name, only the families the host has): the families, or the error."""
+    try:
+        rows = socket.getaddrinfo(name, port, socket.AF_UNSPEC, socket.SOCK_STREAM, 0, socket.AI_ADDRCONFIG)
+    except OSError as failure:
+        return {"families": [], "error": "%s: %s" % (type(failure).__name__, failure)}
+    return {"families": sorted({6 if row[0] == socket.AF_INET6 else 4 for row in rows}), "error": None}
