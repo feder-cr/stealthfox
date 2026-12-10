@@ -215,7 +215,7 @@ def test_a_direct_ipv6_literal_is_refused_and_one_behind_socks_is_left_to_the_pr
         # Behind a SOCKS5 gateway, IPv6 declared off as in the first launch: the documentation-prefix literal is the proxy's to reach.
         gateway = _GatewayToALocalListener({(DOCUMENTATION, DOCUMENTATION_HTTP): ("127.0.0.1", behind.port)})
         try:
-            monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+            monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
             monkeypatch.setenv(NETWORK_ENV, V4_ONLY)
             gateway.launch_started()
             with _launch(firefox_binary, gateway) as browser:

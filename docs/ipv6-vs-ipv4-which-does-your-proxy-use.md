@@ -92,8 +92,9 @@ apart is the point.
   sent from the machine's own interface rather than through the proxy (SOCKS5 does
   define a UDP mode, UDP ASSOCIATE, but a stock browser does not use it for WebRTC),
   and the pref `media.peerconnection.ice.disableIPv6` no longer reaches the code that
-  emits it. invisible_playwright does not read the machine's interfaces and produces
-  no IPv6 candidate, host or srflx, in any session, with or without a proxy.
+  emits it. invisible_playwright does not read the machine's interfaces: its host
+  candidates are `.local` names, and an IPv6 candidate appears only when the exit of
+  the session has IPv6.
 - **Transport IPv6** is a real connection. A socket opened over IPv6 outside the proxy,
   logged by the site as an ordinary request from your machine.
 
@@ -119,24 +120,29 @@ place.
   *different* pref from the WebRTC one above and it actually takes effect on the
   transport path. If you drive Firefox yourself, set it in the profile's user prefs
   alongside your SOCKS preferences. invisible_playwright needs no pref for this: the
-  browser does no AAAA lookups in any session.
+  session declares IPv6 only when its exit has it, and with an exit that has none the
+  browser does no AAAA lookups.
 - **Or match the proxy to the host.** The other honest answer is a dual-stack proxy: if
   the exit carries IPv6 too, an IPv6 connection exits at the proxy and there is nothing
   to leak. Forcing IPv4 is the fix when the proxy is v4-only; a v6-capable exit is the
-  fix when you would rather keep IPv6. With invisible_playwright, a proxy whose TCP
-  exit is IPv6 is not measured as able to carry UDP, so the session behaves as if the
-  proxy could not carry UDP: no `typ srflx` candidate and one `icecandidateerror` 701
-  after about eleven seconds.
+  fix when you would rather keep IPv6. With invisible_playwright, IPv6 follows the exit
+  measured through the proxy: a proxy whose exit has IPv6 makes the session declare
+  IPv6. The UDP verdict of a SOCKS5 proxy is judged per family and is coherent only
+  when the relay carries every family the exit has, with the same address. An IPv6
+  exit whose relay carries only IPv4 gets no `typ srflx` candidate and one
+  `icecandidateerror` 701 after about eleven seconds.
 
 Pick removal of the choice (force v4) or coverage of both (dual-stack exit). What you
 do not want is the middle state: an IPv6-capable host and a v4-only proxy with nothing
 holding the browser to v4.
 
-Two limits of invisible_playwright on the host side. With no proxy, on a machine that
-has both IPv4 and IPv6, the page sees IPv4 candidates only; a retail browser on the
-same machine would also show IPv6 candidates, and that is a known difference. A
-machine that has only IPv6 and no proxy is not supported: the launch fails with an
-error.
+Two limits of invisible_playwright. A machine that has only IPv6 and no proxy is not
+supported: the launch fails with an error. With no proxy, IPv6 follows the exit
+measured from the host, so on a machine that has both IPv4 and IPv6 the page sees
+IPv6 candidates, as a retail browser does. And a context that brings its own SOCKS5
+proxy keeps the IPv6 declaration of the launch: IPv6 is one fact for the whole
+browser, declared before it starts, so the context's proxy is measured for its
+address and its UDP relay but does not change it, and the context is not refused.
 
 ## Measure which family your proxy actually exposes
 
@@ -225,7 +231,7 @@ went direct.
 **How do I force IPv4 through the proxy?** In a stock Firefox, route DNS through the
 proxy so no AAAA is resolved locally, and set the public pref
 `network.dns.disableIPv6` to `true` so Firefox stops doing IPv6 name lookups entirely.
-invisible_playwright does no AAAA lookups in any session.
+invisible_playwright does no AAAA lookups when the exit of the session has no IPv6.
 
 **Is this the same as the WebRTC IPv6 leak?** Same address, different layer. In a
 stock browser WebRTC reads your IPv6 off the interface list without opening a
@@ -242,9 +248,10 @@ rate limits or behaviour. Those need a clean proxy and human pacing, which you s
 
 ## Sources
 
-- This project's behaviour, in which the browser does no AAAA lookups, so a local
-  AAAA record cannot steer a connection onto the host's IPv6, and the transport-answer
-  measurement above, read from inside the proxied browser rather than assumed.
+- This project's behaviour, in which IPv6 is declared only when the measured exit has
+  it, so a local AAAA record cannot steer a connection onto an IPv6 the exit does not
+  have, and the transport-answer measurement above, read from inside the proxied
+  browser rather than assumed.
 - A read of standard Firefox proxy and DNS preferences (`network.dns.disableIPv6`,
   `network.proxy.socks_remote_dns`) and the
   [RFC 8305](https://datatracker.ietf.org/doc/html/rfc8305) address-selection behaviour

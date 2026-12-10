@@ -80,6 +80,7 @@ from _session_end import EndingPlaywright
 from invisible_playwright import InvisiblePlaywright
 
 import _doh_servers as ds
+import _lab_egress
 import _trap_policy
 from _doh_servers import DOH_BOOTSTRAP, DOH_HOST, DOH_PORT, DOH_PROVIDER_PREFS, QTYPE_A, DohGateway, FakeDoh
 from _http_proxy import HttpProxy, basic
@@ -95,7 +96,7 @@ pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("the_udp_line")]
 PREFS = {"network.proxy.allow_hijacking_localhost": True, "network.proxy.no_proxies_on": "", **DOH_PROVIDER_PREFS}
 #: The helper processes of Firefox that a session behind a proxy must never start (match on the executable's stem).
 HELPERS = ("crashreporter", "default-browser-agent", "maintenanceservice", "updater", "pingsender")
-GEO = SessionGeo("America/New_York", "203.0.113.7", latitude=40.7128, longitude=-74.0060,
+GEO = SessionGeo("America/New_York", _lab_egress.an_exit(v4="203.0.113.7"), latitude=40.7128, longitude=-74.0060,
                  locale=decide_session_locale("en-US"))
 
 
@@ -115,7 +116,7 @@ def _hermetic_session(monkeypatch):
     # The core also asks the exit of a SOCKS5 proxy (its UDP measurement, invisible_core._udp_exit): api.ipify.org, icanhazip.com and
     # checkip.amazonaws.com BY NAME through the gateway of the context, which the tests below read as "a CONNECT carried a name"
     # (run 43164943499, Windows). The answer is declared here too.
-    monkeypatch.setattr("invisible_core._geo.discover_egress_ip", lambda *_a, **_k: GEO.egress_ip)
+    monkeypatch.setattr("invisible_core._geo._http_get", _lab_egress.echoes_of(GEO.exit.v4))
 
 
 # --------------------------------------------------------------------------------------------------------- helpers

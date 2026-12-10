@@ -1653,7 +1653,7 @@ def launch(binary: str, seed: int, lab: Lab, patch: Any) -> Any:
     from _session_end import EndingPlaywright
     from _udp_line import egress_by_proxy, measure_servers
 
-    patch.setattr(_geo, "discover_egress_ip", egress_by_proxy(lab.gateway, direct=LAB_EGRESS_IP))
+    patch.setattr(_geo, "_http_get", egress_by_proxy(lab.gateway, direct=LAB_EGRESS_IP))
     return EndingPlaywright(seed=seed, headless=True, binary_path=binary, proxy=lab.gateway.proxy, udp_stun_servers=measure_servers(lab.gateway),
                             extra_prefs=lab_prefs())
 

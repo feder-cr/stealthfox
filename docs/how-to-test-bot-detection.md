@@ -69,7 +69,7 @@ A verdict-based test cannot distinguish a working feature from an absent one.
 
 We learned this the expensive way. Our [WebRTC gate](webrtc-leak-proxy.md) asserted the
 sensible things: the host candidate does not expose the LAN address, no IPv6 candidate
-appears. Both passed, run after run. Behind a proxy on real pages, WebRTC was returning
+appears behind an IPv4-only exit. Both passed, run after run. Behind a proxy on real pages, WebRTC was returning
 **nothing at all**, and the gate passed because a dead feature leaks nothing.
 
 Every negative assertion is trivially satisfied by a feature that does not run.

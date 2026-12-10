@@ -638,7 +638,8 @@ class RemoteServer:
     @property
     def exit_ip(self) -> Optional[str]:
         """The egress address measured at launch (through the proxy, if any)."""
-        return getattr(self._session, "_webrtc_egress_ip", None)
+        exit_ = getattr(self._session, "_exit", None)
+        return exit_.seen if exit_ is not None else None
 
     @property
     def host(self) -> str:
@@ -728,17 +729,14 @@ def _launch_params(session: Any, *, virtual_display: bool, headless: bool,
     hidden display, the prefs, the proxy, the session token and the env."""
     from invisible_core import configure_proxy, prepare_session_geo
     from invisible_core import make_virtual_display
+    from invisible_playwright import _session
     from invisible_playwright._engine import resolve_executable
     from invisible_core.process import SessionToken
 
     geo = prepare_session_geo(session._timezone, session._proxy,
                               session._locale_requested, seed=session.seed,
                               udp_stun_servers=session._udp_stun_servers)
-    session._timezone = geo.timezone
-    session._locale = geo.locale
-    session._webrtc_egress_ip = geo.egress_ip
-    session._geolocation = geo.geolocation_override()
-    session._udp_exit = geo.udp_exit
+    _session.apply_session_geo(session, geo)
     executable = resolve_executable(session._binary_path)
     # The engine is never told `-headless`: the browser always has a real window. `headless=True` puts that window on the hidden
     # display, by the one decision every entry point shares (`_resolve_headless`); `headless=False` keeps the window where the caller
@@ -830,8 +828,8 @@ def launch_server(host: str = DEFAULT_HOST, port: int = 0, *,
                         `context_options_override=True`.
     on_engine_closed    called, from another thread, when the engine dies
                         (not when `close()` ends it).
-    udp_stun_servers    where a SOCKS5 proxy's UDP exit is measured from: "ip:port" IPv4 literals, None for the
-                        two public defaults. Kept on the session, so the launch and every context proxy a client
+    udp_stun_servers    where a SOCKS5 proxy's UDP exit is measured from: "ip:port" for an IPv4 literal, "[ipv6]:port" for an
+                        IPv6 one, None for the defaults of the core (DEFAULT_STUN_SERVERS). Kept on the session, so the launch and every context proxy a client
                         later gives measure from the same list. Python only: nothing reaches the browser.
     The engine is the sealed one (`ensure_binary`, INVISIBLE_PLAYWRIGHT_ENGINE_DIR)
     and the launch FAILS if the version it reports is not the seal's.

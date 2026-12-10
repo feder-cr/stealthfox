@@ -12,6 +12,8 @@ from __future__ import annotations
 import types
 
 import pytest
+
+from _lab_egress import an_exit
 from invisible_core import SessionLocale
 
 from invisible_playwright import _session, launcher
@@ -35,7 +37,7 @@ class RecordingDisplay:
 @pytest.fixture
 def display(monkeypatch):
     vd = RecordingDisplay()
-    geo = types.SimpleNamespace(timezone="Europe/Rome", locale=SessionLocale.of("it-IT"), egress_ip=None, udp_exit=None,
+    geo = types.SimpleNamespace(timezone="Europe/Rome", locale=SessionLocale.of("it-IT"), exit=an_exit(),
                                 geolocation_override=lambda: None)
     monkeypatch.delenv(_session.TRUE_HEADLESS_ENV, raising=False)
     monkeypatch.setattr("invisible_core.prepare_session_geo", lambda *_a, **_k: geo)

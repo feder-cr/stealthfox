@@ -178,15 +178,18 @@ Before launch, and before a context that brings its own SOCKS5 proxy, the librar
 the proxy: it opens a SOCKS5 UDP ASSOCIATE, sends a STUN Binding request through the
 relay, and compares the address the STUN server saw with the proxy's TCP exit. Only if a
 reply comes back and the two addresses are equal does the browser send WebRTC's UDP
-through the relay. The whole measurement fits in about three seconds and runs in parallel
-with the discovery of the exit.
+through the relay. The comparison is made per address family: an exit that has IPv4 and
+IPv6 is coherent only when the relay carries both, with the same addresses. The whole
+measurement fits in about three seconds and runs in parallel with the measurement of the
+exit.
 
-Anything else (refused, no reply, a different address, an IPv6 TCP exit, a proxy that is
-not SOCKS5) means the browser treats the proxy as a router that drops UDP.
+Anything else (refused, no reply, a different address, an IPv6 exit whose relay carries
+only IPv4, a proxy that is not SOCKS5) means the browser treats the proxy as a router that
+drops UDP.
 
 There is no option that forces UDP on, declares a public IP, rewrites a candidate or
 disables WebRTC; the result of the measurement cannot be overridden. The only knob is
-which STUN servers the measurement uses, as IPv4 literals (two public ones by default):
+which STUN servers the measurement uses, as IP literals, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6 (the core ships its own defaults):
 
 ```python
 from invisible_playwright import InvisiblePlaywright
@@ -208,8 +211,11 @@ SOCKS5 proxy gets its own `srflx`.
 
 - No candidate is synthesised and no address is rewritten.
 - Host candidates are mDNS names, never an address of the machine.
-- No IPv6 candidate is produced, with or without a proxy, and the browser does no AAAA
-  lookups.
+- IPv6 follows the exit of the session, measured on the road the session uses (from the
+  host with no proxy, through the proxy with one). When the exit has IPv6 the session
+  declares it and an IPv6 candidate can appear, never an address of the machine; when it
+  has none no IPv6 candidate is produced and the browser does no AAAA lookups. A context
+  that brings its own SOCKS5 proxy does not change this: the declaration is the launch's.
 - With a proxy, the names of STUN and TURN servers in `iceServers` are resolved by the
   browser over DNS-over-HTTPS through the proxy of that context, never by the machine's
   resolver. Without a proxy the system resolver is used, as in retail Firefox.
