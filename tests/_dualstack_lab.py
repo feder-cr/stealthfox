@@ -139,27 +139,36 @@ def wan4(country: str) -> Leg:
     return Leg(str(ipaddress.IPv4Address(base + 5)), str(ipaddress.IPv4Address(base + 1)), 24)
 
 
-def lan6(country: str) -> Leg:
-    """The first /64 of the /48 of ``country`` (3000::/5, scripts/ci_lab_geoip.py NETWORKS6): the client is ::2, its gateway ::1."""
-    base = int(_network_of(country, 6).network_address)
+def subnet6(country: str, index: int) -> Leg:
+    """The ``index``-th /64 of the /48 of ``country`` (3000::/5, scripts/ci_lab_geoip.py NETWORKS6): the host is ::2, its gateway ::1."""
+    base = int(_network_of(country, 6).network_address) + (index << 64)
     return Leg(str(ipaddress.IPv6Address(base + 2)), str(ipaddress.IPv6Address(base + 1)), 64)
+
+
+def lan6(country: str) -> Leg:
+    """The first /64 of the /48 of ``country``: the client is ::2, its gateway ::1."""
+    return subnet6(country, 0)
 
 
 def link6(country: str) -> Leg:
     """The second /64 of the /48 of ``country``: the IPv6 WAN link of a router (the router ::2, the server ::1). The LAN prefix is routed through it, without NAT."""
-    base = int(_network_of(country, 6).network_address) + (1 << 64)
-    return Leg(str(ipaddress.IPv6Address(base + 2)), str(ipaddress.IPv6Address(base + 1)), 64)
+    return subnet6(country, 1)
 
 
 @dataclass(frozen=True)
 class Router:
-    """A router namespace of a home (or the namespace of the proxies, which forwards nothing). ``wan4`` and ``wan6`` are its links to the server namespace (None: none of that family)."""
+    """A router namespace of a home (or a namespace of proxies, which forwards nothing). ``wan4`` and ``wan6`` are its links to the server namespace (None: none of that family).
+    ``behind`` names the router of a home it hangs from, through an uplink on that home's extended LAN (``up4``, ``up6``: ``client`` is its own address on it, ``gateway`` the home router's):
+    the home router routes to it without translation, and it has routes back to the home's clients."""
     label: str
     wan4: Optional[Leg]
     wan6: Optional[Leg]
     forwards: bool = True
     nat44: bool = False
     drops_udp: bool = False
+    behind: Optional[str] = None
+    up4: Optional[Leg] = None
+    up6: Optional[Leg] = None
 
     @property
     def ns(self) -> str:
@@ -198,16 +207,21 @@ class Client:
             return self.resolver
         return tuple(a for a, leg in ((DNS4, self.v4), (DNS6, self.v6)) if leg is not None)
 
+    def exit_address(self, family: int) -> Optional[str]:
+        """The source address a server sees of this client over ``family`` (None: it has none): its own IPv6 address, and its IPv4 address, which is the router's WAN address when the
+        router translates it."""
+        leg = self.v4 if family == 4 else self.v6
+        if leg is None:
+            return None
+        home = router(self.router) if self.router else None
+        if family == 4 and home is not None and home.nat44 and home.wan4 is not None:
+            return home.wan4.client
+        return leg.client
+
     @property
     def seen(self) -> Tuple[str, ...]:
-        """The source addresses a server sees of this client: its own IPv6 address, and its IPv4 address (the router's WAN address when the router translates it)."""
-        out: List[str] = []
-        if self.v4 is not None:
-            home = router(self.router) if self.router else None
-            out.append(home.wan4.client if home is not None and home.nat44 and home.wan4 is not None else self.v4.client)
-        if self.v6 is not None:
-            out.append(self.v6.client)
-        return tuple(out)
+        """The source addresses a server sees of this client: its IPv4 exit and its IPv6 one."""
+        return tuple(a for a in (self.exit_address(4), self.exit_address(6)) if a is not None)
 
 
 #: THE table of the routers: each one's links to the server. Exits are public: the IPv4 network is the one of ``scripts/ci_lab_geoip.py`` NETWORKS for the country named, the IPv6 prefix
@@ -217,6 +231,8 @@ ROUTERS: Tuple[Router, ...] = (
     Router("rt46", wan4("DE"), link6("PT"), nat44=True),
     Router("rt46u", wan4("IN"), link6("ES"), nat44=True, drops_udp=True),
     Router("px", wan4("BR"), lan6("KR"), forwards=False),
+    # The proxies of context A: reachable from the dual-stack home over its extended LAN (private IPv4, a second /64 of the home's prefix, no translation) and leaving by an exit of their own.
+    Router("pxa", wan4("AU"), lan6("AU"), forwards=False, behind="rt46", up4=Leg(v4(192, 168, 146, 2), v4(192, 168, 146, 1), 24), up6=subnet6("PT", 2)),
 )
 
 #: The LAN of the proxies (the namespace of the proxies is the gateway of ``clipx``): where the proxies listen and where the DNS trap listens.
@@ -238,6 +254,8 @@ DUAL_STACK = "cli46"
 LABEL_ON_WINDOWS = "windows"
 #: The client whose resolver is the trap.
 PROXY_CLIENT = "clipx"
+#: The namespace of the proxies of context A, and the home it is reachable from.
+CONTEXT_PROXY = "pxa"
 
 
 def client(label: str) -> Client:
@@ -245,6 +263,21 @@ def client(label: str) -> Client:
         if c.label == label:
             return c
     raise KeyError("no client %r in the plan (%s)" % (label, ", ".join(c.label for c in CLIENTS)))
+
+
+def context_proxy_host(family: int = 4) -> str:
+    """The address the proxies of context A listen on, as the home reaches it: ``pxa``'s address on the home's extended LAN (private IPv4, or the second /64 of the home's IPv6 prefix)."""
+    leg = router(CONTEXT_PROXY).up4 if family == 4 else router(CONTEXT_PROXY).up6
+    if leg is None:
+        raise KeyError("the proxies of context A have no IPv%d address on the extended LAN" % family)
+    return leg.client
+
+
+def context_proxy_exits() -> Tuple[str, ...]:
+    """The addresses a site sees of a connection the proxies of context A open (their own public exits, IPv4 then IPv6). A connection that reaches the sites from the exit of the home
+    (``client(DUAL_STACK).seen``) while the context is in use did not go through them: it is a leak."""
+    wan = router(CONTEXT_PROXY)
+    return tuple(leg.client for leg in (wan.wan4, wan.wan6) if leg is not None)
 
 
 def router(label: Optional[str]) -> Router:
@@ -555,7 +588,9 @@ class LinuxLab:
             self._firewall(r)
         for c in CLIENTS:
             self._resolver_files(c.ns, c.nameservers)
-        self._resolver_files(router("px").ns, (DNS4, DNS6))
+        for r in ROUTERS:
+            if not r.forwards:
+                self._resolver_files(r.ns, (DNS4, DNS6))
         self.forwarding = {ns: {"ipv4": self.sysctl_read(ns, "net.ipv4.ip_forward"), "ipv6": self.sysctl_read(ns, "net.ipv6.conf.all.forwarding")} for ns in self.namespaces()}
         for ns, seen in self.forwarding.items():
             routes = ns in [r.ns for r in ROUTERS if r.forwards]
@@ -584,6 +619,27 @@ class LinuxLab:
             self.add_address(r.ns, "wan0", leg.client, leg.prefix)
             self.default_route(r.ns, "wan0", leg.gateway)
             self.gateway_is(r.ns, "wan0", leg.gateway, SERVER_NS, device)
+        if r.behind is not None:
+            self._uplink(r)
+
+    def _uplink(self, r: Router) -> None:
+        """The uplink of a router that hangs from a home: a link to the home's router on the extended LAN (the home router gets the gateway address, no translation), and routes back to the
+        home's clients through it (the default routes stay on the WAN, so what the router itself opens leaves by its own exit)."""
+        home = router(r.behind)
+        self.link(home.ns, "lan1", r.ns, "up0")
+        for leg in (r.up4, r.up6):
+            if leg is None:
+                continue
+            self.add_address(home.ns, "lan1", leg.gateway, leg.prefix)
+            self.add_address(r.ns, "up0", leg.client, leg.prefix)
+            self.gateway_is(r.ns, "up0", leg.gateway, home.ns, "lan1")
+        for c in CLIENTS:
+            if c.router != r.behind:
+                continue
+            for leg, uplink in ((c.v4, r.up4), (c.v6, r.up6)):
+                if leg is not None and uplink is not None:
+                    prefix = ipaddress.ip_interface("%s/%d" % (leg.client, leg.prefix)).network
+                    self.ip(*(["-6"] if ":" in leg.client else []), "route", "add", str(prefix), "via", uplink.gateway, "dev", "up0", ns=r.ns)
 
     def _client(self, c: Client) -> None:
         """A client: its link to its router (or to the server), its addresses and default routes; the server's route back to its IPv6 prefix through the router's WAN."""
@@ -629,7 +685,7 @@ class LinuxLab:
                     self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
                     self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-p", "udp", "-d", dns, "--dport", str(DNS_PORT), "-j", "ACCEPT")
                     self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-p", "udp", "-j", "DROP")
-        if not r.forwards and nft:
+        if not r.forwards and r.behind is None and nft:
             # The proxies' namespace forwards nothing, so a direct connection of its client gets no answer; a refusal at the entrance makes the browser's error immediate instead of a timeout.
             self._tool(r.ns, "nft", "add", "table", "inet", "dsreject")
             self._tool(r.ns, "nft", "add", "chain", "inet", "dsreject", "entrance", "{ type filter hook prerouting priority -300 ; }")
@@ -709,6 +765,10 @@ WINDOWS_WHY_OS: Dict[str, Tuple[str, str]] = {
     "dual-stack network that filters UDP": (
         "No namespaces and no router to drop a forwarded datagram: a local connection is never forwarded, and a host firewall rule on the one adapter would also cut the lab's own DNS.",
         "The cells that need UDP dropped are Linux only."),
+    "proxies with an exit of their own, reached from a home": (
+        "There is one adapter and no second network: a proxy of the lab listens on an address of that adapter and a connection it opens to a site leaves from the adapter's own address, which is "
+        "also the browser's, so a connection that bypasses the proxy cannot be told from one that went through it by its source.",
+        "The leak of context A past its proxy is measured on Linux only (ds-pxa and its exit)."),
     "browser with a proxy and no direct road": (
         "The browser shares the one adapter with the sites, so it has a direct road to everything the adapter holds; there is no namespace whose routes lead only to the proxies.",
         "A leak past the proxy cannot be measured by a missing road on Windows; the Linux leg (ds-clipx) measures it."),

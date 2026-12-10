@@ -85,6 +85,7 @@ NETWORKS6 = {
     net6(0x3000, 0x651, 0x47): ("ES", "Europe/Madrid", 40.4168, -3.7038),      # the dual-stack home that filters UDP
     net6(0x3000, 0x651, 0x6): ("CA", "America/Toronto", 43.6532, -79.3832),    # the IPv6-only client
     net6(0x3000, 0x651, 0xA): ("KR", "Asia/Seoul", 37.5665, 126.978),          # the proxies
+    net6(0x3000, 0x651, 0xB): ("AU", "Australia/Melbourne", -37.8136, 144.9631),  # the proxies of context A (their IPv4 exit is the network of AU too: one zone for both)
 }
 
 

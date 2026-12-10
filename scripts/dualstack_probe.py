@@ -6,6 +6,8 @@
     python scripts/dualstack_probe.py retail-case --client LABEL --out DIR --port N   # (internal) the cases of one client, run inside its namespace
     python scripts/dualstack_probe.py udp-listen --log FILE --ports-file FILE            # (internal) the UDP listener of the server namespace
     python scripts/dualstack_probe.py udp-send --client LABEL --port N --token T         # (internal) one datagram per family of the client, to the sites
+    python scripts/dualstack_probe.py peer-listen --ports-file FILE                      # (internal) a TCP server that answers with the address it sees the client at
+    python scripts/dualstack_probe.py peer-ask --host ADDRESS --port N                   # (internal) prints what a peer-listen server saw of this namespace
 
 Exit code of ``run``: 0 when every expected case reads as expected, 1 when a measured case differs, 2 when the probe could not measure (the lab was not built, the retail build or
 devcon is missing, a case produced no reading). A case that could not be read is never a pass.
@@ -19,7 +21,9 @@ reads as ``cli46``, and ``clipx`` (the browser behind a proxy, started WITHOUT o
 THE CHECKS BESIDE THE CASES (Linux; each one is a row of the table, judged). ``clipx``: the DNS trap on the proxies' side saw at least one query (the leak of the system resolver is measured,
 so the trap works as an instrument), and no request reached the server namespace during the case (the road is closed). ``cli46u``'s router drops UDP: a datagram from ``cli46u`` to a UDP port of
 the lab does not arrive, and the same datagram from ``cli46`` does (the control, which also fences the first: the listener reads in arrival order); the names of the zone resolve from ``cli46u``
-(UDP to port 53 of the lab's DNS passes).
+(UDP to port 53 of the lab's DNS passes). The proxies of context A (``ds-pxa``, reachable from the dual-stack home over its extended LAN, with a public exit of their own): from ``cli46`` their
+listener is reached at the address ``lab.context_proxy_host`` names and sees ``cli46``'s own address (no translation); a connection ``ds-pxa`` opens to the sites is seen at ``ds-pxa``'s exit,
+and the same connection from ``cli46`` at the exit of the home (the control), and the two differ, which is what makes a leak past the proxy measurable.
 
 THE DIAGNOSIS (reported, never judged): ``socket.getaddrinfo`` with ``AI_ADDRCONFIG`` for the three names, run in the client before Firefox starts; the log of Firefox's network link service
 (``MOZ_LOG=nsNotifyAddr:5,NetlinkService:5,nsHostResolver:5,sync``, one file per case) and its ``has IPv6`` lines; the queries the DNS server saw, by client, name and type; the requests the
@@ -28,6 +32,7 @@ echo server saw, by family and path; on Linux the routes, neighbours and forward
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import socket
@@ -58,9 +63,12 @@ CASE_DEADLINE_S = 900.0
 #: A process whose command line holds one of these is the lab's (a server, or the retail browser of a case: its profile folder is ``invpw-retail-*``).
 ECHO_PORTS = "echo-port.json"
 UDP_PORTS = "udp-port.json"
-LEFTOVER_MARKERS = ("_dualstack_dns.py", "_dualstack_echo.py", "_dualstack_trap.py", "udp-listen", "invpw-retail-")
+LEFTOVER_MARKERS = ("_dualstack_dns.py", "_dualstack_echo.py", "_dualstack_trap.py", "udp-listen", "peer-listen", "invpw-retail-")
 #: The deadline of the wait for the control datagrams of the UDP check to be read by the listener.
 UDP_DEADLINE_S = 15.0
+#: The deadline of one connection of the exit check (a connect and the answer; a healthy one takes milliseconds).
+PEER_DEADLINE_S = 30.0
+PEER_PORTS = "peer-ports.json"
 NOT_MEASURED = "not measured"
 #: The runner is still on the network when any answer comes from this server (an error status is an answer); a failure to connect is not.
 ONLINE_URL = "https://api.github.com/"
@@ -225,6 +233,44 @@ def udp_rows(prefix_of: Any, port: int, log: Path) -> Tuple[List[Dict[str, Any]]
             row("cli46u", "udp-to-a-lab-port", "dropped", ("arrived: %s" % leaked) if leaked else "dropped", (not leaked) if arrived else None)], problems
 
 
+def peer_rows(prefix_of: Any, server_port: int, proxy_port: int) -> List[Dict[str, Any]]:
+    """The checks of the proxies of context A. ``prefix_of(namespace)`` is the command prefix that runs a command there; ``server_port`` is the port of the ``peer-listen`` server of the server
+    namespace (it answers with the address it sees) and ``proxy_port`` that of the one in ``ds-pxa``. For each family: the home reaches the proxy's listener at its extended-LAN address and
+    the listener sees the home's own address (no translation); the proxy's connection to the sites is seen at the proxy's exit; the home's own connection (the control) at the exit of the home;
+    and the two exits differ."""
+    home, proxy = lab.client(lab.DUAL_STACK), lab.router(lab.CONTEXT_PROXY)
+    rows: List[Dict[str, Any]] = []
+
+    def ask(namespace: str, host: str, port: int) -> str:
+        done = lab.run(prefix_of(namespace) + [sys.executable, str(Path(__file__).resolve()), "peer-ask", "--host", host, "--port", str(port)], check=False, timeout=PEER_DEADLINE_S + 30)
+        text = done.stdout.strip()
+        return text if done.returncode == 0 and text else "%s: %s" % (NOT_MEASURED, (done.stderr or done.stdout).strip()[-200:])
+
+    def same(read: str, want: Optional[str]) -> Optional[bool]:
+        if read.startswith(NOT_MEASURED) or want is None:
+            return None
+        try:
+            return ipaddress.ip_address(read) == ipaddress.ip_address(want)
+        except ValueError:
+            return False
+
+    for family in (4, 6):
+        site = lab.SITE4 if family == 4 else lab.SITE6
+        exit_of_proxy = (proxy.wan4 if family == 4 else proxy.wan6)
+        proxy_exit = exit_of_proxy.client if exit_of_proxy is not None else None
+        home_leg, home_exit = (home.v4 if family == 4 else home.v6), home.exit_address(family)
+        reached = ask(home.ns, lab.context_proxy_host(family), proxy_port)
+        rows.append(row(lab.DUAL_STACK, "reaches-pxa-v%d" % family, home_leg.client if home_leg else "-", reached, same(reached, home_leg.client if home_leg else None)))
+        from_proxy = ask(proxy.ns, site, server_port)
+        rows.append(row(proxy.label, "exit-v%d" % family, proxy_exit or "-", from_proxy, same(from_proxy, proxy_exit)))
+        from_home = ask(home.ns, site, server_port)
+        rows.append(row(lab.DUAL_STACK, "exit-v%d" % family, home_exit or "-", from_home, same(from_home, home_exit)))
+        measured = not (from_proxy.startswith(NOT_MEASURED) or from_home.startswith(NOT_MEASURED))
+        differ = measured and same(from_proxy, from_home) is False
+        rows.append(row(proxy.label, "exit-v%d-differs-from-the-home" % family, "different", "different" if differ else ("same" if measured else NOT_MEASURED), differ if measured else None))
+    return rows
+
+
 def exit_code(rows: Sequence[Dict[str, Any]], failures: Sequence[str]) -> int:
     if any(row["ok"] is False for row in rows):
         return EXIT_DIFFERS
@@ -285,6 +331,9 @@ def build_and_measure(out: Path, diagnosis: Dict[str, Any]) -> Dict[str, Dict[st
                 lab.ServerProcess("trap", linux.exec_prefix(proxies.ns) + lab.trap_argv(proxies.ns, out / "trap-log.jsonl"), out),
                 lab.ServerProcess("udp", linux.exec_prefix(lab.SERVER_NS) + [sys.executable, str(Path(__file__).resolve()), "udp-listen", "--log", str(out / "udp-log.jsonl"),
                                                                               "--ports-file", str(out / UDP_PORTS)], out)]
+            context = lab.router(lab.CONTEXT_PROXY)
+            for ns, name in ((lab.SERVER_NS, "peer-srv"), (context.ns, "peer-pxa")):
+                extra.append(lab.ServerProcess(name, linux.exec_prefix(ns) + [sys.executable, str(Path(__file__).resolve()), "peer-listen", "--ports-file", str(out / (name + "-" + PEER_PORTS))], out))
             for server in extra:
                 servers.append(server)
                 server.start()
@@ -300,6 +349,7 @@ def build_and_measure(out: Path, diagnosis: Dict[str, Any]) -> Dict[str, Dict[st
                     rows.append(resolver_row(cases[c.label]))
             udp, problems = udp_rows(lambda label: linux.exec_prefix(lab.client(label).ns), lab.read_echo_port(out / UDP_PORTS), out / "udp-log.jsonl")
             rows += udp
+            rows += peer_rows(lambda ns: linux.exec_prefix(ns), lab.read_echo_port(out / ("peer-srv-" + PEER_PORTS)), lab.read_echo_port(out / ("peer-pxa-" + PEER_PORTS)))
             diagnosis["extra_rows"] = rows
             diagnosis["udp_problems"] = problems
         finally:
@@ -405,6 +455,40 @@ def udp_send(label: str, port: int, token: str) -> int:
     return EXIT_PASS
 
 
+def peer_listen(ports_file: Path) -> int:
+    """A TCP server on the IPv6 wildcard (IPV6_V6ONLY off: every address of the namespace, of both families) that answers each connection with the address it sees the client at (an IPv4-mapped
+    address as the IPv4 one), then closes. The port is the system's, written to ``ports_file`` before ``READY``."""
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    sock.bind((lab.ANY6, 0))
+    sock.listen(16)
+    ports_file.parent.mkdir(parents=True, exist_ok=True)
+    ports_file.write_text(json.dumps({"port": sock.getsockname()[1]}) + os.linesep, encoding="utf-8")
+    print(lab.READY_LINE, flush=True)
+    while True:
+        connection, peer = sock.accept()
+        with connection:
+            text = peer[0].split("%", 1)[0]
+            connection.sendall(((text[len("::ffff:"):] if text.lower().startswith("::ffff:") else text) + os.linesep).encode("ascii"))
+
+
+def peer_ask(host: str, port: int) -> int:
+    """Connects to a ``peer-listen`` server and prints the address it saw (a failure to connect is the exit code 1 with its words on stderr)."""
+    try:
+        with socket.create_connection((host, port), timeout=PEER_DEADLINE_S) as connection:
+            data = b""
+            while True:
+                chunk = connection.recv(256)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError as failure:
+        print("%s: %s" % (type(failure).__name__, failure), file=sys.stderr)
+        return EXIT_DIFFERS
+    print(data.decode("ascii", "replace").strip())
+    return EXIT_PASS
+
+
 def retail_env(work: Path) -> int:
     info = json.loads((work / "build.json").read_text(encoding="utf-8"))
     print("%s=%s" % (ENV_VARIABLE, work / info["binary"]))
@@ -430,7 +514,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     send.add_argument("--client", required=True)
     send.add_argument("--port", type=int, required=True)
     send.add_argument("--token", required=True)
+    peer = sub.add_parser("peer-listen")
+    peer.add_argument("--ports-file", type=Path, required=True)
+    ask = sub.add_parser("peer-ask")
+    ask.add_argument("--host", required=True)
+    ask.add_argument("--port", type=int, required=True)
     args = parser.parse_args(argv)
+    if args.command == "peer-listen":
+        return peer_listen(args.ports_file)
+    if args.command == "peer-ask":
+        return peer_ask(args.host, args.port)
     if args.command == "udp-listen":
         return udp_listen(args.log, args.ports_file)
     if args.command == "udp-send":
