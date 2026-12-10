@@ -923,3 +923,157 @@ def test_the_portal_records_the_family_the_host_the_path_and_the_whole_query(run
     _portal_get(LOOP6, running.ports["portal"], services.SUCCESS_PATH + "?ipv6")
     seen = [{k: v for k, v in r.items() if k not in ("seq", "ns")} for r in new_records(running, before) if r["service"] == "portal"]
     assert seen == [{"service": "portal", "family": 6, "host": services.PORTAL_HOST, "path": services.SUCCESS_PATH, "query": "?ipv6", "client": lab.client_of_source(LOOP6)}]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the close of a server that ended by itself
+
+class _GoneProcess:
+    """Stands in for ``psutil.Process`` of a process that ended: it exists when it is asked for, and has ended when its children are read."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def children(self, recursive: bool = False) -> List[Any]:
+        import psutil
+
+        raise psutil.NoSuchProcess(self.pid)
+
+
+def test_a_process_that_ends_while_its_tree_is_collected_is_not_an_error(monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(psutil, "Process", _GoneProcess)
+    lab.kill_tree(1)      # NoSuchProcess raised by ``children`` is the end of the process, not a failure of the lab
+
+
+def test_a_child_that_ends_during_the_collection_does_not_stop_the_kill_of_the_others(monkeypatch):
+    import psutil
+
+    killed: List[str] = []
+
+    class Victim:
+        def __init__(self, name: str, gone: bool) -> None:
+            self.name, self.gone = name, gone
+
+        def kill(self) -> None:
+            if self.gone:
+                raise psutil.NoSuchProcess(1)
+            killed.append(self.name)
+
+    class Tree(_GoneProcess):
+        def children(self, recursive: bool = False) -> List[Any]:
+            return [Victim("ended", True), Victim("child", False)]
+
+        def kill(self) -> None:
+            killed.append("root")
+
+    monkeypatch.setattr(psutil, "Process", Tree)
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: ([], []))
+    lab.kill_tree(1)
+    assert killed == ["child", "root"], "the child that ended raised NoSuchProcess and the next ones must still be killed: %s" % killed
+
+
+def test_kill_tree_kills_a_process_and_the_process_it_started(tmp_path):
+    import psutil
+
+    child = "import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']); print(c.pid, flush=True); c.wait()"
+    process = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
+    try:
+        grandchild = int(process.stdout.readline())
+        assert psutil.pid_exists(grandchild)
+        lab.kill_tree(process.pid)
+        process.wait(DEAD_MAN)
+        assert not psutil.pid_exists(grandchild), "the process the server started must be gone with it"
+    finally:
+        lab.kill_tree(process.pid)
+
+
+def test_a_server_that_exits_before_ready_is_reported_with_its_exit_code_and_the_end_of_its_stderr(tmp_path):
+    script = "import sys; sys.stderr.write('Traceback\\nRuntimeError: cannot bind port 80 on the portal address: held by: System'); sys.exit(3)"
+    server = lab.ServerProcess("portal-test", [sys.executable, "-c", script], tmp_path)
+    with pytest.raises(lab.LabError) as raised:
+        server.start(DEAD_MAN)
+    text = str(raised.value)
+    assert "the portal-test server did not report READY" in text and "(exit 3)" in text, text
+    assert text.endswith("cannot bind port 80 on the portal address: held by: System"), "the message ends with the end of the stderr: %s" % text
+    assert server.process is None and server._stderr is None, "the server is closed once it is reported"
+
+
+def test_a_server_with_nothing_on_its_stderr_says_so(tmp_path):
+    server = lab.ServerProcess("quiet", [sys.executable, "-c", "pass"], tmp_path)
+    with pytest.raises(lab.LabError) as raised:
+        server.start(DEAD_MAN)
+    assert str(raised.value).endswith("its stderr ends: (nothing)"), str(raised.value)
+
+
+def test_the_message_of_a_failed_server_keeps_the_end_of_a_long_stderr(tmp_path):
+    server = lab.ServerProcess("long", [sys.executable, "-c", "import sys; sys.stderr.write('x' * 5000 + 'THE END'); sys.exit(1)"], tmp_path)
+    with pytest.raises(lab.LabError) as raised:
+        server.start(DEAD_MAN)
+    said = str(raised.value).split("its stderr ends: ", 1)[1]
+    assert said.endswith("THE END") and len(said) == lab.STDERR_TAIL, "the tail is the last %d characters: %d" % (lab.STDERR_TAIL, len(said))
+
+
+def test_who_holds_on_windows_lists_the_sockets_of_the_port_and_names_each_process(monkeypatch):
+    import _ports
+
+    table = "  Proto  Local Address          Foreign Address        State           PID\n  TCP    0.0.0.0:80             0.0.0.0:0              LISTENING       4\n  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       9\n"
+    asked: List[Any] = []
+    monkeypatch.setattr(_ports, "SOCKET_LISTS", (["netstat", "-ano"],))
+    monkeypatch.setattr(_ports.sys, "platform", "win32")
+    monkeypatch.setattr(_ports, "process_name", lambda pid: {"4": "System"}[pid])
+    monkeypatch.setattr(_ports.subprocess, "run", lambda command, **kwargs: asked.append(command) or subprocess.CompletedProcess(command, 0, table, ""))
+    said = _ports.who_holds(80)
+    assert asked == [["netstat", "-ano"]] and said == "; held by: TCP    0.0.0.0:80             0.0.0.0:0              LISTENING       4 (System)", said
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the resolver trap and the connectivity service
+
+def _ask_trap(names_and_types: List[Tuple[str, int]]) -> Tuple[List[Tuple[int, List[Tuple[int, bytes]]]], List[Dict[str, object]]]:
+    """The answers of the DNS trap of the browser behind a proxy (``_dualstack_trap.RefusingServer``) to the questions, in order, and the records it wrote."""
+    import _dualstack_trap as trap
+
+    records: List[Dict[str, object]] = []
+    server = trap.RefusingServer([LOOP4], 0, records.append, "unit")
+    server.start()
+    answers = []
+    try:
+        for name, qtype in names_and_types:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.settimeout(DEAD_MAN)
+                client.sendto(encode_query(name, qtype), (LOOP4, server.ports[(LOOP4, "udp")]))
+                answers.append(read_message(client.recvfrom(4096)[0]))
+    finally:
+        server.stop()
+    return answers, records
+
+
+def test_the_trap_answers_the_names_of_the_connectivity_service_as_the_zone_of_the_lab_does():
+    """A retail Firefox behind a proxy at home asks them of the home's DNS and is answered; with no answer the service reports DNS_HTTPS as not available and the browser never asks the HTTPS record of a site."""
+    questions = [(name, qtype) for name in services.CONNECTIVITY_HOSTS for qtype in (QTYPE_A, QTYPE_AAAA, QTYPE_HTTPS)]
+    answers, records = _ask_trap(questions)
+    expected = [_ask_zone(name, qtype) for name, qtype in questions]
+    assert answers == expected, "the trap answers the names of the connectivity service as the zone of the lab does"
+    assert [a for a in answers if a[0] == 0 and a[1]], "and some of those answers carry records"
+    assert any(t == QTYPE_HTTPS for a in answers for t, _r in a[1]), "the HTTPS record of cloudflare-dns.com is among them"
+    assert [r["name"] for r in records] == [name for name, _t in questions] and all(r[lab.TRAP_CONNECTIVITY_FIELD] is True for r in records), "each question is recorded and marked as the service's"
+
+
+@pytest.mark.parametrize("name", ["example.com", "www.example.org", "cloudflare-dns.com.evil.test", "ipv6only.arpa", "firefox-portal-detection.net", "dual.test", "leak.test"])
+def test_every_other_name_gets_no_answer_from_the_trap_and_is_a_leak(name):
+    answers, records = _ask_trap([(name, QTYPE_A), (name, QTYPE_HTTPS)])
+    assert answers == [(5, []), (5, [])], "a name that is not one of the service's is refused with no record: %s" % answers
+    assert len(records) == 2 and all(lab.TRAP_CONNECTIVITY_FIELD not in r for r in records), "and its record is not marked: %s" % records
+
+
+def test_the_report_tells_the_questions_of_the_service_from_the_leaks():
+    _answers, records = _ask_trap([("example.org", QTYPE_A), ("a-name-of-a-leak.test", QTYPE_A), ("ipv4only.arpa", QTYPE_A), ("a-name-of-a-leak.test", QTYPE_AAAA)])
+    leaks, service = lab.trap_queries(records)
+    assert [r["name"] for r in service] == ["example.org", "ipv4only.arpa"] and [(r["name"], r["type"]) for r in leaks] == [("a-name-of-a-leak.test", "A"), ("a-name-of-a-leak.test", "AAAA")]
+    assert lab.trap_queries([]) == ([], []) and lab.trap_queries([{"name": "x"}])[0] == [{"name": "x"}], "a record with no mark is a leak"
+
+
+def test_the_zone_and_the_trap_serve_the_same_table_of_the_connectivity_names():
+    table = services.connectivity_zone()
+    assert tuple(table) == services.CONNECTIVITY_HOSTS, "one entry for each name of the service, in the order of CONNECTIVITY_HOSTS"
+    assert all(services.zone_records()[name] == records for name, records in table.items()) and set(table) <= set(services.build_zone())

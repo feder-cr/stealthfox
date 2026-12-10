@@ -392,7 +392,9 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
                                            "dns.names": {"ours": matrix.dns_names(mine.dns_log), "retail": matrix.dns_names(theirs.dns_log)}}
                                     for name, (mine, theirs) in measured.diagnoses.items()}
     if measured.world.trap_log is not None:
-        diagnosis["queries_at_the_dns_trap"] = len(lab.read_jsonl(measured.world.trap_log))
+        leaks, service = lab.trap_queries(lab.read_jsonl(measured.world.trap_log))
+        diagnosis["queries_at_the_dns_trap"] = len(leaks)
+        diagnosis["connectivity_service_queries_at_the_dns_trap"] = len(service)
     perimeter = {cell_id: [list(item) for item in p.why_os] for cell_id, p in measured.perimeters.items() if p.why_os}
     report = {"part": "%d/%d" % part, "platform": measured.world.platform, "known_file": matrix.KNOWN_RELATIVE, "red": outcome.red, "known": outcome.verdict.known, "cells": report_cells, "os_perimeter": perimeter,
               "diagnosis": diagnosis}

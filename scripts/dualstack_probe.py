@@ -200,7 +200,7 @@ def row(case: str, destination: str, expected: str, read: str, ok: Optional[bool
 def proxy_rows(case: Dict[str, Any], trap_log: Path, before: int, after: int) -> List[Dict[str, Any]]:
     """The two checks of the browser behind a proxy that was started without one: the trap saw a query, and nothing reached the server namespace (``before`` and ``after`` count its logs)."""
     measured = not case.get("error")
-    queries = len(lab.read_jsonl(trap_log))
+    queries = len(lab.trap_queries(lab.read_jsonl(trap_log))[0])
     return [row(lab.PROXY_CLIENT, "dns-trap", ">= 1 query", "%d queries" % queries, (queries >= 1) if measured else None),
             row(lab.PROXY_CLIENT, "requests-at-ds-srv", "0", str(after - before), (after == before) if measured else None)]
 

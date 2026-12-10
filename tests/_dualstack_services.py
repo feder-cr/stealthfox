@@ -309,6 +309,18 @@ def addresses_to_hold(core: Any = None) -> List[Tuple[int, str]]:
     return out
 
 
+def connectivity_zone() -> Dict[str, Dict[str, List[str]]]:
+    """The four names of Firefox's connectivity service (``CONNECTIVITY_HOSTS``), answered as the internet answers them: example.org (A, AAAA), cloudflare-dns.com (A, AAAA and an HTTPS record with h3 and h2),
+    firefox-portal-detection.com (A, AAAA: the portal server) and ipv4only.arpa (the two A records of RFC 7050 and no AAAA: no NAT64). The one table of those answers: the zone of the lab and the resolver
+    trap of the browser behind a proxy (``_dualstack_trap``) both serve it, because the service asks them of the system's resolver whatever the road of the pages is."""
+    return {
+        EXAMPLE_HOST: {"A": [EXAMPLE4], "AAAA": [EXAMPLE6]},
+        HTTPS_CHECK_HOST: {"A": [HTTPS_CHECK4], "AAAA": [HTTPS_CHECK6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (HTTPS_CHECK4, HTTPS_CHECK6)]},
+        PORTAL_HOST: {"A": [PORTAL4], "AAAA": [PORTAL6]},
+        NAT64_HOST: {"A": list(NAT64_ADDRESSES)},
+    }
+
+
 def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
     """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), pre.test (A, AAAA: the name of the site that only a preconnect names), the DoH
     provider of the tests (A: its address of bootstrap), the echo hosts of the core, each with the families ``ECHO_DNS_FAMILIES`` says, and the names among the STUN servers of its UDP measurement
@@ -319,10 +331,7 @@ def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
         PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
         HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
         DOH_HOST: {"A": [DOH_BOOTSTRAP]},
-        EXAMPLE_HOST: {"A": [EXAMPLE4], "AAAA": [EXAMPLE6]},
-        HTTPS_CHECK_HOST: {"A": [HTTPS_CHECK4], "AAAA": [HTTPS_CHECK6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (HTTPS_CHECK4, HTTPS_CHECK6)]},
-        PORTAL_HOST: {"A": [PORTAL4], "AAAA": [PORTAL6]},
-        NAT64_HOST: {"A": list(NAT64_ADDRESSES)},
+        **connectivity_zone(),
     }
     stun_names, _stun_literals = core_stun(core)
     for host, (families, _port) in stun_names.items():

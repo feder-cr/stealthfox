@@ -414,6 +414,7 @@ def test_the_family_of_tcp_and_of_quic_are_read_apart_and_together():
     assert m.readings(record([visit("h3hint", 6, "h2"), visit("h3hint", 6, "h3", n=2)]), sync=True)["h3.sync.h3hint"] == "same"
     assert m.readings(record([visit("h3hint", 6, "h2")]), sync=True)["h3.sync.h3hint"] == "no-h3"
     assert m.slot_of("h3.sync.h3hint") == m.UDP and m.slot_of("webrtc.reflexive") == m.UDP and m.slot_of("tcp.dual") == m.FAMILY and m.slot_of("webrtc.host") == m.FAMILY
+    assert m.slot_of("webrtc.relation.srflx") == m.UDP and m.slot_of("webrtc.relation.host") == m.FAMILY, "the server-reflexive relation travels over UDP, the host relation is the machine's"
 
 
 def test_what_a_page_can_tell_of_a_candidate_is_its_type_family_and_the_kind_of_address():
@@ -421,8 +422,8 @@ def test_what_a_page_can_tell_of_a_candidate_is_its_type_family_and_the_kind_of_
     got = m.webrtc_columns(webrtc([candidate("host", None, "mdns"), candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")],
                                   [{"family": 4, "protocol": "udp", "matches_host": False}], consecutive=True))
     assert got == {"webrtc.host": "host/udp/-/mdns|host/udp/-/mdns|rel:ports_consecutive=True", "webrtc.reflexive": "rel:srflx/4/udp/matches_host=False|srflx/udp/4/public",
-                   "webrtc.relation": "host4=none|host6=none|srflx4=yes|srflx6=no"}
-    assert m.webrtc_columns(None) == {} and m.webrtc_columns(webrtc(gathering="gathering")) == {"webrtc.host": m.UNMEASURED, "webrtc.reflexive": m.UNMEASURED, "webrtc.relation": m.UNMEASURED}
+                   "webrtc.relation.host": "host4=none|host6=none", "webrtc.relation.srflx": "srflx4=yes|srflx6=no"}
+    assert m.webrtc_columns(None) == {} and m.webrtc_columns(webrtc(gathering="gathering")) == {"webrtc.host": m.UNMEASURED, "webrtc.reflexive": m.UNMEASURED, "webrtc.relation.host": m.UNMEASURED, "webrtc.relation.srflx": m.UNMEASURED}
     assert m.webrtc_columns(webrtc())["webrtc.reflexive"] == "none"
 
 
@@ -465,7 +466,7 @@ def test_e1_with_the_permission_is_one_extra_reflexive_candidate_over_ipv6():
     ours = record(rtc=webrtc([candidate("host", 4, "private"), candidate("host", 6, "other"), candidate("srflx", 4, "rt46.wan4"), candidate("srflx", 6, "cli46.lan6")],
                              [{"family": 4, "protocol": "udp", "matches_host": False}, {"family": 6, "protocol": "udp", "matches_host": False}]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
-    assert [d.signature for d in differences] == ["webrtc.reflexive +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public", "webrtc.relation +host6=other -host6=public -srflx6=no +srflx6=yes"]
+    assert [d.signature for d in differences] == ["webrtc.reflexive +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public", "webrtc.relation.host +host6=other -host6=public", "webrtc.relation.srflx -srflx6=no +srflx6=yes"]
 
 
 def test_a_host_candidate_at_another_address_is_seen_by_the_relation_when_the_shape_is_the_same():
@@ -474,25 +475,28 @@ def test_a_host_candidate_at_another_address_is_seen_by_the_relation_when_the_sh
     ours = record(rtc=webrtc([candidate("host", 4, "private"), candidate("host", 6, "other"), candidate("srflx", 4, "rt46.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
     got_ours, got_retail = m.readings(ours, dests=[]), m.readings(retail, dests=[])
     assert got_ours["webrtc.host"] == got_retail["webrtc.host"] and got_ours["webrtc.reflexive"] == got_retail["webrtc.reflexive"], "the shape of the candidates agrees"
-    assert got_retail["webrtc.relation"] == "host4=other|host6=public|srflx4=yes|srflx6=no" and got_ours["webrtc.relation"] == "host4=other|host6=other|srflx4=yes|srflx6=no"
+    assert (got_retail["webrtc.relation.host"], got_retail["webrtc.relation.srflx"]) == ("host4=other|host6=public", "srflx4=yes|srflx6=no")
+    assert (got_ours["webrtc.relation.host"], got_ours["webrtc.relation.srflx"]) == ("host4=other|host6=other", "srflx4=yes|srflx6=no")
     differences, _ = m.compare(got_ours, got_retail, got_retail)
-    assert [d.signature for d in differences] == ["webrtc.relation +host6=other -host6=public"]
+    assert [d.signature for d in differences] == ["webrtc.relation.host +host6=other -host6=public"]
     assert m.compare(got_retail, got_retail, got_retail) == ([], []), "the public host and no IPv6 server-reflexive candidate agree with retail"
 
 
 def test_the_relation_has_no_port_and_no_address_and_a_record_without_it_is_unmeasured():
-    got = m.webrtc_columns(webrtc([candidate("host", 6, "cli46.lan6"), candidate("srflx", 6, "cli46.lan6")]))["webrtc.relation"]
+    columns = m.webrtc_columns(webrtc([candidate("host", 6, "cli46.lan6"), candidate("srflx", 6, "cli46.lan6")]))
+    got = columns["webrtc.relation.host"] + "|" + columns["webrtc.relation.srflx"]
     assert got == "host4=none|host6=public|srflx4=no|srflx6=yes" and not any(ch.isdigit() for ch in got.replace("host4", "").replace("host6", "").replace("srflx4", "").replace("srflx6", ""))
     old = webrtc([candidate("host", 6, "cli46.lan6")])
     old["relations"] = {"srflx_matches_host": [], "host_udp_ports_consecutive": None}
-    assert m.webrtc_columns(old)["webrtc.relation"] == m.UNMEASURED, "a record that does not carry the relations is not an agreement"
+    unmeasured = m.webrtc_columns(old)
+    assert unmeasured["webrtc.relation.host"] == unmeasured["webrtc.relation.srflx"] == m.UNMEASURED, "a record that does not carry the relations is not an agreement"
 
 
 def test_e1e_with_no_udp_is_the_missing_ipv6_host_candidate():
     retail = record(rtc=webrtc([candidate("host", 4, "cli46u.lan4"), candidate("host", 6, "cli46u.lan6")]))
     ours = record(rtc=webrtc([candidate("host", 4, "private")]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
-    assert [d.signature for d in differences] == ["webrtc.host -host/udp/6/public", "webrtc.relation +host6=none -host6=public"]
+    assert [d.signature for d in differences] == ["webrtc.host -host/udp/6/public", "webrtc.relation.host +host6=none -host6=public"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the checks beside the columns
@@ -941,6 +945,64 @@ def test_a_declared_difference_that_is_no_longer_seen_is_red():
     assert len(verdict.red) == 1 and "no longer seen" in verdict.red[0] and verdict.rows[0]["status"] == "no longer seen"
 
 
+@pytest.mark.parametrize("cell", m.cells_catalogue(), ids=IDS)
+def test_only_the_e1_cells_launch_ours_with_the_lab_stun_over_ipv4_and_over_ipv6_and_only_from_the_engine_that_takes_it(cell):
+    e1 = cell.id in ("e1-permission", "e1e-permission-no-udp")
+    assert cell.exit_stun is e1
+    wanted = ["%s:%d" % (cells.services.STUN4, STUN_PORT), "[%s]:%d" % (cells.services.STUN6, STUN_PORT)]
+    on_74 = m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb", engine=74)
+    assert on_74.get("udp_stun") == (wanted if e1 else None)
+    assert cells.parse_case(on_74, cell.side)["udp_stun"] == (wanted if e1 else [])
+    assert "udp_stun" not in m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb", engine=73), "the core of the engine 73 refuses an IPv6 literal: nothing changes there"
+    for reference in cell.references:
+        assert "udp_stun" not in m.build_reference_case(reference, fake_ports(), "ca.pem"), "the retail browser is given nothing"
+
+
+def test_an_entry_that_an_engine_closed_declares_nothing_from_that_engine_on():
+    closed = entry(until_engine=74)
+    on_73 = m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"], engine=73)
+    assert on_73.red == [] and on_73.rows[0]["status"] == "declared", "on the engine 73 the entry declares"
+    on_74 = m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"], engine=74)
+    assert len(on_74.red) == 1 and on_74.rows[0]["status"] == "differs" and "Where:" in on_74.red[0], "on the engine 74 the same line is red"
+    gone = m.judge([result("proxy-http-v4first")], [closed], {}, ["proxy-http-v4first"], engine=74)
+    assert gone.red == [] and gone.rows == [] and gone.known == [], "an entry that does not hold is not no longer seen"
+    assert m.judge([result("proxy-http-v4first")], [closed], {}, ["proxy-http-v4first"], engine=73).rows[0]["status"] == "no longer seen"
+    assert m.judge([result("proxy-http-v4first")], [closed], {}, ["proxy-http-v4first"], engine=75).red == []
+
+
+@pytest.mark.parametrize("engine", [0, 73, 74, 99])
+def test_an_entry_without_until_engine_holds_for_every_engine(engine):
+    verdict = m.judge([result("proxy-http-v4first", SIG)], [entry()], {}, ["proxy-http-v4first"], engine=engine)
+    assert verdict.red == [] and verdict.rows[0]["status"] == "declared"
+
+
+def test_the_engine_under_test_is_the_one_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
+    closed = entry(until_engine=74)
+    for number, red in ((73, 0), (74, 1)):
+        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        assert len(m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red) == red
+
+
+@pytest.mark.parametrize("value", [73, 0, -1, "74", 74.0, True, None, [74]])
+def test_the_file_check_refuses_an_until_engine_that_is_not_an_integer_of_74_or_more(value):
+    problems = m.known_problems(file_of(entry(until_engine=value)), IDS, None, "absent")
+    assert any("until_engine must be an integer of at least 74" in p for p in problems), problems
+
+
+def test_the_file_check_accepts_until_engine_and_an_entry_without_it_and_the_file_marks_what_the_74_closes():
+    assert m.known_problems(file_of(entry(until_engine=74), entry(cell="proxy-https-v4first", until_engine=80), entry(cell="e4-v6off")), IDS, None, "absent") == []
+    assert any("exactly the keys" in p for p in m.known_problems(file_of(entry(other=1)), IDS, None, "absent"))
+    marked = {(e["cell"], e["signature"].split(" ", 1)[0]) for e in m.read_known()["differences"] if e.get("until_engine") == 74}
+    assert marked == {("proxy-http-v4first", "tcp.dual"), ("proxy-https-v4first", "tcp.dual"), ("context-b", "ctx:dual/tcp.dual"), ("context-c", "zone.context"),
+                      ("e1-permission", "webrtc.host"), ("e1-permission", "webrtc.reflexive"), ("e1-permission", "webrtc.relation.host"), ("e1-permission", "webrtc.relation.srflx"),
+                      ("e1e-permission-no-udp", "webrtc.host"), ("e1e-permission-no-udp", "webrtc.relation.host"), ("e4-v6off", "h3.h3hint"), ("e4-v6off", "tcp.h3hint"),
+                      ("d-h2-authority-of-an-ipv6-literal", "h2.authority.lit6"), ("d-h2-authority-of-an-ipv6-literal", "h2.authority.v6only"),
+                      ("preconnect-http-proxy", "connect.target"), ("preconnect-http-proxy", "preconnect.pre")}
+    for e in m.read_known()["differences"]:
+        assert ("until_engine" in e) == ((e["cell"], e["signature"].split(" ", 1)[0]) in marked), e
+        assert "until_engine" not in e or e["closes"].startswith("74: "), e
+
+
 def test_another_difference_in_a_cell_that_has_a_declared_one_is_red_and_the_declared_one_is_not():
     verdict = m.judge([result("proxy-http-v4first", SIG, "tcp.lit6 ours=error retail=ok/6/h2")], [entry()], {}, ["proxy-http-v4first"])
     assert len(verdict.red) == 1 and "tcp.lit6" in verdict.red[0]
@@ -1026,7 +1088,7 @@ def test_the_strict_socks5_relay_is_read_like_socks5_both_and_its_ice_must_succe
     retail = record(rtc=webrtc([candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
     ours = record(rtc=webrtc([candidate("host", None, "mdns")]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
-    assert [d.column for d in differences] == ["webrtc.reflexive", "webrtc.relation"]
+    assert [d.column for d in differences] == ["webrtc.reflexive", "webrtc.relation.srflx"]
 
 
 def fenced(*pre: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1216,18 +1278,26 @@ def test_the_signatures_of_the_known_file_are_the_ones_the_checks_write_and_the_
     assert "Http2StreamTunnel.cpp:309-312" in entries[(h2, LIT6_UNBRACKETED)]["why"] and "name" in entries[(h2, V6ONLY_NAME)]["why"]
 
 
-def test_the_declared_differences_of_e1_are_the_ones_the_relation_writes_and_say_the_fact():
-    entries = {e["cell"]: e for e in m.read_known()["differences"] if e["signature"].startswith("webrtc.relation")}
-    retail = webrtc([candidate("host", 4, "cli46.lan4"), candidate("host", 6, "cli46.lan6")])
-    with_host = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other")])
-    no_host_6 = webrtc([candidate("host", 4, "private")])
-    for cell_id, ours in (("e1-permission", with_host), ("e1e-permission-no-udp", no_host_6)):
-        got, ref = m.readings(record(rtc=ours), dests=[]), m.readings(record(rtc=retail), dests=[])
-        differences, _ = m.compare(got, ref, ref)
-        assert entries[cell_id]["signature"] in [d.signature for d in differences], cell_id
-        assert entries[cell_id]["closes"] == "74: E1" and entries[cell_id]["why"].strip()
-    assert set(entries) == {"e1-permission", "e1e-permission-no-udp"}
-    assert entries["e1-permission"]["signature"] == "webrtc.relation +host6=other -host6=public" and entries["e1e-permission-no-udp"]["signature"] == "webrtc.relation +host6=none -host6=public"
+def test_the_declared_differences_of_e1_are_the_ones_the_columns_write_and_say_the_fact():
+    """The engine 73 gives an IPv6 host candidate also on an exit with no UDP (a host candidate needs no packet), built from the declared prefix and a random identifier (run 48654348789, e1-permission and
+    e1e-permission-no-udp): both cells read ``host6=other`` against the public address of retail."""
+    entries = {}
+    for e in m.read_known()["differences"]:
+        if e["cell"] in ("e1-permission", "e1e-permission-no-udp"):
+            entries.setdefault(e["cell"], {})[e["signature"]] = e
+    retail = webrtc([candidate("host", 4, "cli46.lan4"), candidate("host", 6, "cli46.lan6"), candidate("srflx", 4, "rt46.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}], consecutive=False)
+    with_udp = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other"), candidate("srflx", 4, "rt46.wan4"), candidate("srflx", 6, "cli46.lan6"), candidate("srflx", 6, "cli46.lan6")],
+                      [{"family": 4, "protocol": "udp", "matches_host": False}] + [{"family": 6, "protocol": "udp", "matches_host": False}] * 2, consecutive=True)
+    no_udp_retail = webrtc([candidate("host", 4, "cli46u.lan4"), candidate("host", 6, "cli46u.lan6")], consecutive=False)
+    no_udp = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other")], consecutive=True)
+    for cell_id, ours, reference in (("e1-permission", with_udp, retail), ("e1e-permission-no-udp", no_udp, no_udp_retail)):
+        got, ref = m.readings(record(rtc=ours), dests=[]), m.readings(record(rtc=reference), dests=[])
+        written = [d.signature for d in m.compare(got, ref, ref)[0]]
+        assert sorted(entries[cell_id]) == sorted(written), "%s: the file declares what the columns write for the measured shape: %s" % (cell_id, written)
+        for entry in entries[cell_id].values():
+            assert entry["closes"] == "74: E1" and entry["why"].strip()
+    assert entries["e1-permission"]["webrtc.relation.host +host6=other -host6=public"]["why"].count("random identifier") == 1
+    assert "webrtc.relation +host6=none -host6=public" not in entries["e1e-permission-no-udp"] and not any(sig.startswith("webrtc.relation +") for e in entries.values() for sig in e), "no entry is of the old column"
 
 
 def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_rest_is_red():
@@ -1336,3 +1406,42 @@ def test_the_dns_names_are_in_the_readings_of_ours_and_the_report_and_never_in_t
                               "cells": {"direct-cli46": {"references": [], "status": "same", "rows": [], "readings_ours": loud.readings_ours, "readings_retail": {}, "declared_v6": 1}}})
     assert "Names our browser asked the lab's DNS (reported, never judged)" in text and "| direct-cli46 | dual.test:A+AAAA+HTTPS | PTR:1 |" in text
     assert m.RunData(standard_record()).dns_log == [], "a run that has no record of the DNS has no query"
+
+
+def test_a_road_with_no_udp_is_not_judged_on_the_srflx_relation_against_a_reference_that_has_udp():
+    """The relation of the server-reflexive candidates is read against the reference of the UDP: on a road with no UDP (the reference of the UDP is cli46u) ours and retail both have no server-reflexive
+    candidate, while the reference of the families (cli4, which carries UDP) has one. Read against that one, the column said ``+srflx4=no -srflx4=yes`` for a road that is its own reference."""
+    udp_less = record(rtc=webrtc([candidate("host", None, "mdns")]))
+    with_udp = record(rtc=webrtc([candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
+    ours, family_ref, udp_ref = (m.readings(r, dests=[]) for r in (udp_less, with_udp, udp_less))
+    assert m.compare(ours, family_ref, udp_ref) == ([], []), "the road agrees with the reference that carries what the road carries"
+    assert [d.signature for d in m.compare(ours, family_ref, family_ref)[0]] == ["webrtc.reflexive +none -rel:srflx/4/udp/matches_host=False -srflx/udp/4/public", "webrtc.relation.srflx +srflx4=no -srflx4=yes"]
+
+
+def test_the_host_relation_is_read_against_the_reference_of_the_families_and_the_srflx_one_against_the_udp_one():
+    host_other, host_public = record(rtc=webrtc([candidate("host", 6, "other")])), record(rtc=webrtc([candidate("host", 6, "cli46.lan6")]))
+    ours, same, different = (m.readings(r, dests=[]) for r in (host_other, host_other, host_public))
+    assert [d.signature for d in m.compare(ours, same, different)[0]] == [], "the reference of the UDP does not judge the host candidates"
+    assert [d.signature for d in m.compare(ours, different, same)[0]] == ["webrtc.relation.host +host6=other -host6=public"], "the reference of the families does"
+    no_srflx, srflx = (m.readings(record(rtc=webrtc([candidate("host", 6, "other")] + extra)), dests=[]) for extra in ([], [candidate("srflx", 6, "px.wan6")]))
+    assert [d.column for d in m.compare(no_srflx, no_srflx, srflx)[0]] == ["webrtc.reflexive", "webrtc.relation.srflx"], "the reference of the UDP judges the server-reflexive candidates"
+    assert m.compare(no_srflx, srflx, no_srflx)[0] == [], "the reference of the families does not"
+
+
+def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the_line_that_closes_them():
+    """Behind a SOCKS5 proxy whose exit has only IPv6 the DoH bootstrap of the core (one IPv4 address, prefs.py) is out of reach: nothing resolves, whatever the UDP mode. A machine declared with a private IPv4
+    address has two host candidates more than a retail home that has only IPv6, on every proxy road with such an exit."""
+    bootstrap = "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    host = "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    declared: Dict[str, Dict[str, str]] = {}
+    for e in m.read_known()["differences"]:
+        declared.setdefault(e["cell"], {})[e["signature"]] = e["closes"]
+    for cell, h3 in (("proxy-socks5-both-v6", "h3/6"), ("proxy-socks5-none-v6", "no-h3"), ("proxy-socks5-v4-v6", "no-h3")):
+        wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6/h3": bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
+                  "doh.types ours=none expected=A+AAAA": bootstrap, "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}
+        wanted.update({"h3.%s ours=n/a retail=%s" % (dest, h3): bootstrap for dest in ("dual", "h3hint", "v6only")})
+        assert declared[cell] == wanted, cell
+    for cell in ("proxy-http-v6", "proxy-https-v6"):
+        assert declared[cell] == {"webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}, cell
+    assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4"}
+    assert not any(sig.startswith("tcp.h3hint") and "/h2 retail=" in sig for sigs in declared.values() for sig in sigs), "a visit that reads h2 where retail reads h3 is not declared: the connectivity service's DNS answers close it"
