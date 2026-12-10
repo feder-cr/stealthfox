@@ -14,6 +14,7 @@ namespace, at most 15 characters), of ``/etc/netns/<ns>`` and of the folders a p
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -262,3 +263,35 @@ def test_on_linux_cleanup_tears_down_the_lab_of_its_prefix_and_leaves_the_proces
     monkeypatch.setattr("psutil.process_iter", lambda *a, **k: [])
     assert probe.cleanup(everything=True) == 0
     assert torn[-1] == (None, True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the name-resolution rule of Windows
+
+def test_the_windows_name_resolution_rule_covers_the_zone_the_echo_hosts_and_each_name_of_the_connectivity_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name the rule does not cover is asked of the internet by the runner: the rule has every name the zone answers, and is removed by its name when the lab is torn down."""
+    import _dualstack_services as services
+
+    scripts: List[str] = []
+
+    def recorded(script: str, check: bool = True, timeout: float = 180.0) -> "subprocess.CompletedProcess[str]":
+        scripts.append(script)
+        return subprocess.CompletedProcess([script], 0, "rule-1\n" if "Add-DnsClientNrptRule" in script else "", "")
+
+    monkeypatch.setattr(lab, "powershell", recorded)
+    windows = lab.WindowsLab()
+    windows._nrpt()
+    add = [s for s in scripts if "Add-DnsClientNrptRule" in s]
+    assert len(add) == 1 and windows.nrpt_rule == "rule-1"
+    namespaces = re.search(r"-Namespace ((?:'[^']+',?)+) ", add[0])
+    assert namespaces is not None, add[0]
+    covered = re.findall(r"'([^']+)'", namespaces.group(1))
+    assert lab.ZONE_SUFFIX in covered
+    for host in list(services.CONNECTIVITY_HOSTS) + sorted(services.echo_hosts()[0]):
+        assert host in covered, "the rule does not send %s to the DNS of the lab: %s" % (host, covered)
+    assert set(services.CONNECTIVITY_HOSTS) == {"example.org", "cloudflare-dns.com", "firefox-portal-detection.com", "ipv4only.arpa"}
+    assert "-NameServers '%s'" % lab.DNS4 in add[0]
+    scripts.clear()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(lab, "find_devcon", lambda: None)
+    lab.WindowsLab.teardown("rule-1")
+    assert any("Remove-DnsClientNrptRule -Name 'rule-1'" in s for s in scripts) and any("-contains '%s'" % lab.ZONE_SUFFIX in s for s in scripts), "the rule is removed by its name, and any rule that holds the zone suffix with it"

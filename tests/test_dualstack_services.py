@@ -15,6 +15,8 @@ What is held:
 * the record of the sites holds the host and the whole query of each request, every connection accepted (a bare TCP one, and a TLS one for ``pre.test`` that sends no request) and the order of the
   events (``seq``); ``/preconnect`` answers a page that only names ``pre.test`` in a preconnect link;
 * the DNS imports nothing of the services and reads the complete zone from a JSON file;
+* the zone answers the names of Firefox's connectivity service as the internet does (example.org A and AAAA, cloudflare-dns.com A, AAAA and a valid HTTPS record, firefox-portal-detection.com A and AAAA at the
+  portal server, ipv4only.arpa the two A records of RFC 7050 and no AAAA), and the portal server answers ``/success.txt`` with 200 and ``success\\n``, ``/generate_204`` with 204 and anything else with 404;
 * every thread of the services is gone after ``stop``, and the command line prints its ports, serves and closes on the signal.
 
 Needs the IPv6 loopback: without it the tests FAIL and say so (a machine without it cannot run the lab).
@@ -599,7 +601,7 @@ def test_the_serve_command_prints_its_ports_and_closes_on_the_signal(tmp_path):
     try:
         assert lab.wait_for_line(process, lab.READY_LINE, DEAD_MAN * 3), "the command did not print %s (exit %r): %s" % (lab.READY_LINE, process.poll(), errors.read_text(encoding="utf-8")[-800:])
         ports = json.loads(ports_file.read_text(encoding="utf-8"))
-        assert sorted(ports) == ["doh", "echo", "hint", "site", "stun"] and all(p > 0 for p in ports.values()), "the ports file must name each service with its real port: %s" % ports
+        assert sorted(ports) == ["doh", "echo", "hint", "portal", "site", "stun"] and all(p > 0 for p in ports.values()), "the ports file must name each service with its real port: %s" % ports
         bundle = out / services.CA_BUNDLE_NAME
         assert bundle.is_file(), "the bundle of the CA must exist when READY is printed: %s" % list(out.glob("*"))
         assert json.loads(h1_get(LOOP6, ports["site"], bundle, "/family")[2]) == {"family": 6, "protocol": "h1"}
@@ -838,3 +840,86 @@ def test_a_quic_connection_is_recorded_when_its_handshake_completes_before_its_r
     assert (ahead["host"], ahead["family"], ahead["port"], ahead["alpn"]) == (services.PRE_HOST, 4, port, "h3"), "the handshake of a QUIC connection with no request must be recorded with the SNI: %s" % quic
     assert (second["host"], second["family"]) == (lab.NAMES["dual"], 6) and (requests[0]["path"], requests[0]["query"]) == ("/family", "?v=3")
     assert ahead["seq"] < second["seq"] < requests[0]["seq"], "the handshake is recorded before the request of its connection: %s" % quic
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the connectivity service of Firefox
+
+def _ask_zone(name: str, qtype: int) -> Tuple[int, List[Tuple[int, bytes]]]:
+    """The answer of the DNS server of the lab (the complete zone, UDP) to one question."""
+    server = dns.ZoneServer([LOOP4], 0, services.build_zone(), None, "unit")
+    server.start()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(DEAD_MAN)
+            client.sendto(encode_query(name, qtype), (LOOP4, server.ports[(LOOP4, "udp")]))
+            return read_message(client.recvfrom(4096)[0])
+    finally:
+        server.stop()
+
+
+def test_the_zone_answers_the_names_of_the_connectivity_service_as_the_internet_does():
+    """example.org (A, AAAA), cloudflare-dns.com (a valid HTTPS record, A, AAAA), firefox-portal-detection.com (A, AAAA at the portal server) and ipv4only.arpa (RFC 7050: 192.0.0.170 and 192.0.0.171, no AAAA)."""
+    assert set(services.CONNECTIVITY_HOSTS) == {"example.org", "cloudflare-dns.com", "firefox-portal-detection.com", "ipv4only.arpa"}
+    a = lambda *addresses: (0, [(QTYPE_A, socket.inet_pton(socket.AF_INET, x)) for x in addresses])      # noqa: E731
+    aaaa = lambda *addresses: (0, [(QTYPE_AAAA, socket.inet_pton(socket.AF_INET6, x)) for x in addresses])      # noqa: E731
+    assert _ask_zone("example.org", QTYPE_A) == a(services.EXAMPLE4)
+    assert _ask_zone("example.org", QTYPE_AAAA) == aaaa(services.EXAMPLE6)
+    assert _ask_zone("cloudflare-dns.com", QTYPE_A) == a(services.HTTPS_CHECK4)
+    assert _ask_zone("cloudflare-dns.com", QTYPE_AAAA) == aaaa(services.HTTPS_CHECK6)
+    rcode, answers = _ask_zone("cloudflare-dns.com", QTYPE_HTTPS)
+    assert rcode == 0 and [t for t, _r in answers] == [QTYPE_HTTPS], "the HTTPS query of cloudflare-dns.com must be answered with one type 65 record: %s %s" % (rcode, answers)
+    priority, target, params = read_https(answers[0][1])
+    by_key = dict(params)
+    assert (priority, target, alpn_ids(by_key[1])) == (1, ".", ["h3", "h2"]), "a valid service record: priority 1 (not an alias), the owner as target, alpn h3 and h2"
+    assert addresses_of(by_key[4], socket.AF_INET) == [services.HTTPS_CHECK4] and addresses_of(by_key[6], socket.AF_INET6) == [services.HTTPS_CHECK6]
+    assert _ask_zone("firefox-portal-detection.com", QTYPE_A) == a(services.PORTAL4)
+    assert _ask_zone("firefox-portal-detection.com", QTYPE_AAAA) == aaaa(services.PORTAL6)
+    assert _ask_zone("ipv4only.arpa", QTYPE_A) == a(lab.v4(192, 0, 0, 170), lab.v4(192, 0, 0, 171)), "RFC 7050 section 2.2"
+    assert _ask_zone("ipv4only.arpa", QTYPE_AAAA) == (0, []), "no AAAA: a network with no NAT64 (NODATA, not NXDOMAIN)"
+
+
+def test_the_names_of_the_connectivity_service_lead_only_to_addresses_of_the_lab_and_the_two_of_rfc_7050():
+    zone = services.build_zone()
+    documentation = [ipaddress.ip_network(n) for n in (lab.v4(198, 51, 100, 0) + "/24", lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0) + "/48")]
+    rfc7050 = {lab.v4(192, 0, 0, 170), lab.v4(192, 0, 0, 171)}
+    for host in services.CONNECTIVITY_HOSTS:
+        for kind in ("A", "AAAA"):
+            for address in zone[host].get(kind, []):
+                assert address in rfc7050 or any(ipaddress.ip_address(address) in network for network in documentation), "%s %s -> %s is neither an address of the lab nor one of RFC 7050" % (host, kind, address)
+    assert zone[services.PORTAL_HOST] == {"A": [services.PORTAL4], "AAAA": [services.PORTAL6]}
+    plan = services.default_plan()
+    assert plan.portal == (services.PORTAL4, services.PORTAL6) and plan.portal_port == services.HTTP_PORT == 80, "the portal server listens where the zone says the portal host is, on port 80"
+    held = {address for _family, address in services.addresses_to_hold()}
+    assert {services.PORTAL4, services.PORTAL6} <= held, "the lab must hold the addresses of the portal server (the server namespace on Linux, the adapter on Windows)"
+
+
+def _portal_get(address: str, port: int, target: str) -> Tuple[int, Dict[str, str], bytes]:
+    connection = http.client.HTTPConnection(address, port, timeout=DEAD_MAN)
+    try:
+        connection.request("GET", target, headers={"Host": services.PORTAL_HOST})
+        response = connection.getresponse()
+        return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read()
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("address", [LOOP4, LOOP6])
+@pytest.mark.parametrize("query", ["", "?ipv4", "?ipv6"])
+def test_the_portal_answers_success_txt_with_200_and_success_as_the_real_service_does(running, address, query):
+    status, headers, body = _portal_get(address, running.ports["portal"], services.SUCCESS_PATH + query)
+    assert (status, body) == (200, b"success\n"), "the connectivity check of Firefox asks %s%s and the real service answers 200 with 'success' and a newline: %s %r" % (services.SUCCESS_PATH, query, status, body)
+    assert headers["content-type"] == "text/plain"
+
+
+@pytest.mark.parametrize("address", [LOOP4, LOOP6])
+def test_the_portal_answers_generate_204_with_no_content_and_anything_else_with_404(running, address):
+    status, _headers, body = _portal_get(address, running.ports["portal"], services.NO_CONTENT_PATH)
+    assert (status, body) == (204, b""), "the captive-portal check (captivedetect.canonicalURL) asks %s: %s %r" % (services.NO_CONTENT_PATH, status, body)
+    assert _portal_get(address, running.ports["portal"], "/other")[0] == 404
+
+
+def test_the_portal_records_the_family_the_host_the_path_and_the_whole_query(running):
+    before = len(running.records())
+    _portal_get(LOOP6, running.ports["portal"], services.SUCCESS_PATH + "?ipv6")
+    seen = [{k: v for k, v in r.items() if k not in ("seq", "ns")} for r in new_records(running, before) if r["service"] == "portal"]
+    assert seen == [{"service": "portal", "family": 6, "host": services.PORTAL_HOST, "path": services.SUCCESS_PATH, "query": "?ipv6", "client": lab.client_of_source(LOOP6)}]
