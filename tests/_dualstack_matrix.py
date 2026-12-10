@@ -181,6 +181,8 @@ class RunData:
     site_log: List[Dict[str, Any]] = field(default_factory=list)
     echo_log: List[Dict[str, Any]] = field(default_factory=list)
     doh_log: List[Dict[str, Any]] = field(default_factory=list)
+    #: The questions the browser (and the core before it) put to the lab's DNS during the run: ``name``, ``type`` and the rest of ``_dualstack_dns``'s record. Shown in the report, never compared.
+    dns_log: List[Dict[str, Any]] = field(default_factory=list)
     proxy_log: List[Dict[str, Any]] = field(default_factory=list)
     extra: Dict[str, Any] = field(default_factory=dict)
 
@@ -837,14 +839,54 @@ def check_atyp(proxy_log: Sequence[Dict[str, Any]], site_port: int, echo_log: Se
 PAGE_NAMES = frozenset(lab.NAMES.values()) | {services.HINT_HOST, services.PRE_HOST}
 
 
-def doh_names(doh_log: Sequence[Dict[str, Any]]) -> str:
-    """The names the session asked the DoH for with the types of each (``dual.test:A+AAAA, stun.test:A+AAAA``), the names of the page first: the report shows where an AAAA query comes from."""
+def _names_asked(log: Sequence[Dict[str, Any]], types: Sequence[str]) -> str:
+    """``name:TYPE+TYPE`` for each name of ``log`` with the ``types`` it was asked, the names of the page first, then the others marked ``(not a name of the page)``; ``none`` when no such query."""
     asked: Dict[str, set] = {}
-    for r in doh_log:
-        if r.get("type") in ("A", "AAAA"):
+    for r in log:
+        if r.get("type") in types:
             asked.setdefault(str(r.get("name")), set()).add(str(r.get("type")))
     ordered = sorted(asked, key=lambda name: (name not in PAGE_NAMES, name))
     return ", ".join("%s%s:%s" % (name, "" if name in PAGE_NAMES else " (not a name of the page)", "+".join(sorted(asked[name]))) for name in ordered) or "none"
+
+
+def doh_names(doh_log: Sequence[Dict[str, Any]]) -> str:
+    """The names the session asked the DoH for with the types of each (``dual.test:A+AAAA, stun.test:A+AAAA``), the names of the page first: the report shows where an AAAA query comes from."""
+    return _names_asked(doh_log, ("A", "AAAA"))
+
+
+#: The types of the lab's DNS a run is read by: what a browser asks to connect (the address records and the service binding record that can carry address hints). Any other type is counted apart.
+DNS_TYPES = ("A", "AAAA", "HTTPS")
+
+
+def dns_names(dns_log: Sequence[Dict[str, Any]]) -> str:
+    """The names a run asked the lab's DNS for with the types of each, in the format of ``doh_names`` (``dual.test:A+AAAA+HTTPS``): the report shows whether an AAAA was asked at all, or an address came from a hint."""
+    return _names_asked(dns_log, DNS_TYPES)
+
+
+def dns_other_types(dns_log: Sequence[Dict[str, Any]]) -> str:
+    """How many queries of each type that is not A, AAAA or HTTPS the run put to the lab's DNS (``PTR:2, SOA:1``), or ``none``."""
+    counts: Dict[str, int] = {}
+    for r in dns_log:
+        kind = r.get("type")
+        if kind is not None and kind not in DNS_TYPES:
+            counts[str(kind)] = counts.get(str(kind), 0) + 1
+    return ", ".join("%s:%d" % (kind, counts[kind]) for kind in sorted(counts)) or "none"
+
+
+def dns_queries(dns_log: Sequence[Dict[str, Any]]) -> List[List[str]]:
+    """The ``[name, type]`` pairs of the queries of a run, every type, in the order they first arrived (a pair asked again is not repeated)."""
+    seen: List[List[str]] = []
+    for r in dns_log:
+        if r.get("name") is not None and r.get("type") is not None:
+            pair = [str(r["name"]), str(r["type"])]
+            if pair not in seen:
+                seen.append(pair)
+    return seen
+
+
+def dns_report(dns_log: Sequence[Dict[str, Any]]) -> Dict[str, str]:
+    """What the report says of the lab's DNS for one run: ``dns.names`` and ``dns.other_types``. Reported, never compared."""
+    return {"dns.names": dns_names(dns_log), "dns.other_types": dns_other_types(dns_log)}
 
 
 def check_doh(doh_log: Sequence[Dict[str, Any]], declared: Optional[int]) -> Optional[Difference]:
@@ -1032,6 +1074,7 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
     result.readings_ours = dict(mine)
     result.readings_retail = {**{k: v for k, v in udp_ref.items() if slot_of(k.split("/")[-1]) == UDP}, **{k: v for k, v in family_ref.items() if slot_of(k.split("/")[-1]) == FAMILY}}
     result.readings_ours["doh.names"] = doh_names(ours.doh_log)      # shown in the report, never compared
+    result.readings_ours.update(dns_report(ours.dns_log))      # shown in the report, never compared
     declared = declared_v6(ours.declared)
     for check in cell.checks:
         found: List[Optional[Difference]] = []
@@ -1264,6 +1307,10 @@ def render_markdown(report: Dict[str, Any]) -> str:
         lines += ["| %s | %s | %s |" % (k["cell"], k["signature"].replace("|", "\\|"), k["status"]) for k in report["known"]]
     if report["os_perimeter"]:
         lines += ["", "Not run on this system (why_os):", ""] + ["- %s: %s (%s)" % (cell_id, "; ".join(key for key, _w, _c in why), "; ".join(c for _k, _w, c in why)) for cell_id, why in report["os_perimeter"].items()]
+    asked = [(cell_id, item["readings_ours"]) for cell_id, item in report["cells"].items() if "dns.names" in (item.get("readings_ours") or {})]
+    if asked:
+        lines += ["", "Names our browser asked the lab's DNS (reported, never judged):", "", "| cell | dns.names | dns.other_types |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % (cell_id, ours["dns.names"],ours.get("dns.other_types", "-")) for cell_id, ours in asked]
     lines += ["", "Diagnosis (reported, never judged):", "", "```json", json.dumps(report["diagnosis"], indent=2, sort_keys=True), "```", ""]
     return "\n".join(lines)
 

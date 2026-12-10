@@ -995,3 +995,51 @@ def test_the_report_opens_with_the_line_of_issue_651_for_each_cell():
     text = m.render_markdown(report)
     assert text.index("The line of issue 651") < text.index("- RED") < text.index("| cell | retail reference |")
     assert "| direct-cli46 | 0 vs 1 | ok/4/h2 vs ok/6/h2 | error vs ok/6/h2 | ok/6/h2 vs ok/6/h2 | no vs yes | ours=Europe/Berlin expected=Europe/Lisbon |" in text
+
+
+def test_the_names_a_run_asked_the_dns_of_the_lab_are_read_in_the_format_of_the_doh_with_the_names_of_the_page_first():
+    page, ice = "dual.test", m.services.STUN_HOST
+    asked = lambda *items: [{"name": n, "type": t, "family": 4, "client": "cli46", "ns": "x", "transport": "udp"} for n, t in items]      # noqa: E731
+    log = asked((ice, "A"), (page, "HTTPS"), (page, "AAAA"), (page, "A"), (ice, "AAAA"), (page, "A"))
+    assert m.dns_names(log) == "dual.test:A+AAAA+HTTPS, stun.test (not a name of the page):A+AAAA", "the page first, the others marked, the types sorted"
+    assert m.dns_names([]) == "none" and m.dns_names(asked((page, "PTR"))) == "none"
+    assert m.dns_names(asked((m.services.HINT_HOST, "HTTPS"))) == "%s:HTTPS" % m.services.HINT_HOST
+    assert m.dns_queries(log) == [[ice, "A"], [page, "HTTPS"], [page, "AAAA"], [page, "A"], [ice, "AAAA"]], "the order they arrived, a pair once"
+
+
+def test_the_types_that_are_not_a_aaaa_or_https_are_counted_apart_and_never_named():
+    page = "dual.test"
+    log = [{"name": page, "type": t} for t in ("A", "PTR", "SOA", "PTR", "TYPE99", "HTTPS")] + [{"name": "other.test", "type": "TXT"}, {"name": "no-type.test"}]
+    assert m.dns_other_types(log) == "PTR:2, SOA:1, TXT:1, TYPE99:1"
+    assert m.dns_names(log) == "dual.test:A+HTTPS", "a name asked only a type of the others is not listed with them"
+    assert m.dns_other_types([{"name": page, "type": "A"}]) == "none"
+    assert [p[1] for p in m.dns_queries(log)] == ["A", "PTR", "SOA", "TYPE99", "HTTPS", "TXT"], "the pairs of the diagnosis hold every type"
+    assert m.dns_report(log) == {"dns.names": "dual.test:A+HTTPS", "dns.other_types": "PTR:2, SOA:1, TXT:1, TYPE99:1"}
+
+
+def test_the_dns_names_are_in_the_readings_of_ours_and_the_report_and_never_in_the_comparison():
+    cell = m.cell_by_id("direct-cli46")
+    refs = refs_for(cell, standard_record())
+    zone_of = {m.address_seen("cli46", 6): "Europe/Lisbon"}.get
+    quiet = m.judge_cell(cell, run(standard_record(), declared(1)), refs, fake_ports(), zone_of)
+    asked = [{"name": "dual.test", "type": t} for t in ("A", "AAAA", "HTTPS")] + [{"name": "dual.test", "type": "PTR"}]
+    loud = m.judge_cell(cell, run(standard_record(), declared(1), dns_log=asked), refs, fake_ports(), zone_of)
+    assert quiet.differences == loud.differences == [] and quiet.reference_problems == loud.reference_problems == []
+    assert quiet.readings_ours["dns.names"] == "none" and quiet.readings_ours["dns.other_types"] == "none"
+    assert loud.readings_ours["dns.names"] == "dual.test:A+AAAA+HTTPS" and loud.readings_ours["dns.other_types"] == "PTR:1"
+    assert not any(k.startswith("dns.") for k in loud.readings_retail), "retail's readings are the columns; the names are only shown"
+    other = [{"name": "dual.test", "type": "A"}]
+    assert m.judge_cell(cell, run(standard_record(), declared(1), dns_log=other), refs, fake_ports(), zone_of).differences == [], "a difference only in dns.names is not a difference"
+    # the DoH cell: the names of the DNS do not enter its check either
+    socks = m.cell_by_id("proxy-socks5-both-v6first")
+    connect = [{"command": "CONNECT", "port": SITE_PORT, "atyp": 4, "outcome": "ok"}]
+    echo = [{"service": "echo", "family": 6, "host": "icanhazip.com"}]
+    doh = [{"service": "doh", "type": "A", "name": "dual.test"}, {"service": "doh", "type": "AAAA", "name": "dual.test"}]
+    base = dict(proxy_log=connect, echo_log=echo, doh_log=doh)
+    refs_socks = {"cli46/standard": run(standard_record())}
+    judged = lambda log: m.judge_cell(socks, run(standard_record(), declared(1), dns_log=log, **base), refs_socks, fake_ports(), lambda a: None).differences      # noqa: E731
+    assert judged([]) == judged(asked) == []
+    text = m.render_markdown({"part": "1/1", "platform": "linux", "red": [], "diagnosis": {}, "os_perimeter": {},
+                              "cells": {"direct-cli46": {"references": [], "status": "same", "rows": [], "readings_ours": loud.readings_ours, "readings_retail": {}, "declared_v6": 1}}})
+    assert "Names our browser asked the lab's DNS (reported, never judged)" in text and "| direct-cli46 | dual.test:A+AAAA+HTTPS | PTR:1 |" in text
+    assert m.RunData(standard_record()).dns_log == [], "a run that has no record of the DNS has no query"

@@ -67,9 +67,11 @@ class World:
     proxy_logs: List[Path]
     trap_log: Optional[Path]
     description: Dict[str, Any]
+    #: The record of the lab's DNS: every question of every client, the core's own before the launch of a browser included (a run begins at its mark).
+    dns_log: Optional[Path] = None
 
     def marks(self) -> Dict[Path, int]:
-        return {path: len(lab.read_jsonl(path)) for path in [self.services_log] + self.proxy_logs}
+        return {path: len(lab.read_jsonl(path)) for path in [self.services_log] + self.proxy_logs + ([self.dns_log] if self.dns_log is not None else [])}
 
     def since(self, marks: Dict[Path, int], path: Path) -> List[Dict[str, Any]]:
         return lab.read_jsonl(path)[marks.get(path, 0):]
@@ -125,7 +127,8 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
         extra_services = ["--declared-exits", home.seen[0], home.seen[-1]]
     zone = work / "zone.json"
     lab.run([sys.executable, str(SERVICES_SCRIPT), "zone", "--out", str(zone)])
-    _start(stack, "dns", server_prefix, lab.dns_argv(server_ns, work / "dns-log.jsonl") + ["--zone", str(zone)], work)
+    dns_log = work / "dns-log.jsonl"
+    _start(stack, "dns", server_prefix, lab.dns_argv(server_ns, dns_log) + ["--zone", str(zone)], work)
     out, ports_file = work / "services", work / "services-ports.json"
     _start(stack, "services", server_prefix, [sys.executable, str(SERVICES_SCRIPT), "serve", "--out", str(out), "--ports-file", str(ports_file), "--namespace", server_ns] + extra_services, work)
     _start(stack, "echo", server_prefix, lab.echo_argv(work / "echo-log.jsonl", work / "echo-port.json"), work)
@@ -155,7 +158,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
     geoip = work / "geoip-aio-all.mmdb"
     geoip.write_bytes(_lab_egress.lab_database_bytes())
     ports = matrix.Ports(site=int(published["site"]), hint=int(published["hint"]), stun=int(published["stun"]), echo=lab.read_echo_port(work / "echo-port.json"), proxies=proxy_ports)
-    return World(platform, work, ports, _trust_of_the_lab(work, out / services.CA_BUNDLE_NAME, authority.bundle), geoip, prefix_of, out / services.LOG_NAME, proxy_logs, trap_log, description)
+    return World(platform, work, ports, _trust_of_the_lab(work, out / services.CA_BUNDLE_NAME, authority.bundle), geoip, prefix_of, out / services.LOG_NAME, proxy_logs, trap_log, description, dns_log)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- one run
@@ -259,7 +262,8 @@ def execute(world: World, run_id: str, executor: str, side: str, case: Dict[str,
     for path in world.proxy_logs:
         proxy_records += [r for r in world.since(marks, path) if r.get("proxy") in names]
     return matrix.RunData(record=record, declared=value, site_log=[r for r in site if r.get("service") in ("site", "hint")], echo_log=[r for r in site if r.get("service") == "echo"],
-                          doh_log=[r for r in site if r.get("service") == "doh"], proxy_log=proxy_records, extra=dict(record.get("extra") or {}))
+                          doh_log=[r for r in site if r.get("service") == "doh"], dns_log=world.since(marks, world.dns_log) if world.dns_log is not None else [],
+                          proxy_log=proxy_records, extra=dict(record.get("extra") or {}))
 
 
 def _run_name(text: str) -> str:
@@ -374,11 +378,14 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
     diagnosis: Dict[str, Any] = {"lab": measured.world.description, "diagnostic_runs": {}, "references": {}}
     for ref in measured.reference_list:
         data = measured.references[ref.id]
-        item = {"readings": matrix.readings(data.record, sync=True), "prefs_that_differ": data.record.get("prefs_that_differ"), "launch": data.record.get("launch"), "errors": data.record.get("errors")}
+        item = {"readings": matrix.readings(data.record, sync=True), "prefs_that_differ": data.record.get("prefs_that_differ"), "launch": data.record.get("launch"), "errors": data.record.get("errors"), **matrix.dns_report(data.dns_log)}
+        if ref in matrix.DIAGNOSTICS:
+            item["dns.queries"] = matrix.dns_queries(data.dns_log)      # the pairs [name, type] in the order they arrived: what the diagnosis reads
         (diagnosis["diagnostic_runs"] if ref in matrix.DIAGNOSTICS else diagnosis["references"])[ref.id] = item
     diagnosis["proxy_diagnoses"] = {name: {"ours": matrix.authority_records(mine), "retail": matrix.authority_records(theirs),
                                            "launch": {"ours": mine.record.get("launch"), "retail": theirs.record.get("launch")},
-                                           "visits": {"ours": mine.record.get("visits"), "retail": theirs.record.get("visits")}}
+                                           "visits": {"ours": mine.record.get("visits"), "retail": theirs.record.get("visits")},
+                                           "dns.names": {"ours": matrix.dns_names(mine.dns_log), "retail": matrix.dns_names(theirs.dns_log)}}
                                     for name, (mine, theirs) in measured.diagnoses.items()}
     if measured.world.trap_log is not None:
         diagnosis["queries_at_the_dns_trap"] = len(lab.read_jsonl(measured.world.trap_log))
