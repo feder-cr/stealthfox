@@ -21,6 +21,7 @@ the two classes is `await`, and nothing else belongs in this file.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 from ._cursor import (ENGINE_PYTHON,
                       enable_for as _enable_cursor_engine,
@@ -30,14 +31,14 @@ from ._juggler.server import (COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, S
                               declared_viewport, merged_context_kwargs)
 from typing import Any, Dict, Optional
 
-from invisible_core import compose_session_prefs, context_geometry, make_virtual_display
+from invisible_core import Exit, compose_session_prefs, context_geometry, make_virtual_display
 from invisible_core.launch import (FontManifestMismatch,
                                    build_launch_env,
                                    cached_font_manifest_path,
                                    verify_font_manifest)
 
 __all__ = ["build_prefs", "refuse_retired_true_headless", "TRUE_HEADLESS_ENV",
-           "ProxyEgressDrifted", "egress_ancora_valido"]
+           "ProxyEgressDrifted", "egress_ancora_valido", "apply_session_geo", "exit_changes"]
 
 #: The name of a retired variable. This product runs ONE path, the tested one: a real browser window on a hidden display. The
 #: variable used to opt into a different rendering path (Firefox `-headless`, no window at all); that path is gone, and a variable
@@ -65,6 +66,20 @@ def session_geo(timezone: str, proxy: Optional[Dict[str, str]], locale: Any,
     return prepare_session_geo(timezone, proxy, locale, seed=seed)
 
 
+def apply_session_geo(session: Any, geo: Any) -> None:
+    """Apply a `SessionGeo` (the core's decision on ONE measured exit) to a session: the zone, the language, the exit and the
+    position it declares. The one place that copies the fields, for the sync launcher, the async launcher, the served browser
+    and `default_session`: four copies of five assignments is how a field gets added to three of them.
+
+    The exit travels as the core's `Exit`, whole (`session._exit`), never as the pieces of it: the declared network
+    (`declared_network`), the UDP verdict of the proxy (`SessionGeo.exit.udp_verdict`, `_build_prefs`) and the check that the exit
+    holds (`egress_ancora_valido`) all read it from there."""
+    session._timezone = geo.timezone
+    session._locale = geo.locale
+    session._exit = geo.exit
+    session._geolocation = geo.geolocation_override()
+
+
 def default_session(executable: Optional[str] = None,
                     proxy: Optional[Dict[str, str]] = None) -> "tuple[Dict[str, Any], Dict[str, str]]":
     """The session `InvisiblePlaywright()` composes with the server's defaults (a new
@@ -78,9 +93,7 @@ def default_session(executable: Optional[str] = None,
     session = InvisiblePlaywright(binary_path=executable, humanize=False, proxy=proxy or None)
     geo = session_geo(session._timezone, session._proxy, session._locale_requested,
                       seed=session.seed)
-    session._timezone, session._locale = geo.timezone, geo.locale
-    session._udp_exit = geo.udp_exit
-    session._geolocation = geo.geolocation_override()
+    apply_session_geo(session, geo)
     prefs = session._build_prefs()
     env = build_env(network_declared=declared_network(session), profile=session._profile,
                     executable=executable, base_env={})
@@ -89,9 +102,17 @@ def default_session(executable: Optional[str] = None,
 
 def declared_network(session: Any) -> str:
     """The host network this session declares to the engine (the value of
-    STEALTHFOX_WEBRTC_NETWORK), drawn from its seed, with or without a proxy."""
+    STEALTHFOX_WEBRTC_NETWORK): drawn from its seed, and following the exit the session measured
+    (`session._exit`: IPv6 is declared when the exit has it, with the /64 of the address a site sees).
+
+    It is composed AFTER the geo step, never before it, and a session with no measured exit has no declaration to make: it
+    raises, instead of declaring a Firefox with no IPv6 in silence."""
     from invisible_core import network_to_declare
-    return network_to_declare(session.seed)
+    if session._exit is None:
+        raise RuntimeError(
+            "invisible_playwright: the network this session declares follows the exit it leaves from, and the exit has not been "
+            "measured yet (the geo step, `apply_session_geo`, comes first)")
+    return network_to_declare(session.seed, session._exit)
 
 
 def refuse_retired_true_headless(env: Optional[Dict[str, str]] = None) -> None:
@@ -275,7 +296,7 @@ def build_prefs(
     # takes the key out before the profile is written, as it does the seed. Not written when the launch named none.
     if udp_stun_servers:
         prefs[UDP_STUN_PREF] = ",".join(udp_stun_servers)
-    # ⛔ AND THE VERDICT OF THAT MEASUREMENT (`SessionGeo.udp_exit`) rides with it (`UDP_EXIT_PREF`): the core keeps no verdict
+    # ⛔ AND THE VERDICT OF THAT MEASUREMENT (`SessionGeo.exit.udp_verdict`) rides with it (`UDP_EXIT_PREF`): the core keeps no verdict
     # in memory, so the server is told it here, and `op_launch` takes the key out as it does the list. Not written when nothing
     # was measured.
     prefs.pop(UDP_EXIT_PREF, None)        # never what a caller wrote among its own prefs: only the measurement
@@ -290,7 +311,7 @@ def build_prefs(
 
 
 class ProxyEgressDrifted(RuntimeError):
-    """The egress IP changed MID-SESSION.
+    """The exit of the session changed MID-SESSION (its IPv4 exit, the /64 of its IPv6 exit, or the address a site sees).
 
     This is not a condition the product can recover from, and it is deliberate
     that it is an error instead of a silent update.
@@ -329,10 +350,40 @@ USCITA_DERIVATA = "derivata"
 USCITA_NON_MISURABILE = "non_misurabile"
 
 
+def _stable_identity(address: Optional[str]) -> Optional[str]:
+    """What stays the same about the address a site sees while the exit holds: the address itself when it is IPv4, its /64 when it
+    is IPv6. Inside one /64 a host changes its IPv6 address by itself (RFC 4941 temporary addresses), which is no drift of the
+    exit."""
+    if not address:
+        return None
+    try:
+        parsed = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return address
+    if parsed.version == 6:
+        return str(ipaddress.IPv6Network((parsed, 64), strict=False))
+    return str(parsed)
+
+
+def exit_changes(atteso: Exit, attuale: Exit) -> "list[str]":
+    """What differs between the exit of the launch and the exit measured now, one line per field that changed (empty when the exit
+    holds): the IPv4 exit, the /64 of the IPv6 exit, the identity of the address a site sees (`_stable_identity`)."""
+    changes = []
+    if attuale.v4 != atteso.v4:
+        changes.append("the IPv4 exit was %s at launch and is now %s" % (atteso.v4 or "absent", attuale.v4 or "absent"))
+    if attuale.prefix6 != atteso.prefix6:
+        changes.append("the IPv6 prefix of the exit was %s at launch and is now %s"
+                       % (atteso.prefix6 or "absent", attuale.prefix6 or "absent"))
+    if _stable_identity(attuale.seen) != _stable_identity(atteso.seen):
+        changes.append("the address a site sees was %s at launch and is now %s" % (atteso.seen, attuale.seen))
+    return changes
+
+
 def egress_ancora_valido(proxy: Optional[Dict[str, str]],
-                         atteso: Optional[str],
-                         *, timeout: int = 20) -> "tuple[str, Optional[str]]":
-    """(outcome, current_ip), with outcome among the three `USCITA_*`.
+                         atteso: Optional[Exit],
+                         stun_servers: Any = None,
+                         *, timeout: float = 20) -> "tuple[str, Optional[Exit]]":
+    """(outcome, the exit measured now), with outcome among the three `USCITA_*`.
 
     ⛔ THERE ARE THREE OUTCOMES BECAUSE TWO LIE. Until 2026-08-25 this function
     returned `(True, None)` when the probe FAILED, with a comment that argued
@@ -360,15 +411,23 @@ def egress_ancora_valido(proxy: Optional[Dict[str, str]],
     The case with no proxy or no expected value stays `USCITA_REGGE`, and it
     is different from the other two: there is nothing to betray there, no
     measurement was missed.
-    """
-    if not proxy or not atteso:
+
+    WHAT IS COMPARED is the exit as the core measures it (`invisible_core.measure_exit`, the same function as the launch, with
+    the same STUN list), field by field against the `Exit` of the launch (`exit_changes`): the IPv4 exit, the /64 of the IPv6 exit
+    and the stable identity of the address a site sees. Any one of them different is `USCITA_DERIVATA`. A measurement with no
+    `seen` is `USCITA_NON_MISURABILE`, whatever the other fields say."""
+
+    if not proxy or atteso is None or not atteso.seen:
         return USCITA_REGGE, None
-    from invisible_core import _geo
+    from invisible_core import measure_exit
+    from invisible_core._udp_exit import stun_servers as _stun_servers
     try:
-        attuale = _geo.discover_egress_ip(proxy, timeout=timeout)
+        attuale = measure_exit(proxy, _stun_servers(stun_servers), timeout=timeout)
     except Exception:
         return USCITA_NON_MISURABILE, None
-    return (USCITA_REGGE if attuale == atteso else USCITA_DERIVATA), attuale
+    if attuale.seen is None:
+        return USCITA_NON_MISURABILE, attuale
+    return (USCITA_DERIVATA if exit_changes(atteso, attuale) else USCITA_REGGE), attuale
 
 
 class CommonLaunch:
@@ -396,8 +455,8 @@ class CommonLaunch:
     `_cursor_engine`, `_extra_prefs`, `_headless`, `_humanize`,
     `_lifetime_guard`, `_locale` (the core's SessionLocale, None until
     `__enter__` decides it), `_profile`, `_session_token`, `_show_cursor`,
-    `_network_declared`, `_timezone` and `_virtual_display` in their own
-    `__init__`; `_geolocation` (the position the session declares, the
+    `_timezone` and `_virtual_display` in their own
+    `__init__`; `_exit` (the core's `Exit`, None until `__enter__` measures it) and `_geolocation` (the position the session declares, the
     ``geolocation`` object of a context, None until `__enter__` decides it
     and when the exit has no point) is the class default below. They already did, identically, which is why this works at all.
     """
@@ -412,10 +471,12 @@ class CommonLaunch:
     #: launch geo step and the browser's later context proxies use the same list.
     _udp_stun_servers: Optional[list] = None
 
-    #: What the launch's geo step measured of the SOCKS5 proxy's UDP exit (``SessionGeo.udp_exit``: ``coherent``, ``no``,
-    #: ``unmeasured``), or None when nothing was measured. Set by `__enter__` with the timezone; it travels to the server in
-    #: the prefs (`UDP_EXIT_PREF`) because the core remembers none.
-    _udp_exit: Optional[str] = None
+    #: The exit of the session as the core measured it ONCE at launch (`SessionGeo.exit`, an `invisible_core.Exit`: the address a
+    #: site sees, the IPv4 and IPv6 exits, what the UDP relay of a SOCKS5 proxy carried), or None before the geo step. Set by
+    #: `apply_session_geo`, and every fact the session derives from the exit reads it here: the declared network
+    #: (`declared_network`, which has no answer without it), the UDP verdict that travels to the server in the prefs
+    #: (`UDP_EXIT_PREF`, `_exit.udp_verdict`) and the check that the exit holds (`egress_ancora_valido`).
+    _exit: Optional[Exit] = None
 
     def _resolve_headless(self) -> bool:
         """Translate the user's ``headless`` flag.
@@ -549,7 +610,7 @@ class CommonLaunch:
         """
         vd = self._virtual_display
         return self._session_token.stamp(
-            build_env(network_declared=self._network_declared,
+            build_env(network_declared=declared_network(self),
                       profile=self._profile,
                       executable=resolve_executable(self._binary_path),
                       display_env=vd.launch_env() if vd is not None else None))
@@ -573,7 +634,7 @@ class CommonLaunch:
             show_cursor=self._show_cursor,
             session_seed=self.seed,
             udp_stun_servers=self._udp_stun_servers,
-            udp_exit=self._udp_exit,
+            udp_exit=self._exit.udp_verdict if self._exit is not None else None,
             preload_newtab=self._preload_newtab,
         )
 

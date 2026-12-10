@@ -638,7 +638,8 @@ class RemoteServer:
     @property
     def exit_ip(self) -> Optional[str]:
         """The egress address measured at launch (through the proxy, if any)."""
-        return getattr(self._session, "_webrtc_egress_ip", None)
+        exit_ = getattr(self._session, "_exit", None)
+        return exit_.seen if exit_ is not None else None
 
     @property
     def host(self) -> str:
@@ -728,17 +729,14 @@ def _launch_params(session: Any, *, virtual_display: bool, headless: bool,
     hidden display, the prefs, the proxy, the session token and the env."""
     from invisible_core import configure_proxy, prepare_session_geo
     from invisible_core import make_virtual_display
+    from invisible_playwright import _session
     from invisible_playwright._engine import resolve_executable
     from invisible_core.process import SessionToken
 
     geo = prepare_session_geo(session._timezone, session._proxy,
                               session._locale_requested, seed=session.seed,
                               udp_stun_servers=session._udp_stun_servers)
-    session._timezone = geo.timezone
-    session._locale = geo.locale
-    session._webrtc_egress_ip = geo.egress_ip
-    session._geolocation = geo.geolocation_override()
-    session._udp_exit = geo.udp_exit
+    _session.apply_session_geo(session, geo)
     executable = resolve_executable(session._binary_path)
     # The engine is never told `-headless`: the browser always has a real window. `headless=True` puts that window on the hidden
     # display, by the one decision every entry point shares (`_resolve_headless`); `headless=False` keeps the window where the caller

@@ -23,6 +23,7 @@ from invisible_playwright._juggler import remote
 from invisible_playwright._juggler.server import BrowserDispatcher, Server
 from invisible_playwright.async_api import InvisiblePlaywright as AsyncInvisiblePlaywright
 from _browser_census import closes_with_the_test
+from _lab_egress import an_exit
 
 _PKG = pathlib.Path(__file__).resolve().parent.parent / "src" / "invisible_playwright"
 EXIT = (45.0, 9.0)
@@ -30,7 +31,7 @@ EXIT = (45.0, 9.0)
 
 def _geo_of(seed):
     p = declared_position(seed, *EXIT)
-    return SessionGeo("Europe/Rome", "203.0.113.7", p.latitude, p.longitude,
+    return SessionGeo("Europe/Rome", an_exit(v4="203.0.113.7"), p.latitude, p.longitude,
                       decide_session_locale("it-IT"), p.accuracy)
 
 
@@ -38,8 +39,7 @@ def _past_geo(cls, seed=42, geo=None):
     """A session past the geo step of __enter__, without the network."""
     obj = cls(seed=seed, timezone="Europe/Rome", locale="it-IT")
     geo = geo if geo is not None else _geo_of(seed)
-    obj._timezone, obj._locale = geo.timezone, geo.locale
-    obj._geolocation = geo.geolocation_override()
+    _session.apply_session_geo(obj, geo)
     return obj
 
 
@@ -84,7 +84,7 @@ def test_the_context_defaults_carry_the_declared_position(cls):
 @pytest.mark.unit
 @pytest.mark.parametrize("cls", [InvisiblePlaywright, AsyncInvisiblePlaywright])
 def test_when_the_coordinates_are_unavailable_the_defaults_carry_nothing(cls):
-    no_point = SessionGeo("Europe/Rome", "203.0.113.7", locale=decide_session_locale("it-IT"))
+    no_point = SessionGeo("Europe/Rome", an_exit(v4="203.0.113.7"), locale=decide_session_locale("it-IT"))
     session = _past_geo(cls, geo=no_point)
     assert "geolocation" not in session._default_context_kwargs()
 

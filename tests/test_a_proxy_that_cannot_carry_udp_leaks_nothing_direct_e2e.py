@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+import _lab_egress
 import _turn_chain as chain_mod
 from _doh_servers import FakeDoh
 from _host_address import this_host_address
@@ -88,7 +89,7 @@ def test_behind_a_socks5_proxy_that_cannot_carry_the_udp_nothing_is_sent_direct(
     from invisible_core import _geo
     gateway = make()
     try:
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
         found = _gather(lambda: _launch_behind(gateway, binary_path=binary), witness)
         assert declared_udp(gateway.proxy) == declared, "the scenario is not the one it says"
     finally:
@@ -108,7 +109,7 @@ def test_behind_an_http_proxy_nothing_is_sent_direct(monkeypatch, witness):
     doh = FakeDoh({})
     proxy = HttpProxy("http-proxy", doh)
     try:
-        monkeypatch.setattr(_geo, "discover_egress_ip", lambda *a, **k: EXIT)
+        monkeypatch.setattr(_geo, "_http_get", _lab_egress.echoes_of(EXIT))
         found = _gather(lambda: _launch(proxy=proxy.proxy, binary_path=binary), witness)
     finally:
         proxy.close()
@@ -125,7 +126,7 @@ def test_the_control_with_no_proxy_the_witness_hears_the_browser_direct(monkeypa
     if not binary:
         pytest.skip("no patched binary (set STEALTHFOX_E2E_BINARY)")
     from invisible_core import _geo
-    monkeypatch.setattr(_geo, "discover_egress_ip", lambda *a, **k: EXIT)       # the world has no network: nothing to wait for
+    monkeypatch.setattr(_geo, "_http_get", _lab_egress.echoes_of(EXIT))       # the world has no network: nothing to wait for
     _gather(lambda: _launch(binary_path=binary), witness)
     heard = witness.heard()
     assert heard["udp"], "the witness heard no datagram of a browser with no proxy: the laboratory does not see a direct send"
@@ -141,7 +142,7 @@ def test_the_control_behind_a_coherent_gateway_the_witness_hears_the_exit_only(m
     from invisible_core import _geo
     gateway = _gateway(udp="relay")
     try:
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
         _gather(lambda: _launch_behind(gateway, binary_path=binary), witness)
         assert declared_udp(gateway.proxy) == "coherent"
     finally:

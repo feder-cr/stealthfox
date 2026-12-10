@@ -2,7 +2,7 @@
 launch declared, and the sequence of protocols a page reads on each road.
 
 THE CORE MEASURES THE UDP EXIT of a SOCKS5 proxy before it declares it (``invisible_core._udp_exit``): a STUN Binding sent
-through the ASSOCIATE of the proxy to a list of servers, compared with the TCP exit it discovers through the same proxy. Only
+through the ASSOCIATE of the proxy to a list of servers, compared with the TCP exit it measures through the same proxy (``measure_exit``). Only
 ``udp: coherent`` makes the engine send UDP to the relay; ``no`` and ``unmeasured`` are "a router that drops UDP" (HTTP/3
 too). The list of servers is the explicit launch parameter ``udp_stun_servers`` (``"ip:port"``, IPv4 literals), so a hermetic
 test points the measurement at the fake STUN server only its gateway's relay reaches. The caller never declares ``udp``.
@@ -48,24 +48,28 @@ def measure_servers(gateway: Any) -> List[str]:
     return [_literal(entry) for entry in gateway.measure_servers]
 
 
-def egress_by_proxy(*gateways: Any, direct: Optional[str] = None) -> Callable[..., str]:
-    """A replacement for ``invisible_core._geo.discover_egress_ip``: the TCP exit of the proxy it is asked about, which is
-    the one the gateway reports (no local gateway can answer the product's HTTPS question as itself). One gateway or
-    several (a session proxy and a context proxy have each their own); the UDP probe that follows is NOT replaced, it runs
-    through the relay for real. ``direct`` answers the discovery made with no proxy. An unknown proxy fails loudly."""
+def egress_by_proxy(*gateways: Any, direct: Optional[str] = None) -> Callable[..., Any]:
+    """A replacement for ``invisible_core._geo._http_get``, the echo seam of the measurement of the exit: the TCP exit of the proxy a request goes
+    through, which is the one the gateway reports (no local gateway can answer the product's HTTPS question as itself). One gateway or
+    several (a session proxy and a context proxy have each their own); the UDP probe that runs beside the echoes is NOT replaced, it goes
+    through the relay for real. ``direct`` answers a request made with no proxy. An unknown proxy fails loudly. Install it with
+    ``monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))``."""
+    import _lab_egress
+
     exits = {gateway.server: gateway.tcp_exit for gateway in gateways}
 
-    def discover(proxy: Optional[Dict[str, Any]] = None, *_args: Any, **_kwargs: Any) -> str:
-        if not proxy:
+    def echo(url: str, proxies: Optional[Dict[str, Any]] = None, *_args: Any, **_kwargs: Any) -> Any:
+        if not proxies:
             if direct is None:
                 raise AssertionError("the TCP exit was asked with no proxy and the test gave none")
-            return direct
-        server = proxy.get("server") if isinstance(proxy, dict) else None
-        if server not in exits:
-            raise AssertionError("the TCP exit of %r was asked and no gateway of the test owns it: %s" % (server, sorted(exits)))
-        return exits[server]
+            return _lab_egress.answer(url, direct)
+        endpoint = (proxies.get("https") or proxies.get("http") or "").split("://", 1)[-1].rsplit("@", 1)[-1]
+        for server, tcp_exit in exits.items():
+            if server.split("://", 1)[-1].rsplit("@", 1)[-1].rstrip("/") == endpoint:
+                return _lab_egress.answer(url, tcp_exit)
+        raise AssertionError("the TCP exit of %r was asked and no gateway of the test owns it: %s" % (endpoint, sorted(exits)))
 
-    return discover
+    return echo
 
 
 #: What the core rendered into an engine proxy command during the running test, by proxy server: the ``udp`` of every

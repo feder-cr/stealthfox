@@ -70,7 +70,7 @@ def _the_core_is_told_the_exit(monkeypatch, chain):
     # is declared ``coherent`` by measurement and the engine sends the page's UDP to the relay.
     try:
         from invisible_core import _geo
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(chain), raising=False)
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(chain), raising=False)
     except Exception:   # noqa: BLE001
         pass
     try:

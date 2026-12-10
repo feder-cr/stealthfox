@@ -1,7 +1,7 @@
 """A proxy given to a context declares where its UDP leaves from, MEASURED before the command is sent.
 
 The core measures the UDP exit of a SOCKS5 proxy (`invisible_core._udp_exit`: UDP ASSOCIATE, then a STUN Binding request
-with ICE's retransmissions, compared with the TCP exit it discovers through the same proxy) and the answer is the
+with ICE's retransmissions, compared with the exit it measures through the same proxy: ``measure_exit``) and the answer is the
 optional field ``udp`` of ``Browser.setContextProxy``: ``coherent``, ``no`` or ``unmeasured``. Without it the engine
 drops the UDP of every SOCKS5 proxy, so a context that is given its own proxy would never get a server-reflexive
 candidate. The caller never declares it: a ``udp`` key in the dict of a proxy is not read.
@@ -30,6 +30,7 @@ from invisible_playwright import _session
 from invisible_playwright._juggler.server import (BrowserDispatcher, Server, UDP_STUN_PREF,
                                                   session_udp_stun_servers, take_session_motion)
 from _browser_census import closes_with_the_test
+import _lab_egress
 
 pytestmark = pytest.mark.unit
 
@@ -57,9 +58,9 @@ class _Connection(EventListeners):
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    # The fake gateway answers the exit question the way the product asks it (api.ipify.org through socks5h), but
+    # The fake gateway answers the exit question the way the product asks it (an echo by literal through socks5), but
     # these tests are about the measurement, so the TCP exit is the gateway's own declaration.
-    monkeypatch.setattr(_geo, "discover_egress_ip", lambda proxy=None, **kw: EXIT)
+    monkeypatch.setattr(_geo, "_http_get", lambda url, proxies=None, *a, **kw: _lab_egress.answer(url, EXIT))
 
 
 def _apply(options, gateways=(), stun=STUN):
@@ -248,7 +249,8 @@ def test_the_verdict_of_the_geo_step_reaches_the_server_in_the_prefs_and_is_decl
     for verdict in ("coherent", "no", "unmeasured"):
         session = InvisiblePlaywright(seed=7, binary_path="firefox")
         session._timezone, session._locale = "Asia/Tokyo", decide_session_locale("en-US")
-        session._udp_exit = verdict
+        session._exit = _lab_egress.an_exit(verdict=verdict)
+        assert session._exit.udp_verdict == verdict
         prefs = session._build_prefs()
         assert prefs[UDP_EXIT_PREF] == verdict
         assert session_udp_exit(prefs) == verdict
@@ -275,15 +277,19 @@ def test_a_caller_cannot_claim_a_verdict_among_its_own_prefs():
     session = InvisiblePlaywright(seed=7, binary_path="firefox", extra_prefs={UDP_EXIT_PREF: "coherent"})
     session._timezone, session._locale = "Asia/Tokyo", decide_session_locale("en-US")
     assert UDP_EXIT_PREF not in session._build_prefs(), "a verdict nobody measured travelled to the server"
-    session._udp_exit = "no"
+    session._exit = _lab_egress.an_exit(verdict="no")
     assert session._build_prefs()[UDP_EXIT_PREF] == "no"
     assert session_udp_exit({UDP_EXIT_PREF: "yes"}) is None, "a value the core does not declare is not read"
 
 
 def test_every_entry_point_keeps_the_verdict_of_its_geo_step():
+    """The four places that compose a session from a `SessionGeo` hand it to the one helper that keeps the exit (`_session.apply_session_geo`); the
+    verdict that travels to the server is the one the exit derives (`_exit.udp_verdict`)."""
     import importlib
     import inspect
-    for module in ("launcher", "async_api", "_juggler.remote", "_session"):
+    for module in ("launcher", "async_api", "_juggler.remote"):
         source = inspect.getsource(importlib.import_module("invisible_playwright." + module))
-        assert "._udp_exit = " in source and ".udp_exit" in source, module
-
+        assert "_session.apply_session_geo(" in source, module
+    session_source = inspect.getsource(importlib.import_module("invisible_playwright._session"))
+    assert "apply_session_geo(session, geo)" in session_source, "default_session"
+    assert "session._exit = geo.exit" in session_source and "self._exit.udp_verdict" in session_source

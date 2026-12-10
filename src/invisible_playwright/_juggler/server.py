@@ -260,7 +260,7 @@ COMPOSED_PREF = "invisible.server.composed"
 #: a parameter of the Python launch, never a browser declaration. The server keeps it on the browser, so the launch
 #: and every later `new_context(proxy=...)` measure with the SAME list.
 UDP_STUN_PREF = "invisible.server.udp_stun_servers"
-#: THE VERDICT OF THAT MEASUREMENT (`SessionGeo.udp_exit`: `coherent`, `no`, `unmeasured`), made by the launcher's geo step
+#: THE VERDICT OF THAT MEASUREMENT (`SessionGeo.exit.udp_verdict`: `coherent`, `no`, `unmeasured`), made by the launcher's geo step
 #: and handed to this server the same way as the list above: in the prefs, taken out in `op_launch` before the profile is
 #: written. The core keeps no verdict in memory, so this is the only road it travels: `launch_proxy_command` declares what
 #: it is given, and `unmeasured` when it is given none. Not written when nothing was measured (no proxy, or not SOCKS5).

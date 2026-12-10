@@ -44,7 +44,7 @@ from _socks_servers import Socks5TcpOnly, coherent, is_lab_destination
 pytestmark = pytest.mark.unit
 
 PUBLIC_V4 = "8.8.8.8"
-PUBLIC_V6 = "2606:4700:4700::1111"
+PUBLIC_V6 = "2001:4860:4860::8888"   # any public IPv6 address that is not one of the echoes of the core (_socks_servers.EXIT_SERVICES)
 NAME = "detectportal.firefox.com"
 
 #: Address types of a SOCKS5 request (RFC 1928).
