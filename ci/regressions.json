@@ -66,6 +66,17 @@
   "added": "2026-12-08"
  },
  {
+  "test": "tests/test_ci_verdict.py::test_a_consumed_json_seeded_with_retirements_a_release_without_fragments_already_applied_is_green",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the judge was red on a tag judged against a release without fragments: consumed.json seeded with already-applied retirements was compared with main's \"nothing consumed\" (core publish run 48450216238, all tests green)",
+  "fix": "oss-invisible/playwright@c39947acc91623483eb51f5de0d50f74985416f0",
+  "pr": "oss-invisible/playwright#653",
+  "added": "2026-12-10"
+ },
+ {
   "test": "tests/test_an_add_on_redirect_to_its_bundled_resource_loads_the_page_e2e.py::test_an_add_on_redirect_of_an_image_to_its_bundled_resource_loads_the_page",
   "os": [
    "linux",
