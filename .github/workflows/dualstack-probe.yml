@@ -18,6 +18,8 @@ on:
       - 'tests/_dualstack_lab.py'
       - 'tests/_dualstack_dns.py'
       - 'tests/_dualstack_echo.py'
+      - 'tests/_dualstack_trap.py'
+      - 'tests/_dualstack_services.py'
       - 'scripts/dualstack_probe.py'
       - '.github/workflows/dualstack-probe.yml'
 
@@ -32,13 +34,13 @@ concurrency:
 
 jobs:
   # The Ubuntu packages of the Linux job, from Ubuntu's archive once per runner image and list (linux-deps.yml), never by the job: xvfb for the browser's display,
-  # iproute2 for the namespaces, and the libraries Playwright lists for Firefox.
+  # iproute2 for the namespaces, nftables for the NAT and the filters, and the libraries Playwright lists for Firefox.
   linux-deps-dualstack:
     name: linux-deps-dualstack
     uses: ./.github/workflows/linux-deps.yml
     with:
       name: dualstack
-      packages: xvfb iproute2
+      packages: xvfb iproute2 nftables
       playwright_wrapper_ref: ${{ github.sha }}
 
   probe-linux:

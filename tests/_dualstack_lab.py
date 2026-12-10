@@ -2,7 +2,8 @@
 
 One plan, here. The DNS server (``_dualstack_dns.py``), the echo server (``_dualstack_echo.py``) and the probe (``scripts/dualstack_probe.py``) read the addresses, the names, the
 ports and the clients from this module and keep no copy. No address is written out as text in this repository: the plan builds its addresses from numbers (``v4``, ``v6``), as
-``scripts/ci_lab_geoip.py`` does. The addresses are in the documentation ranges, so nothing of the lab is routable.
+``scripts/ci_lab_geoip.py`` does. The sites, the DNS and the services are in the documentation ranges; the exits of the homes are public (the core accepts only public exits, and our engine refuses the documentation
+IPv6 range as a prefix): IPv4 networks of ``scripts/ci_lab_geoip.py`` NETWORKS, IPv6 prefixes in 3000::/5 (its NETWORKS6), read from that script.
 
 WHAT THE LAB IS. A browser reads three facts about the network before it asks for an IPv6 address (netwerk/dns/GetAddrInfo.cpp: ``SkipIPv6DNSLookup`` asks
 ``nsINetworkLinkService::HasNonLocalIPv6Address``):
@@ -14,14 +15,18 @@ WHAT THE LAB IS. A browser reads three facts about the network before it asks fo
   address added to the runner's own adapter took the runner off the network (wrapper ci/required-suites.json, runs 43314251547 and 43334169682), and the software loopback takes no
   address, so the lab is one Microsoft KM-TEST Loopback adapter made with devcon.
 
-THE NAMESPACES (Linux). ``ds-srv`` holds the sites and the DNS on a dummy interface and forwards nothing; ``ds-cli4`` (IPv4 only), ``ds-cli6`` (IPv6 only) and ``ds-cli46`` (both)
-each have a veth to it. ``/etc/netns/<ns>/resolv.conf`` and ``nsswitch.conf`` (``hosts: files dns``) are read by ``ip netns exec``, so the resolver of the host never answers in place of the lab.
+THE NAMESPACES (Linux), the topology of ``LinuxLab``. ``ds-srv`` holds the sites, the DNS and the services on a dummy interface and forwards nothing. A home is a router and its client:
+``ds-rt4``/``ds-cli4`` (IPv4 only, NAT44), ``ds-rt46``/``ds-cli46`` (dual stack: NAT44 and IPv6 routed without NAT) and ``ds-rt46u``/``ds-cli46u`` (as the last, and the router drops every
+forwarded UDP datagram except those to port 53 of the lab's DNS); ``ds-cli6`` (IPv6 only) is linked to the server without a router. ``ds-px`` is the namespace of the proxies (public WAN, forwarding
+off) and ``ds-clipx`` the browser behind a proxy: its default routes lead to ``ds-px``, which forwards nothing, and its resolver is a trap (``_dualstack_trap.py``). ``/etc/netns/<ns>/resolv.conf``
+and ``nsswitch.conf`` (``hosts: files dns``) are read by ``ip netns exec``, so the resolver of the host never answers in place of the lab.
 
 Everything here that starts a process closes it with its whole tree (``kill_tree``).
 """
 from __future__ import annotations
 
 import glob
+import importlib.util
 import ipaddress
 import json
 import os
@@ -33,6 +38,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -41,6 +47,7 @@ from _waits import wait_until
 HERE = Path(__file__).resolve().parent
 DNS_SCRIPT = HERE / "_dualstack_dns.py"
 ECHO_SCRIPT = HERE / "_dualstack_echo.py"
+TRAP_SCRIPT = HERE / "_dualstack_trap.py"
 
 #: What a server prints, alone on a line, once its sockets are bound and it is listening: the probe waits for this line, never for a time.
 READY_LINE = "READY"
@@ -93,19 +100,82 @@ ZONE_RECORDS: Dict[str, Dict[str, List[str]]] = {
 ZONE_SUFFIX = ".test"
 
 
+class LabError(RuntimeError):
+    """The lab could not be built, or a step of it failed: the probe could not measure."""
+
+
 @dataclass(frozen=True)
 class Leg:
-    """One family of one client: its own address, its gateway (the address of the server's end of the veth) and the prefix length."""
+    """One family of one client: its own address, its gateway and the prefix length. For a client the gateway is the address of its router on the LAN (or of the server, when it has no
+    router); for the WAN leg of a router ``client`` is the router's own address and ``gateway`` the server's end of the link."""
     client: str
     gateway: str
     prefix: int
 
 
+@lru_cache(maxsize=None)
+def _geoip_tables() -> Tuple[Dict[str, Tuple[Any, ...]], Dict[str, Tuple[Any, ...]]]:
+    """``(NETWORKS, NETWORKS6)`` of scripts/ci_lab_geoip.py: the one table of the lab's public networks (the core accepts only public exits, and the GeoIP database of every leg is made from
+    it), read from the script itself so that no network is written twice."""
+    spec = importlib.util.spec_from_file_location("ci_lab_geoip_of_the_lab", HERE.parent / "scripts" / "ci_lab_geoip.py")
+    if spec is None or spec.loader is None:
+        raise LabError("scripts/ci_lab_geoip.py cannot be loaded from %s" % HERE.parent)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.NETWORKS, module.NETWORKS6
+
+
+def _network_of(country: str, version: int) -> Any:
+    table = _geoip_tables()[0 if version == 4 else 1]
+    found = [ipaddress.ip_network(cidr) for cidr, row in table.items() if row[0] == country]
+    if len(found) != 1:
+        raise LabError("the GeoIP table of scripts/ci_lab_geoip.py has %d IPv%d networks for %s, the plan needs exactly one" % (len(found), version, country))
+    return found[0]
+
+
+def wan4(country: str) -> Leg:
+    """The IPv4 WAN link of a router whose exit is the network of ``country``: the router is the .5 of the /24 (as the tests of the GeoIP database look it up), the server the .1."""
+    base = int(_network_of(country, 4).network_address)
+    return Leg(str(ipaddress.IPv4Address(base + 5)), str(ipaddress.IPv4Address(base + 1)), 24)
+
+
+def lan6(country: str) -> Leg:
+    """The first /64 of the /48 of ``country`` (3000::/5, scripts/ci_lab_geoip.py NETWORKS6): the client is ::2, its gateway ::1."""
+    base = int(_network_of(country, 6).network_address)
+    return Leg(str(ipaddress.IPv6Address(base + 2)), str(ipaddress.IPv6Address(base + 1)), 64)
+
+
+def link6(country: str) -> Leg:
+    """The second /64 of the /48 of ``country``: the IPv6 WAN link of a router (the router ::2, the server ::1). The LAN prefix is routed through it, without NAT."""
+    base = int(_network_of(country, 6).network_address) + (1 << 64)
+    return Leg(str(ipaddress.IPv6Address(base + 2)), str(ipaddress.IPv6Address(base + 1)), 64)
+
+
+@dataclass(frozen=True)
+class Router:
+    """A router namespace of a home (or the namespace of the proxies, which forwards nothing). ``wan4`` and ``wan6`` are its links to the server namespace (None: none of that family)."""
+    label: str
+    wan4: Optional[Leg]
+    wan6: Optional[Leg]
+    forwards: bool = True
+    nat44: bool = False
+    drops_udp: bool = False
+
+    @property
+    def ns(self) -> str:
+        return NS_PREFIX + self.label
+
+
 @dataclass(frozen=True)
 class Client:
+    """A client namespace: its LAN legs (``v4``, ``v6``), the router it sits behind (None: linked to the server directly), whether it has a direct road out (``direct``: False for the
+    browser that is meant to reach the world only through a proxy), and the resolver its resolv.conf names (None: the lab's DNS of each family it has)."""
     label: str
     v4: Optional[Leg]
     v6: Optional[Leg]
+    router: Optional[str] = None
+    direct: bool = True
+    resolver: Optional[Tuple[str, ...]] = None
 
     @property
     def ns(self) -> str:
@@ -113,22 +183,61 @@ class Client:
 
     @property
     def families(self) -> Tuple[int, ...]:
+        """The families of its LAN legs."""
         return tuple(f for f, leg in ((4, self.v4), (6, self.v6)) if leg is not None)
 
     @property
+    def reach(self) -> Tuple[int, ...]:
+        """The families over which it reaches the sites: its own, or none when it has no direct road."""
+        return self.families if self.direct else ()
+
+    @property
     def nameservers(self) -> Tuple[str, ...]:
-        """What the namespace's resolv.conf names, the lab's DNS of each family the client has (IPv4 first)."""
+        """What the namespace's resolv.conf names: the resolver of the plan, or the lab's DNS of each family the client has (IPv4 first)."""
+        if self.resolver is not None:
+            return self.resolver
         return tuple(a for a, leg in ((DNS4, self.v4), (DNS6, self.v6)) if leg is not None)
 
+    @property
+    def seen(self) -> Tuple[str, ...]:
+        """The source addresses a server sees of this client: its own IPv6 address, and its IPv4 address (the router's WAN address when the router translates it)."""
+        out: List[str] = []
+        if self.v4 is not None:
+            home = router(self.router) if self.router else None
+            out.append(home.wan4.client if home is not None and home.nat44 and home.wan4 is not None else self.v4.client)
+        if self.v6 is not None:
+            out.append(self.v6.client)
+        return tuple(out)
 
-#: THE table of the clients (the one place their addresses are written; a later piece changes them here).
+
+#: THE table of the routers: each one's links to the server. Exits are public: the IPv4 network is the one of ``scripts/ci_lab_geoip.py`` NETWORKS for the country named, the IPv6 prefix
+#: one of its NETWORKS6 (3000::/5, see there). A home's IPv4 and IPv6 exits are in different countries on purpose.
+ROUTERS: Tuple[Router, ...] = (
+    Router("rt4", wan4("JP"), None, nat44=True),
+    Router("rt46", wan4("DE"), link6("PT"), nat44=True),
+    Router("rt46u", wan4("IN"), link6("ES"), nat44=True, drops_udp=True),
+    Router("px", wan4("BR"), lan6("KR"), forwards=False),
+)
+
+#: The LAN of the proxies (the namespace of the proxies is the gateway of ``clipx``): where the proxies listen and where the DNS trap listens.
+PROXY_LAN4 = v4(192, 168, 200, 1)
+PROXY_LAN6 = v6(0x3000, 0x651, 0xC, 0, 0, 0, 0, 1)
+
+#: THE table of the clients (the one place their addresses are written). Homes: ``cli4`` (IPv4 only, NAT44), ``cli46`` (dual stack: NAT44 and IPv6 routed without NAT), ``cli46u`` (as cli46,
+#: and the router drops every forwarded UDP datagram except those to port 53 of the lab's DNS), ``cli6`` (IPv6 only, linked to the server without a router), ``clipx`` (the browser behind a
+#: proxy: its default routes lead to the proxies' namespace, which forwards nothing, and its resolver is a trap that records every query and refuses it).
 CLIENTS: Tuple[Client, ...] = (
-    Client("cli4", Leg(v4(198, 51, 100, 2), v4(198, 51, 100, 1), 30), None),
-    Client("cli6", None, Leg(v6(0x2001, 0xDB8, 0x651, 6, 0, 0, 0, 2), v6(0x2001, 0xDB8, 0x651, 6, 0, 0, 0, 1), 64)),
-    Client("cli46", Leg(v4(198, 51, 100, 6), v4(198, 51, 100, 5), 30), Leg(v6(0x2001, 0xDB8, 0x651, 0x46, 0, 0, 0, 2), v6(0x2001, 0xDB8, 0x651, 0x46, 0, 0, 0, 1), 64)),
+    Client("cli4", Leg(v4(192, 168, 4, 2), v4(192, 168, 4, 1), 24), None, router="rt4"),
+    Client("cli6", None, lan6("CA")),
+    Client("cli46", Leg(v4(192, 168, 46, 2), v4(192, 168, 46, 1), 24), lan6("PT"), router="rt46"),
+    Client("cli46u", Leg(v4(192, 168, 47, 2), v4(192, 168, 47, 1), 24), lan6("ES"), router="rt46u"),
+    Client("clipx", Leg(v4(192, 168, 200, 2), PROXY_LAN4, 24), Leg(v6(0x3000, 0x651, 0xC, 0, 0, 0, 0, 2), PROXY_LAN6, 64), router="px", direct=False,
+           resolver=(PROXY_LAN4, PROXY_LAN6)),
 )
 DUAL_STACK = "cli46"
 LABEL_ON_WINDOWS = "windows"
+#: The client whose resolver is the trap.
+PROXY_CLIENT = "clipx"
 
 
 def client(label: str) -> Client:
@@ -138,8 +247,16 @@ def client(label: str) -> Client:
     raise KeyError("no client %r in the plan (%s)" % (label, ", ".join(c.label for c in CLIENTS)))
 
 
+def router(label: Optional[str]) -> Router:
+    for r in ROUTERS:
+        if r.label == label:
+            return r
+    raise KeyError("no router %r in the plan (%s)" % (label, ", ".join(r.label for r in ROUTERS)))
+
+
 def client_of_source(address: str) -> str:
-    """The label of the client whose own address is ``address`` (a source address seen by a server), ``unknown`` for any other. A zone id and an IPv4-mapped form are read through."""
+    """The label of the client a server sees at ``address`` (a source address; ``Client.seen``: the router's WAN address for a home with NAT44), ``unknown`` for any other. A zone id and an
+    IPv4-mapped form are read through."""
     text = address.split("%", 1)[0]
     try:
         parsed = ipaddress.ip_address(text)
@@ -148,9 +265,8 @@ def client_of_source(address: str) -> str:
     if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
         parsed = parsed.ipv4_mapped
     for c in CLIENTS:
-        for leg in (c.v4, c.v6):
-            if leg is not None and ipaddress.ip_address(leg.client) == parsed:
-                return c.label
+        if any(ipaddress.ip_address(seen) == parsed for seen in c.seen):
+            return c.label
     return "unknown"
 
 
@@ -191,10 +307,6 @@ def expected(families: Sequence[int], key: str) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- processes
-
-class LabError(RuntimeError):
-    """The lab could not be built, or a step of it failed: the probe could not measure."""
-
 
 def run(argv: Sequence[str], check: bool = True, timeout: float = 120.0) -> "subprocess.CompletedProcess[str]":
     """A command, its output captured. ``check``: a failure raises ``LabError`` with the command and what it said."""
@@ -292,6 +404,35 @@ def echo_argv(log: Path, ports_file: Path) -> List[str]:
     return [sys.executable, str(ECHO_SCRIPT), "serve", "--log", str(log), "--ports-file", str(ports_file)]
 
 
+def held_addresses() -> List[Tuple[int, str]]:
+    """``(family, address)`` of the services (``_dualstack_services.addresses_to_hold``): what the server namespace and the Windows adapter hold besides the sites and the DNS. A services module
+    that cannot be read, or a core that asks an echo host it has no family for, is a lab that cannot be built (``LabError``), never a crash of the probe."""
+    try:
+        import _dualstack_services as services
+
+        return services.addresses_to_hold()
+    except (ImportError, AttributeError, ValueError, RuntimeError) as failure:
+        raise LabError("the addresses of the services: %s: %s" % (type(failure).__name__, failure)) from failure
+
+
+def echo_host_names() -> List[str]:
+    """The hosts the core asks where it leaves from (``_dualstack_services.echo_hosts``), sorted; ``LabError`` when they cannot be read."""
+    try:
+        import _dualstack_services as services
+
+        return sorted(services.echo_hosts()[0])
+    except (ImportError, AttributeError, ValueError, RuntimeError) as failure:
+        raise LabError("the echo hosts of the core: %s: %s" % (type(failure).__name__, failure)) from failure
+
+
+def trap_argv(namespace: str, log: Path) -> List[str]:
+    """The DNS trap of the proxies' namespace: it listens on the LAN addresses of the proxies, records every query that arrives (a leak of the system resolver) and refuses it."""
+    argv = [sys.executable, str(TRAP_SCRIPT), "serve", "--ns", namespace, "--log", str(log), "--port", str(DNS_PORT)]
+    for address in (PROXY_LAN4, PROXY_LAN6):
+        argv += ["--bind", address]
+    return argv
+
+
 def read_echo_port(ports_file: Path) -> int:
     """The port the echo server got, from the file it wrote before it printed ``READY``."""
     try:
@@ -302,13 +443,33 @@ def read_echo_port(ports_file: Path) -> int:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- Linux
 
+def firewall_tool() -> str:
+    """The tool that makes NAT and filters: nft when it is installed, otherwise iptables (and ip6tables). Neither is an error of the lab: it cannot be built."""
+    if shutil.which("nft"):
+        return "nft"
+    if shutil.which("iptables") and shutil.which("ip6tables"):
+        return "iptables"
+    raise LabError("neither nft nor iptables and ip6tables is installed: the homes' NAT44 and the UDP filter cannot be made")
+
+
 class LinuxLab:
-    """The namespaces, veths, routes, neighbours and resolver files of the plan. Needs root and iproute2. ``teardown`` removes everything with the prefix ``ds-``, whatever state a failed build left."""
+    """The namespaces, veths, routes, neighbours, NAT, filters and resolver files of the plan. Needs root and iproute2 (and nft or iptables). ``teardown`` removes everything with the
+    prefix ``ds-``, whatever state a failed build left.
+
+    THE TOPOLOGY. ``ds-srv`` holds the sites, the DNS and the addresses of the services on a dummy interface, forwards nothing, and has a link to each router and to ``ds-cli6``.
+    A home is a router namespace (``ds-rt4``, ``ds-rt46``, ``ds-rt46u``) with its client behind it: the router forwards, translates IPv4 (NAT44, masquerade on its WAN) and routes the
+    client's IPv6 prefix without translation; ``ds-rt46u`` also drops every forwarded UDP datagram except those to port 53 of the lab's DNS. ``ds-px`` is the namespace of the proxies:
+    public WAN links to the server, forwarding OFF, a LAN to ``ds-clipx`` whose default routes lead to it, so a direct connection of that client cannot succeed. Every gateway has a PERMANENT
+    neighbour entry in the namespace that uses it, so the browser sees its routes at start-up."""
 
     ETC = Path("/etc/netns")
 
     def __init__(self) -> None:
-        self.forwarding: Dict[str, str] = {}
+        self.forwarding: Dict[str, Dict[str, str]] = {}
+        self.firewall = ""
+        self.fast_reject = False
+        self._links = 0
+        self._neighbours: List[Tuple[str, str, str, str, str]] = []
 
     @staticmethod
     def ip(*args: str, ns: Optional[str] = None, check: bool = True) -> "subprocess.CompletedProcess[str]":
@@ -330,58 +491,149 @@ class LinuxLab:
         info = json.loads(self.ip("-j", "link", "show", "dev", device, ns=ns).stdout)
         return info[0]["address"]
 
+    def namespaces(self) -> List[str]:
+        return [SERVER_NS] + [r.ns for r in ROUTERS] + [c.ns for c in CLIENTS]
+
+    # ------------------------------------------------------------------------------------------------------------------------------------ building blocks
+
+    def link(self, ns_a: str, dev_a: str, ns_b: str, dev_b: str) -> None:
+        """A veth pair, one end in each namespace under its name, both up."""
+        self._links += 1
+        first, second = "ta%d" % self._links, "tb%d" % self._links
+        self.ip("link", "add", first, "type", "veth", "peer", "name", second)
+        for temporary, ns, device in ((first, ns_a, dev_a), (second, ns_b, dev_b)):
+            self.ip("link", "set", temporary, "netns", ns)
+            self.ip("link", "set", temporary, "name", device, ns=ns)
+            self.sysctl(ns, "net.ipv6.conf.%s.accept_ra=0" % device)
+            self.ip("link", "set", device, "up", ns=ns)
+
+    def add_address(self, ns: str, device: str, address: str, prefix: int) -> None:
+        self.ip("addr", "add", "%s/%d" % (address, prefix), "dev", device, *(["nodad"] if ":" in address else []), ns=ns)
+
+    def default_route(self, ns: str, device: str, gateway: str) -> None:
+        self.ip(*(["-6"] if ":" in gateway else []), "route", "add", "default", "via", gateway, "dev", device, ns=ns)
+
+    def gateway_is(self, ns: str, device: str, gateway: str, peer_ns: str, peer_device: str) -> None:
+        """Remember that ``ns`` reaches ``gateway`` through ``device``, whose other end is ``peer_device`` of ``peer_ns``: ``permanent_neighbours`` writes the entry once every link exists."""
+        self._neighbours.append((ns, device, gateway, peer_ns, peer_device))
+
+    def permanent_neighbours(self) -> None:
+        for ns, device, gateway, peer_ns, peer_device in self._neighbours:
+            self.ip(*(["-6"] if ":" in gateway else []), "neigh", "replace", gateway, "lladdr", self.mac(peer_ns, peer_device), "dev", device, "nud", "permanent", ns=ns)
+
+    # ------------------------------------------------------------------------------------------------------------------------------------ the build
+
     def build(self) -> None:
         if not sys.platform.startswith("linux") or os.geteuid() != 0:
             raise LabError("the Linux lab needs root on Linux (ip netns): running as uid %s on %s" % (getattr(os, "geteuid", lambda: "?")(), sys.platform))
         if shutil.which("ip") is None:
             raise LabError("iproute2 (the ip command) is not installed")
+        self.firewall = firewall_tool()
         self.teardown()
-        namespaces = [SERVER_NS] + [c.ns for c in CLIENTS]
-        for ns in namespaces:
+        for ns in self.namespaces():
             self.ip("netns", "add", ns)
             self.ip("link", "set", "lo", "up", ns=ns)
             self.sysctl(ns, "net.ipv6.conf.default.accept_ra=0")
-        # The server: the sites and the DNS on a dummy interface; nothing is forwarded.
+        self._server()
+        for r in ROUTERS:
+            self._router(r)
+        for c in CLIENTS:
+            self._client(c)
+        self.permanent_neighbours()
+        for r in ROUTERS:
+            self._firewall(r)
+        for c in CLIENTS:
+            self._resolver_files(c.ns, c.nameservers)
+        self._resolver_files(router("px").ns, (DNS4, DNS6))
+        self.forwarding = {ns: {"ipv4": self.sysctl_read(ns, "net.ipv4.ip_forward"), "ipv6": self.sysctl_read(ns, "net.ipv6.conf.all.forwarding")} for ns in self.namespaces()}
+        for ns, seen in self.forwarding.items():
+            routes = ns in [r.ns for r in ROUTERS if r.forwards]
+            if seen != ({"ipv4": "1", "ipv6": "1"} if routes else {"ipv4": "0", "ipv6": "0"}):
+                raise LabError("%s forwards as %r: only the routers of the homes forward, every other namespace (the server, the proxies, the clients) must not" % (ns, seen))
+
+    def _server(self) -> None:
+        """The server: the sites, the DNS and the addresses of the services on a dummy interface; nothing is forwarded."""
         self.sysctl(SERVER_NS, "net.ipv4.ip_forward=0")
         self.sysctl(SERVER_NS, "net.ipv6.conf.all.forwarding=0")
         self.ip("link", "add", "lab0", "type", "dummy", ns=SERVER_NS)
         self.ip("link", "set", "lab0", "up", ns=SERVER_NS)
         for address in (SITE4, DNS4):
-            self.ip("addr", "add", address + "/32", "dev", "lab0", ns=SERVER_NS)
+            self.add_address(SERVER_NS, "lab0", address, 32)
         for address in (SITE6, DNS6):
-            self.ip("addr", "add", address + "/128", "dev", "lab0", "nodad", ns=SERVER_NS)
-        for c in CLIENTS:
-            self._client(c)
-        self.forwarding = {"ipv4": self.sysctl_read(SERVER_NS, "net.ipv4.ip_forward"), "ipv6": self.sysctl_read(SERVER_NS, "net.ipv6.conf.all.forwarding")}
-        if self.forwarding != {"ipv4": "0", "ipv6": "0"}:
-            raise LabError("the server namespace forwards (%r): the lab must not route between its clients and anything else" % self.forwarding)
+            self.add_address(SERVER_NS, "lab0", address, 128)
+        for family, address in held_addresses():
+            self.add_address(SERVER_NS, "lab0", address, 32 if family == 4 else 128)
+
+    def _router(self, r: Router) -> None:
+        """The WAN of a router: a link to the server with its public addresses, the router's default routes through the server's end."""
+        device = "s-" + r.label
+        self.link(SERVER_NS, device, r.ns, "wan0")
+        for leg in (r.wan4, r.wan6):
+            if leg is None:
+                continue
+            self.add_address(SERVER_NS, device, leg.gateway, leg.prefix)
+            self.add_address(r.ns, "wan0", leg.client, leg.prefix)
+            self.default_route(r.ns, "wan0", leg.gateway)
+            self.gateway_is(r.ns, "wan0", leg.gateway, SERVER_NS, device)
+        if r.forwards:
+            self.sysctl(r.ns, "net.ipv4.ip_forward=1")
+            self.sysctl(r.ns, "net.ipv6.conf.all.forwarding=1")
 
     def _client(self, c: Client) -> None:
-        server_end, client_end = "veth-" + c.label, "eth0"
-        temporary = "vc-" + c.label
-        self.ip("link", "add", server_end, "type", "veth", "peer", "name", temporary)
-        self.ip("link", "set", server_end, "netns", SERVER_NS)
-        self.ip("link", "set", temporary, "netns", c.ns)
-        self.ip("link", "set", temporary, "name", client_end, ns=c.ns)
-        self.sysctl(SERVER_NS, "net.ipv6.conf.%s.accept_ra=0" % server_end)
-        self.sysctl(c.ns, "net.ipv6.conf.%s.accept_ra=0" % client_end)
-        for ns, device in ((SERVER_NS, server_end), (c.ns, client_end)):
-            self.ip("link", "set", device, "up", ns=ns)
-        server_mac = self.mac(SERVER_NS, server_end)
+        """A client: its link to its router (or to the server), its addresses and default routes; the server's route back to its IPv6 prefix through the router's WAN."""
+        home = router(c.router) if c.router else None
+        near_ns, near_device = (home.ns, "lan0") if home is not None else (SERVER_NS, "s-" + c.label)
+        self.link(near_ns, near_device, c.ns, "eth0")
         for leg in (c.v4, c.v6):
             if leg is None:
                 continue
-            extra = ["nodad"] if ":" in leg.client else []
-            self.ip("addr", "add", "%s/%d" % (leg.gateway, leg.prefix), "dev", server_end, *extra, ns=SERVER_NS)
-            self.ip("addr", "add", "%s/%d" % (leg.client, leg.prefix), "dev", client_end, *extra, ns=c.ns)
-            self.ip("route", "add", "default", "via", leg.gateway, "dev", client_end, ns=c.ns)
-            self.ip("neigh", "replace", leg.gateway, "lladdr", server_mac, "dev", client_end, "nud", "permanent", ns=c.ns)
-        self._resolver_files(c)
+            self.add_address(near_ns, near_device, leg.gateway, leg.prefix)
+            self.add_address(c.ns, "eth0", leg.client, leg.prefix)
+            self.default_route(c.ns, "eth0", leg.gateway)
+            self.gateway_is(c.ns, "eth0", leg.gateway, near_ns, near_device)
+        if home is not None and home.wan6 is not None and c.v6 is not None and home.forwards:
+            prefix = ipaddress.ip_interface("%s/%d" % (c.v6.client, c.v6.prefix)).network
+            self.ip("-6", "route", "add", str(prefix), "via", home.wan6.client, "dev", "s-" + home.label, ns=SERVER_NS)
+            self.gateway_is(SERVER_NS, "s-" + home.label, home.wan6.client, home.ns, "wan0")
 
-    def _resolver_files(self, c: Client) -> None:
-        folder = self.ETC / c.ns
+    # ------------------------------------------------------------------------------------------------------------------------------------ NAT and filters
+
+    def _tool(self, ns: str, *argv: str) -> None:
+        run(["ip", "netns", "exec", ns] + list(argv))
+
+    def _firewall(self, r: Router) -> None:
+        nft = self.firewall == "nft"
+        if r.nat44:
+            if nft:
+                self._tool(r.ns, "nft", "add", "table", "ip", "dsnat")
+                self._tool(r.ns, "nft", "add", "chain", "ip", "dsnat", "post", "{ type nat hook postrouting priority 100 ; }")
+                self._tool(r.ns, "nft", "add", "rule", "ip", "dsnat", "post", "oifname", "wan0", "masquerade")
+            else:
+                self._tool(r.ns, "iptables", "-w", "-t", "nat", "-A", "POSTROUTING", "-o", "wan0", "-j", "MASQUERADE")
+        if r.drops_udp:
+            # What came back for something that was let out passes; the DNS of the lab (port 53, over UDP) is let out; every other forwarded UDP datagram is dropped.
+            if nft:
+                self._tool(r.ns, "nft", "add", "table", "inet", "dsfilter")
+                self._tool(r.ns, "nft", "add", "chain", "inet", "dsfilter", "forward", "{ type filter hook forward priority 0 ; policy accept ; }")
+                for rule in (["ct", "state", "established,related", "accept"], ["ip", "daddr", DNS4, "udp", "dport", str(DNS_PORT), "accept"],
+                             ["ip6", "daddr", DNS6, "udp", "dport", str(DNS_PORT), "accept"], ["meta", "l4proto", "udp", "drop"]):
+                    self._tool(r.ns, "nft", "add", "rule", "inet", "dsfilter", "forward", *rule)
+            else:
+                for tool, dns in (("iptables", DNS4), ("ip6tables", DNS6)):
+                    self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+                    self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-p", "udp", "-d", dns, "--dport", str(DNS_PORT), "-j", "ACCEPT")
+                    self._tool(r.ns, tool, "-w", "-A", "FORWARD", "-p", "udp", "-j", "DROP")
+        if not r.forwards and nft:
+            # The proxies' namespace forwards nothing, so a direct connection of its client gets no answer; a refusal at the entrance makes the browser's error immediate instead of a timeout.
+            self._tool(r.ns, "nft", "add", "table", "inet", "dsreject")
+            self._tool(r.ns, "nft", "add", "chain", "inet", "dsreject", "entrance", "{ type filter hook prerouting priority -300 ; }")
+            self._tool(r.ns, "nft", "add", "rule", "inet", "dsreject", "entrance", "iifname", "lan0", "fib", "daddr", "type", "unicast", "reject")
+            self.fast_reject = True
+
+    def _resolver_files(self, ns: str, nameservers: Sequence[str]) -> None:
+        folder = self.ETC / ns
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "resolv.conf").write_text("".join("nameserver %s\n" % a for a in c.nameservers), encoding="utf-8")
+        (folder / "resolv.conf").write_text("".join("nameserver %s\n" % a for a in nameservers), encoding="utf-8")
         # The host's own nsswitch.conf with its hosts line replaced: the other databases (passwd, group) stay as the host has them.
         host = Path("/etc/nsswitch.conf")
         lines = host.read_text(encoding="utf-8").splitlines() if host.is_file() else []
@@ -389,15 +641,18 @@ class LinuxLab:
         (folder / "nsswitch.conf").write_text("\n".join(kept + ["hosts: files dns", ""]), encoding="utf-8")
 
     def describe(self) -> Dict[str, Any]:
-        """What the network looks like from each client, for the record: routes, neighbours and addresses as ``ip`` prints them."""
-        out: Dict[str, Any] = {"forwarding": self.forwarding}
-        for c in CLIENTS:
-            out[c.label] = {
-                "addr": run(["ip", "-n", c.ns, "addr", "show", "dev", "eth0"], check=False).stdout,
-                "route4": run(["ip", "-n", c.ns, "route", "show"], check=False).stdout,
-                "route6": run(["ip", "-n", c.ns, "-6", "route", "show"], check=False).stdout,
-                "neigh": run(["ip", "-n", c.ns, "neigh", "show"], check=False).stdout,
-                "resolv.conf": (self.ETC / c.ns / "resolv.conf").read_text(encoding="utf-8") if (self.ETC / c.ns / "resolv.conf").is_file() else "",
+        """What the network looks like from each namespace, for the record: addresses, routes, neighbours, forwarding, and the NAT and filter rules as the tool prints them."""
+        out: Dict[str, Any] = {"firewall": self.firewall, "fast_reject_of_the_proxies": self.fast_reject, "forwarding": self.forwarding}
+        for ns in self.namespaces():
+            rules = run(["ip", "netns", "exec", ns, "nft", "list", "ruleset"] if self.firewall == "nft" else ["ip", "netns", "exec", ns, "iptables-save"], check=False).stdout
+            folder = self.ETC / ns
+            out[ns] = {
+                "addr": run(["ip", "-n", ns, "addr", "show"], check=False).stdout,
+                "route4": run(["ip", "-n", ns, "route", "show"], check=False).stdout,
+                "route6": run(["ip", "-n", ns, "-6", "route", "show"], check=False).stdout,
+                "neigh": run(["ip", "-n", ns, "neigh", "show"], check=False).stdout,
+                "rules": rules,
+                "resolv.conf": (folder / "resolv.conf").read_text(encoding="utf-8") if (folder / "resolv.conf").is_file() else "",
             }
         return out
 
@@ -434,6 +689,37 @@ def find_devcon() -> Optional[str]:
         if found:
             return found[-1]
     return None
+
+
+#: What the Windows lab does not make, and why: configuration -> (why, what that costs). The probe and the tests of the matrix read it to say "not here" with the reason, never to skip silently.
+WINDOWS_WHY_OS: Dict[str, Tuple[str, str]] = {
+    "direct IPv6 only": (
+        "The runner's own IPv4 stays: an address added to the runner's adapter took it off the network (ci/required-suites.json, runs 43314251547 and 43334169682), and removing its IPv4 "
+        "would do the same. The software loopback takes no address, so the only adapter the lab can own is the loopback adapter, and the runner keeps its own road beside it.",
+        "No Windows leg proves a client that has no IPv4 at all; the Linux leg (ds-cli6) is the only one."),
+    "home with NAT44": (
+        "There are no network namespaces: every connection of the lab is local, on the one adapter, so no router stands between the browser and the sites and no address is translated.",
+        "The echo sees the address the browser chose, never a translated one; the NAT44 behaviour is proved on Linux only."),
+    "dual-stack network that filters UDP": (
+        "No namespaces and no router to drop a forwarded datagram: a local connection is never forwarded, and a host firewall rule on the one adapter would also cut the lab's own DNS.",
+        "The cells that need UDP dropped are Linux only."),
+    "browser with a proxy and no direct road": (
+        "The browser shares the one adapter with the sites, so it has a direct road to everything the adapter holds; there is no namespace whose routes lead only to the proxies.",
+        "A leak past the proxy cannot be measured by a missing road on Windows; the Linux leg (ds-clipx) measures it."),
+}
+
+
+def windows_addresses() -> List[Tuple[str, int]]:
+    """Every address of the Windows adapter, with its prefix length: the sites and the DNS, the addresses of the services (``_dualstack_services.addresses_to_hold``), the dual-stack home's
+    own addresses (its LAN legs, with their prefix) and the exit of its router (the public IPv4 address its NAT44 would show). The lab's addresses are hosts (/32, /128)."""
+    out: List[Tuple[str, int]] = [(SITE4, 32), (DNS4, 32), (SITE6, 128), (DNS6, 128)]
+    out += [(address, 32 if family == 4 else 128) for family, address in held_addresses()]
+    home = client(DUAL_STACK)
+    out += [(leg.client, leg.prefix) for leg in (home.v4, home.v6) if leg is not None]
+    wan = router(home.router).wan4
+    if wan is not None:
+        out.append((wan.client, 32))
+    return list(dict.fromkeys(out))
 
 
 class WindowsLab:
@@ -492,12 +778,7 @@ class WindowsLab:
             raise LabError("the adapter %r did not come up in %.0f s (last: %r)" % (ADAPTER_DESCRIPTION, seconds, seen[-1] if seen else ""))
 
     def _addresses(self, seconds: float = 120.0) -> None:
-        site = client(DUAL_STACK)
-        wanted = [(SITE4, 24), (DNS4, 24), (SITE6, 64), (DNS6, 64)]
-        if site.v6 is not None:
-            wanted.append((site.v6.client, site.v6.prefix))
-        if site.v4 is not None:
-            wanted.append((site.v4.client, 24))
+        wanted = windows_addresses()
         lines = ["Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv4 -Dhcp Disabled -DadTransmits 0" % ADAPTER_ALIAS,
                  "Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv6 -DadTransmits 0 -RouterDiscovery Disabled" % ADAPTER_ALIAS]
         for address, prefix in wanted:
@@ -518,8 +799,9 @@ class WindowsLab:
             raise LabError("the addresses of the adapter were not all preferred in %.0f s (last: %s)" % (seconds, state[-1] if state else ""))
 
     def _nrpt(self) -> None:
-        # The rule sends the zone's names to the lab's DNS (IPv4 address); the DNS client cache is cleared so nothing answered before the rule is served after it.
-        out = powershell("(Add-DnsClientNrptRule -Namespace '%s' -NameServers '%s' -PassThru).Name" % (ZONE_SUFFIX, DNS4)).stdout.strip()
+        # The rule sends the names of the zone (.test) and the hosts the core asks where it leaves from to the lab's DNS (IPv4 address); the DNS client cache is cleared so nothing answered before the rule is served after it.
+        namespaces = ",".join("'%s'" % n for n in [ZONE_SUFFIX] + echo_host_names())
+        out = powershell("(Add-DnsClientNrptRule -Namespace %s -NameServers '%s' -PassThru).Name" % (namespaces, DNS4)).stdout.strip()
         if not out:
             raise LabError("Add-DnsClientNrptRule returned no rule name")
         self.nrpt_rule = out.splitlines()[-1].strip()

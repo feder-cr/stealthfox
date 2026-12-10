@@ -3,15 +3,23 @@
     python scripts/dualstack_probe.py run [--out result/dualstack]    # build the lab, run the cases, write the record and the summary, tear the lab down
     python scripts/dualstack_probe.py cleanup                         # tear the lab down and close what it left (a step with ``if: always()``)
     python scripts/dualstack_probe.py retail-env --work DIR           # print ``INVPW_RETAIL_FIREFOX=<path>`` for a build that firefox_build.py fetched into DIR
-    python scripts/dualstack_probe.py retail-case --client LABEL --out DIR   # (internal) the cases of one client, run inside its namespace
+    python scripts/dualstack_probe.py retail-case --client LABEL --out DIR --port N   # (internal) the cases of one client, run inside its namespace
+    python scripts/dualstack_probe.py udp-listen --log FILE --ports-file FILE            # (internal) the UDP listener of the server namespace
+    python scripts/dualstack_probe.py udp-send --client LABEL --port N --token T         # (internal) one datagram per family of the client, to the sites
 
 Exit code of ``run``: 0 when every expected case reads as expected, 1 when a measured case differs, 2 when the probe could not measure (the lab was not built, the retail build or
 devcon is missing, a case produced no reading). A case that could not be read is never a pass.
 
-THE CASES. In each client (Linux: the namespaces ``ds-cli4``, ``ds-cli6`` and ``ds-cli46`` of tests/_dualstack_lab.py; Windows: the one adapter, the dual-stack client) the retail browser
+THE CASES. In each client (Linux: ``cli4``, ``cli6``, ``cli46``, ``cli46u`` and ``clipx`` of tests/_dualstack_lab.py, each in its namespace; Windows: the one adapter, the dual-stack client) the retail browser
 (tests/_retail_reference.py: Firefox 159 through Marionette on a display of its own) visits ``http://<destination>:<port>/family`` for the five destinations of the plan (the three names of the
 zone, the IPv6 literal and the IPv4 literal of the site) and reads the family the echo server saw in the body of the page, or ``error:<code>`` when the document is an error page
-(``about:neterror``, with Firefox's own code). What is expected is a function of the families the client has (``_dualstack_lab.expected``), not a table.
+(``about:neterror``, with Firefox's own code). What is expected is a function of the families over which the client reaches the sites (``_dualstack_lab.expected``), not a table: ``cli46u``
+reads as ``cli46``, and ``clipx`` (the browser behind a proxy, started WITHOUT one) has no direct road, so every destination must be an error.
+
+THE CHECKS BESIDE THE CASES (Linux; each one is a row of the table, judged). ``clipx``: the DNS trap on the proxies' side saw at least one query (the leak of the system resolver is measured,
+so the trap works as an instrument), and no request reached the server namespace during the case (the road is closed). ``cli46u``'s router drops UDP: a datagram from ``cli46u`` to a UDP port of
+the lab does not arrive, and the same datagram from ``cli46`` does (the control, which also fences the first: the listener reads in arrival order); the names of the zone resolve from ``cli46u``
+(UDP to port 53 of the lab's DNS passes).
 
 THE DIAGNOSIS (reported, never judged): ``socket.getaddrinfo`` with ``AI_ADDRCONFIG`` for the three names, run in the client before Firefox starts; the log of Firefox's network link service
 (``MOZ_LOG=nsNotifyAddr:5,NetlinkService:5,nsHostResolver:5,sync``, one file per case) and its ``has IPv6`` lines; the queries the DNS server saw, by client, name and type; the requests the
@@ -22,8 +30,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,7 +57,10 @@ LINK_SERVICE_DEADLINE_S = 30.0
 CASE_DEADLINE_S = 900.0
 #: A process whose command line holds one of these is the lab's (a server, or the retail browser of a case: its profile folder is ``invpw-retail-*``).
 ECHO_PORTS = "echo-port.json"
-LEFTOVER_MARKERS = ("_dualstack_dns.py", "_dualstack_echo.py", "invpw-retail-")
+UDP_PORTS = "udp-port.json"
+LEFTOVER_MARKERS = ("_dualstack_dns.py", "_dualstack_echo.py", "_dualstack_trap.py", "udp-listen", "invpw-retail-")
+#: The deadline of the wait for the control datagrams of the UDP check to be read by the listener.
+UDP_DEADLINE_S = 15.0
 NOT_MEASURED = "not measured"
 #: The runner is still on the network when any answer comes from this server (an error status is an answer); a failure to connect is not.
 ONLINE_URL = "https://api.github.com/"
@@ -108,7 +121,7 @@ def retail_case(label: str, out: Path, port: int) -> Dict[str, Any]:
 
     out.mkdir(parents=True, exist_ok=True)
     plan = lab.client(lab.DUAL_STACK if label == lab.LABEL_ON_WINDOWS else label)
-    record: Dict[str, Any] = {"client": label, "families": list(plan.families),
+    record: Dict[str, Any] = {"client": label, "families": list(plan.reach),
                               "getaddrinfo": {name: lab.resolve_families(name, port) for name in lab.NAMES.values()}, "results": {}}
     os.environ["MOZ_LOG"] = MOZ_LOG
     os.environ["MOZ_LOG_FILE"] = str(out / ("moz-%s.log" % label))
@@ -159,7 +172,8 @@ def judge(cases: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One row per (case, destination): what is expected, what was read, and ``ok`` (True, False, or None when nothing was read)."""
     rows: List[Dict[str, Any]] = []
     for label, record in cases.items():
-        families = record.get("families") or list(lab.client(lab.DUAL_STACK if label == lab.LABEL_ON_WINDOWS else label).families)
+        # "families" is the record's own (an empty list is a client with no direct road, not a missing one)
+        families = record["families"] if "families" in record else list(lab.client(lab.DUAL_STACK if label == lab.LABEL_ON_WINDOWS else label).reach)
         for key in lab.DESTINATIONS:
             want = lab.expected(families, key)
             read = ((record.get("results") or {}).get(key) or {}).get("read", NOT_MEASURED)
@@ -169,6 +183,46 @@ def judge(cases: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
                 ok = read == want or (want == lab.ERROR and read.startswith(lab.ERROR + ":"))
             rows.append({"case": label, "destination": key, "expected": want, "read": read, "ok": ok})
     return rows
+
+
+def row(case: str, destination: str, expected: str, read: str, ok: Optional[bool]) -> Dict[str, Any]:
+    return {"case": case, "destination": destination, "expected": expected, "read": read, "ok": ok}
+
+
+def proxy_rows(case: Dict[str, Any], trap_log: Path, before: int, after: int) -> List[Dict[str, Any]]:
+    """The two checks of the browser behind a proxy that was started without one: the trap saw a query, and nothing reached the server namespace (``before`` and ``after`` count its logs)."""
+    measured = not case.get("error")
+    queries = len(lab.read_jsonl(trap_log))
+    return [row(lab.PROXY_CLIENT, "dns-trap", ">= 1 query", "%d queries" % queries, (queries >= 1) if measured else None),
+            row(lab.PROXY_CLIENT, "requests-at-ds-srv", "0", str(after - before), (after == before) if measured else None)]
+
+
+def resolver_row(case: Dict[str, Any]) -> Dict[str, Any]:
+    """The names of the zone resolve from the client behind the router that drops UDP: its queries to port 53 of the lab's DNS are let through."""
+    got = case.get("getaddrinfo") or {}
+    resolved = bool(got) and all(item.get("families") for item in got.values())
+    return row(case.get("client", "cli46u"), "dns-over-udp-53", "the three names resolve", "resolved" if resolved else "did not resolve: %s" % json.dumps(got, sort_keys=True)[:300],
+               resolved if got else None)
+
+
+def udp_rows(prefix_of: Any, port: int, log: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """The UDP check: a datagram from the home that filters UDP does not arrive at a UDP port of the lab, the same datagram from the other dual-stack home does. The listener reads in arrival
+    order, so the arrival of the control (sent after) proves the first had its chance: its absence is a measurement."""
+    problems: List[str] = []
+    for label, token in (("cli46u", "u"), ("cli46", "c")):
+        sent = lab.run(prefix_of(label) + [sys.executable, str(Path(__file__).resolve()), "udp-send", "--client", label, "--port", str(port), "--token", token], check=False)
+        if sent.returncode != 0:
+            problems.append("udp-send from %s: %s" % (label, (sent.stderr or sent.stdout).strip()[-300:]))
+
+    def tokens() -> List[str]:
+        return sorted(str(r.get("token")) for r in lab.read_jsonl(log))
+
+    control = ["c-%d" % f for f in lab.client("cli46").reach]
+    arrived = not problems and wait_until(lambda: all(t in tokens() for t in control), UDP_DEADLINE_S, lambda: time.sleep(0.1))
+    got = tokens()
+    leaked = [t for t in got if t.startswith("u-")]
+    return [row("cli46", "udp-to-a-lab-port", "delivered", "delivered" if arrived else "not delivered (%s)" % got, True if arrived else None),
+            row("cli46u", "udp-to-a-lab-port", "dropped", ("arrived: %s" % leaked) if leaked else "dropped", (not leaked) if arrived else None)], problems
 
 
 def exit_code(rows: Sequence[Dict[str, Any]], failures: Sequence[str]) -> int:
@@ -226,8 +280,28 @@ def build_and_measure(out: Path, diagnosis: Dict[str, Any]) -> Dict[str, Dict[st
             linux.build()
             diagnosis["linux"] = linux.describe()
             servers = start_servers(linux.exec_prefix(lab.SERVER_NS), lab.SERVER_NS, out)
+            proxies = lab.router("px")
+            extra: List[lab.ServerProcess] = [
+                lab.ServerProcess("trap", linux.exec_prefix(proxies.ns) + lab.trap_argv(proxies.ns, out / "trap-log.jsonl"), out),
+                lab.ServerProcess("udp", linux.exec_prefix(lab.SERVER_NS) + [sys.executable, str(Path(__file__).resolve()), "udp-listen", "--log", str(out / "udp-log.jsonl"),
+                                                                              "--ports-file", str(out / UDP_PORTS)], out)]
+            for server in extra:
+                servers.append(server)
+                server.start()
+            port = lab.read_echo_port(out / ECHO_PORTS)
+            rows: List[Dict[str, Any]] = []
             for c in lab.CLIENTS:
-                cases[c.label] = run_case(c.label, linux.exec_prefix(c.ns), out, lab.read_echo_port(out / ECHO_PORTS))
+                before = len(lab.read_jsonl(out / "dns-log.jsonl")) + len(lab.read_jsonl(out / "echo-log.jsonl"))
+                cases[c.label] = run_case(c.label, linux.exec_prefix(c.ns), out, port)
+                after = len(lab.read_jsonl(out / "dns-log.jsonl")) + len(lab.read_jsonl(out / "echo-log.jsonl"))
+                if c.label == lab.PROXY_CLIENT:
+                    rows += proxy_rows(cases[c.label], out / "trap-log.jsonl", before, after)
+                if c.label == "cli46u":
+                    rows.append(resolver_row(cases[c.label]))
+            udp, problems = udp_rows(lambda label: linux.exec_prefix(lab.client(label).ns), lab.read_echo_port(out / UDP_PORTS), out / "udp-log.jsonl")
+            rows += udp
+            diagnosis["extra_rows"] = rows
+            diagnosis["udp_problems"] = problems
         finally:
             for server in servers:
                 server.stop()
@@ -272,7 +346,8 @@ def run_probe(out: Path) -> int:
     diagnosis["results"] = {label: record.get("results") for label, record in cases.items()}
     diagnosis["dns_queries"] = tally_records(lab.read_jsonl(out / "dns-log.jsonl"), ("client", "name", "type", "family"))
     diagnosis["echo_requests"] = tally_records(lab.read_jsonl(out / "echo-log.jsonl"), ("family", "path"))
-    rows = judge(cases) if cases else []
+    rows = (judge(cases) + diagnosis.pop("extra_rows", [])) if cases else []
+    failures += ["the UDP check: %s" % problem for problem in diagnosis.get("udp_problems", [])]
     code = exit_code(rows, failures)
     if not cases and code == EXIT_PASS:
         code = EXIT_UNMEASURED
@@ -304,6 +379,32 @@ def cleanup() -> int:
     return EXIT_PASS
 
 
+def udp_listen(log: Path, ports_file: Path) -> int:
+    """A UDP listener on the IPv6 wildcard with IPV6_V6ONLY off (it reads datagrams to every address of the namespace, of both families): the port is the system's, written to ``ports_file``
+    before ``READY``; every datagram is a record (its payload as the token, and the family it came over; never the address)."""
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    sock.bind((lab.ANY6, 0))
+    port = sock.getsockname()[1]
+    ports_file.parent.mkdir(parents=True, exist_ok=True)
+    ports_file.write_text(json.dumps({"port": port}) + os.linesep, encoding="utf-8")
+    record = lab.JsonLog(log)
+    print(lab.READY_LINE, flush=True)
+    while True:
+        payload, peer = sock.recvfrom(2048)
+        mapped = peer[0].split("%", 1)[0].lower().startswith("::ffff:")
+        record({"token": payload.decode("ascii", "replace"), "family": 4 if mapped or ":" not in peer[0] else 6})
+
+
+def udp_send(label: str, port: int, token: str) -> int:
+    """One datagram to the sites per family the client has: its payload is ``<token>-<family>``."""
+    for family in lab.client(label).families:
+        sock = socket.socket(socket.AF_INET if family == 4 else socket.AF_INET6, socket.SOCK_DGRAM)
+        with sock:
+            sock.sendto(("%s-%d" % (token, family)).encode("ascii"), (lab.SITE4 if family == 4 else lab.SITE6, port))
+    return EXIT_PASS
+
+
 def retail_env(work: Path) -> int:
     info = json.loads((work / "build.json").read_text(encoding="utf-8"))
     print("%s=%s" % (ENV_VARIABLE, work / info["binary"]))
@@ -322,7 +423,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     case.add_argument("--client", required=True)
     case.add_argument("--out", type=Path, required=True)
     case.add_argument("--port", type=int, required=True, help="the port the echo server published")
+    listen = sub.add_parser("udp-listen")
+    listen.add_argument("--log", type=Path, required=True)
+    listen.add_argument("--ports-file", type=Path, required=True)
+    send = sub.add_parser("udp-send")
+    send.add_argument("--client", required=True)
+    send.add_argument("--port", type=int, required=True)
+    send.add_argument("--token", required=True)
     args = parser.parse_args(argv)
+    if args.command == "udp-listen":
+        return udp_listen(args.log, args.ports_file)
+    if args.command == "udp-send":
+        return udp_send(args.client, args.port, args.token)
     if args.command == "run":
         return run_probe(args.out)
     if args.command == "cleanup":
