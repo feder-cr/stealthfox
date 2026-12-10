@@ -1616,7 +1616,8 @@ jobs:
             echo "core_ref must be a hexadecimal commit sha of 7 to 40 characters"
             exit 1
           fi
-          python -m pip install --no-deps "invisible-core @ git+https://github.com/oss-invisible/core@${CORE_REF}"
+          # --force-reinstall: the commit may carry the version of the pinned core (73.87.0 before a release), and pip would keep the pinned one
+          python -m pip install --no-deps --force-reinstall "invisible-core @ git+https://github.com/oss-invisible/core@${CORE_REF}"
           # The matrix runs as root, with `sudo -H -E env "PATH=$PATH" python`: the python of setup-python found through PATH is the one pip installed into, so root imports
           # this core. The same print as root, with the same sudo and PATH, shows which core that is, and is red if its commit is not the one asked for.
           sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python - "$CORE_REF" <<'PY'
@@ -1809,7 +1810,8 @@ jobs:
             echo "core_ref must be a hexadecimal commit sha of 7 to 40 characters"
             exit 1
           fi
-          python -m pip install --no-deps "invisible-core @ git+https://github.com/oss-invisible/core@${CORE_REF}"
+          # --force-reinstall: the commit may carry the version of the pinned core (73.87.0 before a release), and pip would keep the pinned one
+          python -m pip install --no-deps --force-reinstall "invisible-core @ git+https://github.com/oss-invisible/core@${CORE_REF}"
           # What was installed, and the commit pip recorded for it, red if it is not the one asked for.
           python - "$CORE_REF" <<'PY'
           import importlib.metadata as md, json, sys
