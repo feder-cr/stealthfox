@@ -87,9 +87,11 @@ FAMILY_PATH = "/family"
 
 #: Which record types each host the core asks has in the real DNS, as families (4 = A, 6 = AAAA). A FACT OF THE WORLD, one line per host, never a guess: the zone of the lab copies it so that a
 #: client resolving the host reaches the lab over the families the real service has. Measured on 10/12/2026 by the coordinator of the correction: icanhazip.com has A and AAAA; api.ipify.org and
-#: checkip.amazonaws.com have A only; ipv4.icanhazip.com has A only; api6.ipify.org and ipv6.icanhazip.com have AAAA only.
+#: checkip.amazonaws.com have A only; ipv4.icanhazip.com has A only; api6.ipify.org and ipv6.icanhazip.com have AAAA only. api64.ipify.org has A and AAAA: the comment of the core
+#: (``_geo._NAME_ECHOES``, branch fix/651-ipv6-follows-exit) says "verified 2026-12-10: api64.ipify.org and icanhazip.com have A and AAAA".
 ECHO_DNS_FAMILIES: Dict[str, Tuple[int, ...]] = {
     "icanhazip.com": (4, 6),
+    "api64.ipify.org": (4, 6),
     "api.ipify.org": (4,),
     "checkip.amazonaws.com": (4,),
     "ipv4.icanhazip.com": (4,),
@@ -133,15 +135,21 @@ def _endpoint_host(item: str) -> str:
 
 def echo_hosts(core: Any = None) -> Tuple[Dict[str, Tuple[int, ...]], List[Tuple[int, str]]]:
     """What the installed core (or ``core``, an object with the same attributes) asks where it leaves from: ``({host: families}, [(family, literal address)])``. The names come from the core as
-    it is (``_IP_ECHO_ENDPOINTS``, ``_IPV6_ECHO_ENDPOINTS``, and ``_IPV6_LITERAL_ECHO_ENDPOINTS`` when it has one), the families of a name from ``ECHO_DNS_FAMILIES``. Raises
+    it is (``_NAME_ECHOES`` and ``_LITERAL_ECHOES`` when the core has them, else ``_IP_ECHO_ENDPOINTS``, ``_IPV6_ECHO_ENDPOINTS`` and ``_IPV6_LITERAL_ECHO_ENDPOINTS`` when it has one), the families of a name from ``ECHO_DNS_FAMILIES``. Raises
     :class:`UnknownEchoHost` for a name the table lacks."""
     source = core if core is not None else _core_module()
     items: List[str] = []
-    for attribute in ("_IP_ECHO_ENDPOINTS", "_IPV6_ECHO_ENDPOINTS"):
-        if not hasattr(source, attribute):
-            raise AttributeError("the core has no %s: the lab cannot tell which echo hosts it asks (the core changed; update tests/_dualstack_services.py)" % attribute)
-        items += list(getattr(source, attribute))
-    items += list(getattr(source, "_IPV6_LITERAL_ECHO_ENDPOINTS", ()))
+    if hasattr(source, "_NAME_ECHOES") or hasattr(source, "_LITERAL_ECHOES"):
+        # The form of the core that asks by question: ``_NAME_ECHOES`` and ``_LITERAL_ECHOES`` are dicts of question (seen, v4, v6) -> URLs.
+        for attribute in ("_NAME_ECHOES", "_LITERAL_ECHOES"):
+            for urls in getattr(source, attribute, {}).values():
+                items += list(urls)
+    else:
+        for attribute in ("_IP_ECHO_ENDPOINTS", "_IPV6_ECHO_ENDPOINTS"):
+            if not hasattr(source, attribute):
+                raise AttributeError("the core has neither _NAME_ECHOES and _LITERAL_ECHOES nor %s: the lab cannot tell which echo hosts it asks (the core changed; update tests/_dualstack_services.py)" % attribute)
+            items += list(getattr(source, attribute))
+        items += list(getattr(source, "_IPV6_LITERAL_ECHO_ENDPOINTS", ()))
     named: Dict[str, Tuple[int, ...]] = {}
     literals: List[Tuple[int, str]] = []
     for item in items:

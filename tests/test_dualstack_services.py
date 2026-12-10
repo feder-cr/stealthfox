@@ -476,7 +476,7 @@ def test_every_host_the_core_asks_is_answered_with_the_address_of_the_asker(runn
 
 def test_the_families_of_the_echo_hosts_in_the_zone_are_the_measured_facts():
     # The measurement of 10/12/2026 (the coordinator of the correction): the families each real host has in DNS.
-    measured = {"icanhazip.com": (4, 6), "api.ipify.org": (4,), "checkip.amazonaws.com": (4,), "ipv4.icanhazip.com": (4,), "api6.ipify.org": (6,), "ipv6.icanhazip.com": (6,)}
+    measured = {"icanhazip.com": (4, 6), "api64.ipify.org": (4, 6), "api.ipify.org": (4,), "checkip.amazonaws.com": (4,), "ipv4.icanhazip.com": (4,), "api6.ipify.org": (6,), "ipv6.icanhazip.com": (6,)}
     assert services.ECHO_DNS_FAMILIES == measured, "the table of facts is not the measurement it quotes"
     named, _literals = services.echo_hosts()
     zone = services.build_zone()
@@ -723,3 +723,22 @@ def test_the_dns_imports_nothing_of_the_services_and_reads_the_complete_zone_fro
         dns.build_zone({lab.NAMES["dual"]: {"A": [LOOP4]}})
     command = subprocess.run([sys.executable, str(Path(services.__file__)), "zone", "--out", str(tmp_path / "from-command.json")], capture_output=True, text=True, timeout=DEAD_MAN * 3)
     assert command.returncode == 0 and dns.load_zone(tmp_path / "from-command.json") == services.build_zone(), "the zone command must write the same zone: %s" % command.stderr[-400:]
+
+
+def test_the_echoes_of_a_core_that_asks_by_question_are_read_too(tmp_path):
+    seen, v4, v6 = "api64.ipify.org", "api.ipify.org", "api6.ipify.org"
+    literal4, literal6 = lab.v4(192, 0, 2, 201), lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x98)
+    core = types.SimpleNamespace(_NAME_ECHOES={"seen": ("https://%s" % seen,), "v4": ("https://%s" % v4,), "v6": ("https://%s" % v6,)},
+                                 _LITERAL_ECHOES={"v4": ("https://%s/cdn-cgi/trace" % literal4,), "v6": ("https://[%s]/cdn-cgi/trace" % literal6,)})
+    named, literals = services.echo_hosts(core)
+    assert named == {seen: (4, 6), v4: (4,), v6: (6,)}, "the hosts of the new form are read with the families of the table: %s" % named
+    assert literals == [(4, literal4), (6, literal6)], "the literals of both families are read: %s" % literals
+    held = services.addresses_to_hold(core)
+    assert (4, literal4) in held and (6, literal6) in held, "a literal of either family is an address the lab must hold: %s" % held
+    zone = services.zone_records(core)
+    assert set(zone[seen]) == {"A", "AAAA"} and set(zone[v4]) == {"A"} and set(zone[v6]) == {"AAAA"} and literal4 not in zone
+    unlisted = types.SimpleNamespace(_NAME_ECHOES={"seen": ("https://%s" % "unlisted.example",)}, _LITERAL_ECHOES={})
+    with pytest.raises(services.UnknownEchoHost):
+        services.echo_hosts(unlisted)
+    with pytest.raises(AttributeError):
+        services.echo_hosts(types.SimpleNamespace())
