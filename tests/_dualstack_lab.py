@@ -15,7 +15,10 @@ WHAT THE LAB IS. A browser reads three facts about the network before it asks fo
   address added to the runner's own adapter took the runner off the network (wrapper ci/required-suites.json, runs 43314251547 and 43334169682), and the software loopback takes no
   address, so the lab is one Microsoft KM-TEST Loopback adapter made with devcon.
 
-THE NAMESPACES (Linux), the topology of ``LinuxLab``. ``ds-srv`` holds the sites, the DNS and the services on a dummy interface and forwards nothing. A home is a router and its client:
+THE NAMESPACES (Linux), the topology of ``LinuxLab``. Every name below is written with the default prefix ``ds``; the prefix is the one of ``ns_prefix()`` (the variable ``DUALSTACK_NS_PREFIX``,
+one to four of [a-z0-9], ``ds`` when it is not set), so that two labs with two prefixes live side by side on one machine: every name that lives in the namespace space of the machine (the namespaces,
+the veth ends before they are moved, ``/etc/netns/<ns>``) carries the prefix, and nothing of a lab is added to the root namespace (the addresses, routes, neighbours and rules are all inside its own
+namespaces). ``ds-srv`` holds the sites, the DNS and the services on a dummy interface and forwards nothing. A home is a router and its client:
 ``ds-rt4``/``ds-cli4`` (IPv4 only, NAT44), ``ds-rt46``/``ds-cli46`` (dual stack: NAT44 and IPv6 routed without NAT) and ``ds-rt46u``/``ds-cli46u`` (as the last, and the router drops every
 forwarded UDP datagram except those to port 53 of the lab's DNS); ``ds-cli6`` (IPv6 only) is linked to the server without a router. ``ds-px`` is the namespace of the proxies (public WAN, forwarding
 off) and ``ds-clipx`` the browser behind a proxy: its default routes lead to ``ds-px``, which forwards nothing, and its resolver is a trap (``_dualstack_trap.py``). ``/etc/netns/<ns>/resolv.conf``
@@ -31,6 +34,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -75,8 +79,14 @@ ANY6 = str(ipaddress.IPv6Address(0))
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the plan
 
-SERVER_NS = "ds-srv"
-NS_PREFIX = "ds-"
+#: The prefix of the names a lab owns in the namespace space of the machine: the variable that sets it, the default, and what it may be (it ends up in an interface name, at most 15 characters, see ``temp_link_names``).
+PREFIX_VARIABLE = "DUALSTACK_NS_PREFIX"
+DEFAULT_NS_PREFIX = "ds"
+PREFIX_PATTERN = re.compile(r"[a-z0-9]{1,4}")
+#: The label of the server namespace (the routers and the clients are named by their own labels).
+SERVER_LABEL = "srv"
+#: The longest name of a network interface the kernel takes.
+IFACE_NAME_MAX = 15
 
 #: The sites (what the names of the zone and the literals point to) and the DNS, both on the dummy interface of the server namespace.
 SITE4 = v4(198, 51, 100, 65)
@@ -102,6 +112,38 @@ ZONE_SUFFIX = ".test"
 
 class LabError(RuntimeError):
     """The lab could not be built, or a step of it failed: the probe could not measure."""
+
+
+def checked_prefix(value: str) -> str:
+    """``value`` when it is a prefix of the lab (one to four of [a-z0-9]), ``LabError`` otherwise."""
+    if PREFIX_PATTERN.fullmatch(value) is None:
+        raise LabError("%s is %r: a prefix is one to four characters of [a-z0-9]" % (PREFIX_VARIABLE, value))
+    return value
+
+
+def ns_prefix() -> str:
+    """The prefix of this lab: ``DUALSTACK_NS_PREFIX`` (checked), ``ds`` when it is not set."""
+    value = os.environ.get(PREFIX_VARIABLE)
+    return DEFAULT_NS_PREFIX if value is None else checked_prefix(value)
+
+
+def namespace_name(label: str, prefix: Optional[str] = None) -> str:
+    """The namespace of ``label`` under ``prefix`` (this lab's when None): ``<prefix>-<label>``. The prefix has no dash, so two prefixes never make the same name."""
+    return "%s-%s" % (ns_prefix() if prefix is None else checked_prefix(prefix), label)
+
+
+def server_ns(prefix: Optional[str] = None) -> str:
+    return namespace_name(SERVER_LABEL, prefix)
+
+
+def temp_link_names(count: int, prefix: Optional[str] = None) -> Tuple[str, str]:
+    """The names the two ends of the ``count``-th veth pair have in the root namespace, between their creation and their move into the namespaces: ``<prefix>-ta<count>`` and ``<prefix>-tb<count>``.
+    They are the one thing of a lab that is in the root namespace, so they carry the prefix like everything else that is named there."""
+    base = ns_prefix() if prefix is None else checked_prefix(prefix)
+    names = ("%s-ta%d" % (base, count), "%s-tb%d" % (base, count))
+    if any(len(n) > IFACE_NAME_MAX for n in names):
+        raise LabError("the veth end %s is longer than %d characters, the longest name the kernel takes" % (max(names, key=len), IFACE_NAME_MAX))
+    return names
 
 
 @dataclass(frozen=True)
@@ -172,7 +214,7 @@ class Router:
 
     @property
     def ns(self) -> str:
-        return NS_PREFIX + self.label
+        return namespace_name(self.label)
 
 
 @dataclass(frozen=True)
@@ -188,7 +230,7 @@ class Client:
 
     @property
     def ns(self) -> str:
-        return NS_PREFIX + self.label
+        return namespace_name(self.label)
 
     @property
     def families(self) -> Tuple[int, ...]:
@@ -256,6 +298,10 @@ LABEL_ON_WINDOWS = "windows"
 PROXY_CLIENT = "clipx"
 #: The namespace of the proxies of context A, and the home it is reachable from.
 CONTEXT_PROXY = "pxa"
+
+#: What the names of a lab look like under any prefix, for the teardown that is asked for everything: ``<prefix>-<label of the plan>`` and a veth end of the root namespace.
+LAB_NAME_AFTER_PREFIX = "-(?:%s)" % "|".join(re.escape(l) for l in (SERVER_LABEL,) + tuple(r.label for r in ROUTERS) + tuple(c.label for c in CLIENTS))
+TEMP_LINK_AFTER_PREFIX = "-t[ab][0-9]+"
 
 
 def client(label: str) -> Client:
@@ -487,7 +533,7 @@ def firewall_tool() -> str:
 
 class LinuxLab:
     """The namespaces, veths, routes, neighbours, NAT, filters and resolver files of the plan. Needs root and iproute2 (and nft or iptables). ``teardown`` removes everything with the
-    prefix ``ds-``, whatever state a failed build left.
+    prefix of the lab (``ns_prefix()``), whatever state a failed build left.
 
     THE TOPOLOGY. ``ds-srv`` holds the sites, the DNS and the addresses of the services on a dummy interface, forwards nothing, and has a link to each router and to ``ds-cli6``.
     A home is a router namespace (``ds-rt4``, ``ds-rt46``, ``ds-rt46u``) with its client behind it: the router forwards, translates IPv4 (NAT44, masquerade on its WAN) and routes the
@@ -525,14 +571,14 @@ class LinuxLab:
         return info[0]["address"]
 
     def namespaces(self) -> List[str]:
-        return [SERVER_NS] + [r.ns for r in ROUTERS] + [c.ns for c in CLIENTS]
+        return [server_ns()] + [r.ns for r in ROUTERS] + [c.ns for c in CLIENTS]
 
     # ------------------------------------------------------------------------------------------------------------------------------------ building blocks
 
     def link(self, ns_a: str, dev_a: str, ns_b: str, dev_b: str) -> None:
         """A veth pair, one end in each namespace under its name, both up."""
         self._links += 1
-        first, second = "ta%d" % self._links, "tb%d" % self._links
+        first, second = temp_link_names(self._links)
         self.ip("link", "add", first, "type", "veth", "peer", "name", second)
         for temporary, ns, device in ((first, ns_a, dev_a), (second, ns_b, dev_b)):
             self.ip("link", "set", temporary, "netns", ns)
@@ -599,26 +645,26 @@ class LinuxLab:
 
     def _server(self) -> None:
         """The server: the sites, the DNS and the addresses of the services on a dummy interface; nothing is forwarded."""
-        self.ip("link", "add", "lab0", "type", "dummy", ns=SERVER_NS)
-        self.ip("link", "set", "lab0", "up", ns=SERVER_NS)
+        self.ip("link", "add", "lab0", "type", "dummy", ns=server_ns())
+        self.ip("link", "set", "lab0", "up", ns=server_ns())
         for address in (SITE4, DNS4):
-            self.add_address(SERVER_NS, "lab0", address, 32)
+            self.add_address(server_ns(), "lab0", address, 32)
         for address in (SITE6, DNS6):
-            self.add_address(SERVER_NS, "lab0", address, 128)
+            self.add_address(server_ns(), "lab0", address, 128)
         for family, address in held_addresses():
-            self.add_address(SERVER_NS, "lab0", address, 32 if family == 4 else 128)
+            self.add_address(server_ns(), "lab0", address, 32 if family == 4 else 128)
 
     def _router(self, r: Router) -> None:
         """The WAN of a router: a link to the server with its public addresses, the router's default routes through the server's end."""
         device = "s-" + r.label
-        self.link(SERVER_NS, device, r.ns, "wan0")
+        self.link(server_ns(), device, r.ns, "wan0")
         for leg in (r.wan4, r.wan6):
             if leg is None:
                 continue
-            self.add_address(SERVER_NS, device, leg.gateway, leg.prefix)
+            self.add_address(server_ns(), device, leg.gateway, leg.prefix)
             self.add_address(r.ns, "wan0", leg.client, leg.prefix)
             self.default_route(r.ns, "wan0", leg.gateway)
-            self.gateway_is(r.ns, "wan0", leg.gateway, SERVER_NS, device)
+            self.gateway_is(r.ns, "wan0", leg.gateway, server_ns(), device)
         if r.behind is not None:
             self._uplink(r)
 
@@ -644,7 +690,7 @@ class LinuxLab:
     def _client(self, c: Client) -> None:
         """A client: its link to its router (or to the server), its addresses and default routes; the server's route back to its IPv6 prefix through the router's WAN."""
         home = router(c.router) if c.router else None
-        near_ns, near_device = (home.ns, "lan0") if home is not None else (SERVER_NS, "s-" + c.label)
+        near_ns, near_device = (home.ns, "lan0") if home is not None else (server_ns(), "s-" + c.label)
         self.link(near_ns, near_device, c.ns, "eth0")
         for leg in (c.v4, c.v6):
             if leg is None:
@@ -655,8 +701,8 @@ class LinuxLab:
             self.gateway_is(c.ns, "eth0", leg.gateway, near_ns, near_device)
         if home is not None and home.wan6 is not None and c.v6 is not None and home.forwards:
             prefix = ipaddress.ip_interface("%s/%d" % (c.v6.client, c.v6.prefix)).network
-            self.ip("-6", "route", "add", str(prefix), "via", home.wan6.client, "dev", "s-" + home.label, ns=SERVER_NS)
-            self.gateway_is(SERVER_NS, "s-" + home.label, home.wan6.client, home.ns, "wan0")
+            self.ip("-6", "route", "add", str(prefix), "via", home.wan6.client, "dev", "s-" + home.label, ns=server_ns())
+            self.gateway_is(server_ns(), "s-" + home.label, home.wan6.client, home.ns, "wan0")
 
     # ------------------------------------------------------------------------------------------------------------------------------------ NAT and filters
 
@@ -719,18 +765,29 @@ class LinuxLab:
         return out
 
     @classmethod
-    def teardown(cls) -> None:
-        """Every namespace with the lab's prefix deleted (and the processes in it), and its resolver folder; safe to call twice."""
+    def teardown(cls, prefix: Optional[str] = None, everything: bool = False) -> None:
+        """The namespaces of the lab of ``prefix`` (this lab's when None) deleted, and the processes in them, their resolver folders and any veth end a failed build left in the root namespace;
+        with ``everything``, those of a lab of any prefix. Nothing else is touched; safe to call twice."""
+        owner = PREFIX_PATTERN.pattern if everything else re.escape(ns_prefix() if prefix is None else checked_prefix(prefix))
+        wanted, temporary = re.compile(owner + LAB_NAME_AFTER_PREFIX), re.compile(owner + TEMP_LINK_AFTER_PREFIX)
         names = [line.split()[0] for line in run(["ip", "netns", "list"], check=False).stdout.splitlines() if line.strip()]
         for name in names:
-            if name.startswith(NS_PREFIX):
+            if wanted.fullmatch(name):
                 for pid in run(["ip", "netns", "pids", name], check=False).stdout.split():
                     if pid.isdigit():
                         kill_tree(int(pid))
                 run(["ip", "netns", "delete", name], check=False)
         if cls.ETC.is_dir():
-            for folder in cls.ETC.glob(NS_PREFIX + "*"):
-                shutil.rmtree(folder, ignore_errors=True)
+            for folder in cls.ETC.iterdir():
+                if wanted.fullmatch(folder.name):
+                    shutil.rmtree(folder, ignore_errors=True)
+        try:
+            links = [item.get("ifname", "") for item in json.loads(run(["ip", "-j", "link", "show"], check=False).stdout or "[]")]
+        except ValueError:
+            links = []
+        for link in links:
+            if temporary.fullmatch(link):
+                run(["ip", "link", "delete", link], check=False)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- Windows

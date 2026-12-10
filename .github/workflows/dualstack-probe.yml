@@ -103,7 +103,7 @@ jobs:
           sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python -u scripts/dualstack_probe.py run --out result/dualstack
       - name: The lab torn down and what it left closed
         if: always()
-        run: sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python scripts/dualstack_probe.py cleanup
+        run: sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python scripts/dualstack_probe.py cleanup --all
       - name: The results belong to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" result || true
