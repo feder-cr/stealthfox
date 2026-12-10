@@ -20,6 +20,11 @@ on:
       - 'tests/_dualstack_echo.py'
       - 'tests/_dualstack_trap.py'
       - 'tests/_dualstack_services.py'
+      - 'tests/_dualstack_proxies.py'
+      - 'tests/_dualstack_cells.py'
+      - 'tests/_dualstack_matrix.py'
+      - 'tests/test_dualstack_matrix_e2e.py'
+      - 'tests/gates/dualstack_known_differences.json'
       - 'scripts/dualstack_probe.py'
       - '.github/workflows/dualstack-probe.yml'
 
