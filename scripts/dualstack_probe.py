@@ -1,0 +1,320 @@
+"""The dual-stack probe: retail Firefox 159 in the dual-stack lab reaches the sites over IPv6 where it must and over IPv4 where it must.
+
+    python scripts/dualstack_probe.py run [--out result/dualstack]    # build the lab, run the cases, write the record and the summary, tear the lab down
+    python scripts/dualstack_probe.py cleanup                         # tear the lab down and close what it left (a step with ``if: always()``)
+    python scripts/dualstack_probe.py retail-env --work DIR           # print ``INVPW_RETAIL_FIREFOX=<path>`` for a build that firefox_build.py fetched into DIR
+    python scripts/dualstack_probe.py retail-case --client LABEL --out DIR   # (internal) the cases of one client, run inside its namespace
+
+Exit code of ``run``: 0 when every expected case reads as expected, 1 when a measured case differs, 2 when the probe could not measure (the lab was not built, the retail build or
+devcon is missing, a case produced no reading). A case that could not be read is never a pass.
+
+THE CASES. In each client (Linux: the namespaces ``ds-cli4``, ``ds-cli6`` and ``ds-cli46`` of tests/_dualstack_lab.py; Windows: the one adapter, the dual-stack client) the retail browser
+(tests/_retail_reference.py: Firefox 159 through Marionette on a display of its own) visits ``http://<destination>:<port>/family`` for the five destinations of the plan (the three names of the
+zone, the IPv6 literal and the IPv4 literal of the site) and reads the family the echo server saw in the body of the page, or ``error:<code>`` when the document is an error page
+(``about:neterror``, with Firefox's own code). What is expected is a function of the families the client has (``_dualstack_lab.expected``), not a table.
+
+THE DIAGNOSIS (reported, never judged): ``socket.getaddrinfo`` with ``AI_ADDRCONFIG`` for the three names, run in the client before Firefox starts; the log of Firefox's network link service
+(``MOZ_LOG=nsNotifyAddr:5,NetlinkService:5,nsHostResolver:5,sync``, one file per case) and its ``has IPv6`` lines; the queries the DNS server saw, by client, name and type; the requests the
+echo server saw, by family and path; on Linux the routes, neighbours and forwarding of each namespace; on Windows the connectivity of the runner after each step of the build.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+sys.path.insert(0, str(TESTS))
+
+import _dualstack_lab as lab  # noqa: E402
+from _waits import wait_until  # noqa: E402
+
+EXIT_PASS, EXIT_DIFFERS, EXIT_UNMEASURED = 0, 1, 2
+ENV_VARIABLE = "INVPW_RETAIL_FIREFOX"
+DEFAULT_OUT = Path("result") / "dualstack"
+#: What the browser's network link service logs (the modules of netwerk/system/netlink and netwerk/system/win32) and the resolver that asks the questions.
+MOZ_LOG = "nsNotifyAddr:5,NetlinkService:5,nsHostResolver:5,sync"
+#: The deadline of the wait for the link service's own line (the event the browser says once it has read the network), and of one case.
+LINK_SERVICE_DEADLINE_S = 30.0
+CASE_DEADLINE_S = 900.0
+#: A process whose command line holds one of these is the lab's (a server, or the retail browser of a case: its profile folder is ``invpw-retail-*``).
+LEFTOVER_MARKERS = ("_dualstack_dns.py", "_dualstack_echo.py", "invpw-retail-")
+NOT_MEASURED = "not measured"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- one client
+
+def error_code(text: str) -> Optional[str]:
+    """The code of Firefox's error page in an ``about:neterror?e=<code>&...`` address (or in a message that holds one), None when there is none."""
+    at = text.find("about:neterror")
+    if at < 0:
+        return None
+    query = urllib.parse.urlsplit(text[at:].split()[0].split('"')[0]).query
+    found = urllib.parse.parse_qs(query).get("e")
+    return found[0] if found else "unknown"
+
+
+def classify(state: Optional[Dict[str, Any]], note: Optional[str]) -> str:
+    """The reading of a visit: ``4`` or ``6`` from the page's body, ``error:<code>`` from an error page, ``unreadable`` otherwise."""
+    uri = str((state or {}).get("uri") or "")
+    code = error_code(uri) or error_code(note or "")
+    if code is not None:
+        return "error:" + code
+    try:
+        family = json.loads(str((state or {}).get("text") or "")).get("family")
+    except (ValueError, AttributeError):
+        return "unreadable"
+    return str(family) if family in (4, 6) else "unreadable"
+
+
+def visit(driver: Any, key: str) -> Dict[str, Any]:
+    url = lab.destination_url(key)
+    note: Optional[str] = None
+    try:
+        driver.goto(url)
+    except (RuntimeError, OSError) as failure:      # Marionette answers a navigation that ended on an error page with an error that names it
+        note = str(failure)
+    state: Optional[Dict[str, Any]] = None
+    try:
+        state = driver.eval("({uri: document.documentURI, text: document.body ? document.body.innerText : ''})")
+    except (RuntimeError, OSError) as failure:
+        note = note or str(failure)
+    return {"url": url, "read": classify(state, note), "uri": (state or {}).get("uri"), "note": note}
+
+
+def log_lines(folder: Path, label: str) -> Tuple[List[str], List[str]]:
+    """(the files of the browser's log of this case, their ``has IPv6`` lines)."""
+    files = sorted(folder.glob("moz-%s.log*" % label))
+    lines: List[str] = []
+    for path in files:
+        lines += [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if "has IPv6" in line]
+    return [p.name for p in files], lines
+
+
+def retail_case(label: str, out: Path) -> Dict[str, Any]:
+    """The five visits of one client, run inside its namespace, and the diagnosis before and after; written to ``case-<label>.json`` and returned."""
+    from _retail_reference import RetailDriver, RetailSession, retail_executable
+
+    out.mkdir(parents=True, exist_ok=True)
+    plan = lab.client(lab.DUAL_STACK if label == lab.LABEL_ON_WINDOWS else label)
+    record: Dict[str, Any] = {"client": label, "families": list(plan.families),
+                              "getaddrinfo": {name: lab.resolve_families(name, lab.HTTP_PORT) for name in lab.NAMES.values()}, "results": {}}
+    os.environ["MOZ_LOG"] = MOZ_LOG
+    os.environ["MOZ_LOG_FILE"] = str(out / ("moz-%s.log" % label))
+    with RetailSession(retail_executable(), 1.0) as session:
+        driver = RetailDriver(session)
+        # The browser says "has IPv6: <0|1>" once its link service has read the network; the visits start after that line (or after the deadline, which is recorded).
+        record["link_service_line_seen"] = wait_until(lambda: bool(log_lines(out, label)[1]), LINK_SERVICE_DEADLINE_S, lambda: driver.wait_for_timeout(200))
+        for key in lab.DESTINATIONS:
+            record["results"][key] = visit(driver, key)
+    record["log_files"], record["has_ipv6_lines"] = log_lines(out, label)
+    lab.write_json(out / ("case-%s.json" % label), record)
+    return record
+
+
+def run_case(label: str, prefix: Sequence[str], out: Path) -> Dict[str, Any]:
+    """``retail-case`` as a child process (in a namespace on Linux, with ``prefix``), closed with its tree at the deadline; its record, or ``{"error": ...}``."""
+    argv = list(prefix) + [sys.executable, str(Path(__file__).resolve()), "retail-case", "--client", label, "--out", str(out)]
+    (out / ("case-%s.json" % label)).unlink(missing_ok=True)
+    with open(out / ("case-%s.stderr.txt" % label), "w", encoding="utf-8") as stderr:
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True)
+        try:
+            process.communicate(timeout=CASE_DEADLINE_S)
+        except subprocess.TimeoutExpired:
+            lab.kill_tree(process.pid)
+            process.communicate()
+            return {"client": label, "error": "the case did not end in %.0f s" % CASE_DEADLINE_S}
+    path = out / ("case-%s.json" % label)
+    if process.returncode != 0 or not path.is_file():
+        tail = (out / ("case-%s.stderr.txt" % label)).read_text(encoding="utf-8", errors="replace")[-800:]
+        return {"client": label, "error": "the case exited %s and wrote no record: %s" % (process.returncode, tail)}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the verdict
+
+def judge(cases: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One row per (case, destination): what is expected, what was read, and ``ok`` (True, False, or None when nothing was read)."""
+    rows: List[Dict[str, Any]] = []
+    for label, record in cases.items():
+        families = record.get("families") or list(lab.client(lab.DUAL_STACK if label == lab.LABEL_ON_WINDOWS else label).families)
+        for key in lab.DESTINATIONS:
+            want = lab.expected(families, key)
+            read = ((record.get("results") or {}).get(key) or {}).get("read", NOT_MEASURED)
+            if read in (NOT_MEASURED, "unreadable"):
+                ok: Optional[bool] = None
+            else:
+                ok = read == want or (want == lab.ERROR and read.startswith(lab.ERROR + ":"))
+            rows.append({"case": label, "destination": key, "expected": want, "read": read, "ok": ok})
+    return rows
+
+
+def exit_code(rows: Sequence[Dict[str, Any]], failures: Sequence[str]) -> int:
+    if any(row["ok"] is False for row in rows):
+        return EXIT_DIFFERS
+    if failures or any(row["ok"] is None for row in rows):
+        return EXIT_UNMEASURED
+    return EXIT_PASS
+
+
+def render(rows: Sequence[Dict[str, Any]], diagnosis: Dict[str, Any], failures: Sequence[str], code: int) -> str:
+    text = ["## Dual-stack probe: retail Firefox 159 in the lab", "",
+            "Verdict: **%s** (exit %d)" % ({0: "as expected", 1: "a case differs", 2: "could not measure"}[code], code), ""]
+    for failure in failures:
+        text.append("- NOT MEASURED: %s" % failure)
+    text += ["", "| case | destination | expected | read | |", "|---|---|---|---|---|"]
+    for row in rows:
+        text.append("| %s | %s | %s | %s | %s |" % (row["case"], row["destination"], row["expected"], row["read"], {True: "ok", False: "DIFFERS", None: "NOT MEASURED"}[row["ok"]]))
+    text += ["", "<details><summary>Diagnosis (reported, not judged)</summary>", "", "```json", json.dumps(diagnosis, indent=2, sort_keys=True)[:60000], "```", "</details>", ""]
+    return "\n".join(text)
+
+
+def tally_records(records: Sequence[Dict[str, Any]], fields: Sequence[str]) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for record in records:
+        key = " ".join("%s=%s" % (f, record.get(f)) for f in fields)
+        out[key] = out.get(key, 0) + 1
+    return dict(sorted(out.items()))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the run
+
+def start_servers(prefix: Sequence[str], namespace: str, out: Path) -> List[lab.ServerProcess]:
+    servers = [lab.ServerProcess("dns", list(prefix) + lab.dns_argv(namespace, out / "dns-log.jsonl"), out),
+               lab.ServerProcess("echo", list(prefix) + lab.echo_argv(out / "echo-log.jsonl"), out)]
+    started: List[lab.ServerProcess] = []
+    try:
+        for server in servers:
+            server.start()
+            started.append(server)
+    except BaseException:
+        for server in started:
+            server.stop()
+        raise
+    return servers
+
+
+def build_and_measure(out: Path, diagnosis: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Builds the lab of this system, runs the cases, and always tears the lab down. Raises ``LabError`` when the lab could not be built or a server did not start."""
+    cases: Dict[str, Dict[str, Any]] = {}
+    servers: List[lab.ServerProcess] = []
+    if sys.platform.startswith("linux"):
+        linux = lab.LinuxLab()
+        try:
+            linux.build()
+            diagnosis["linux"] = linux.describe()
+            servers = start_servers(linux.exec_prefix(lab.SERVER_NS), lab.SERVER_NS, out)
+            for c in lab.CLIENTS:
+                cases[c.label] = run_case(c.label, linux.exec_prefix(c.ns), out)
+        finally:
+            for server in servers:
+                server.stop()
+            linux.teardown()
+    else:
+        windows = lab.WindowsLab()
+        try:
+            windows.build()
+            servers = start_servers([], lab.LABEL_ON_WINDOWS, out)
+            windows.check_online("the servers were started")
+            diagnosis["windows"] = windows.diagnose(list(lab.NAMES.values()))
+            cases[lab.LABEL_ON_WINDOWS] = run_case(lab.LABEL_ON_WINDOWS, [], out)
+        finally:
+            for server in servers:
+                server.stop()
+            lab.WindowsLab.teardown(windows.nrpt_rule)
+            try:
+                windows.check_online("the lab was torn down")
+            except lab.LabError as failure:
+                diagnosis.setdefault("windows_teardown", str(failure))
+            diagnosis["windows_connectivity"] = windows.checks
+    return cases
+
+
+def run_probe(out: Path) -> int:
+    out.mkdir(parents=True, exist_ok=True)
+    diagnosis: Dict[str, Any] = {"platform": sys.platform}
+    failures: List[str] = []
+    cases: Dict[str, Dict[str, Any]] = {}
+    path = os.environ.get(ENV_VARIABLE, "")
+    if not path or not Path(path).is_file():
+        failures.append("the retail Firefox 159 is missing: %s names %r" % (ENV_VARIABLE, path))
+    else:
+        try:
+            cases = build_and_measure(out, diagnosis)
+        except lab.LabError as failure:
+            failures.append("the lab: %s" % failure)
+    for label, record in cases.items():
+        if record.get("error"):
+            failures.append("case %s: %s" % (label, record["error"]))
+    diagnosis["cases"] = {label: {k: v for k, v in record.items() if k != "results"} for label, record in cases.items()}
+    diagnosis["results"] = {label: record.get("results") for label, record in cases.items()}
+    diagnosis["dns_queries"] = tally_records(lab.read_jsonl(out / "dns-log.jsonl"), ("client", "name", "type", "family"))
+    diagnosis["echo_requests"] = tally_records(lab.read_jsonl(out / "echo-log.jsonl"), ("family", "path"))
+    rows = judge(cases) if cases else []
+    code = exit_code(rows, failures)
+    if not cases and code == EXIT_PASS:
+        code = EXIT_UNMEASURED
+    summary = render(rows, diagnosis, failures, code)
+    lab.write_json(out / "dualstack-probe.json", {"exit": code, "rows": rows, "failures": failures, "diagnosis": diagnosis})
+    (out / "summary.md").write_text(summary, encoding="utf-8")
+    print(summary)
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(summary + "\n")
+    return code
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the rest
+
+def cleanup() -> int:
+    """The lab torn down whatever state a failed run left: the processes of the lab first, then the namespaces (Linux) or the rule and the adapter (Windows)."""
+    import psutil
+
+    me = os.getpid()
+    for process in psutil.process_iter(["pid", "cmdline"]):
+        if process.info["pid"] != me and any(marker in " ".join(process.info["cmdline"] or []) for marker in LEFTOVER_MARKERS):
+            lab.kill_tree(process.info["pid"])
+    if sys.platform.startswith("linux"):
+        lab.LinuxLab.teardown()
+    else:
+        lab.WindowsLab.teardown()
+    return EXIT_PASS
+
+
+def retail_env(work: Path) -> int:
+    info = json.loads((work / "build.json").read_text(encoding="utf-8"))
+    print("%s=%s" % (ENV_VARIABLE, work / info["binary"]))
+    return EXIT_PASS
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    sub.add_parser("cleanup")
+    env = sub.add_parser("retail-env")
+    env.add_argument("--work", type=Path, required=True)
+    case = sub.add_parser("retail-case")
+    case.add_argument("--client", required=True)
+    case.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        return run_probe(args.out)
+    if args.command == "cleanup":
+        return cleanup()
+    if args.command == "retail-env":
+        return retail_env(args.work)
+    retail_case(args.client, args.out)
+    return EXIT_PASS
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
