@@ -100,7 +100,7 @@ HTTPS_CHECK4 = lab.v4(198, 51, 100, 82)
 HTTPS_CHECK6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x82)
 PORTAL4 = lab.v4(198, 51, 100, 83)
 PORTAL6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x83)
-#: RFC 7050 section 2.2: ``ipv4only.arpa`` has two A records, 192.0.0.170 and 192.0.0.171, and no AAAA on a network with no NAT64: the answer of the internet.
+#: RFC 7050 section 2.2: ``ipv4only.arpa`` has two A records, the well-known IPv4-only addresses of that section (the .170 and .171 of the IETF protocol assignments block), and no AAAA on a network with no NAT64: the answer of the internet.
 NAT64_ADDRESSES = (lab.v4(192, 0, 0, 170), lab.v4(192, 0, 0, 171))
 #: The port of the portal server: the URLs of the service are ``http://`` with no port (RFC 9110 section 4.2.1).
 HTTP_PORT = 80

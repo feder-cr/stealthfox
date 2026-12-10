@@ -858,7 +858,7 @@ def _ask_zone(name: str, qtype: int) -> Tuple[int, List[Tuple[int, bytes]]]:
 
 
 def test_the_zone_answers_the_names_of_the_connectivity_service_as_the_internet_does():
-    """example.org (A, AAAA), cloudflare-dns.com (a valid HTTPS record, A, AAAA), firefox-portal-detection.com (A, AAAA at the portal server) and ipv4only.arpa (RFC 7050: 192.0.0.170 and 192.0.0.171, no AAAA)."""
+    """example.org (A, AAAA), cloudflare-dns.com (a valid HTTPS record, A, AAAA), firefox-portal-detection.com (A, AAAA at the portal server) and ipv4only.arpa (the two well-known IPv4-only addresses of RFC 7050 section 2.2, no AAAA)."""
     assert set(services.CONNECTIVITY_HOSTS) == {"example.org", "cloudflare-dns.com", "firefox-portal-detection.com", "ipv4only.arpa"}
     a = lambda *addresses: (0, [(QTYPE_A, socket.inet_pton(socket.AF_INET, x)) for x in addresses])      # noqa: E731
     aaaa = lambda *addresses: (0, [(QTYPE_AAAA, socket.inet_pton(socket.AF_INET6, x)) for x in addresses])      # noqa: E731
