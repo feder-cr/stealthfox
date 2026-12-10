@@ -53,7 +53,7 @@ def entry(file: str, marker: str = WORDS["known"], nth: int = 1) -> dict:
 
 
 def git(repo: Path, *args: str) -> None:
-    done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=85809106+feder-cr@users.noreply.github.com", *args], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 
 
