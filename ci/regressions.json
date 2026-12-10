@@ -152,5 +152,16 @@
   "fix": "oss-invisible/playwright@31c3fad7e5e304d19f792bfe9ac8003e24580dfa",
   "pr": "oss-invisible/playwright#652",
   "added": "2026-12-09"
+ },
+ {
+  "test": "tests/test_every_job_that_runs_the_suite_has_the_core_main_checker.py::test_every_job_that_runs_the_suite_sets_the_core_main_checker_before_it",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "publish.yml's gate ran the suite without INVISIBLE_CORE_MAIN_CHECKER: publish run 48475463387 of the tag v0.63.0 was red on the 5 tests of the regression registry (`INVISIBLE_CORE_MAIN_CHECKER names no file ('')`); the gate now has the two steps of tests.yml that check out the core's main and export the checker, and a static test requires them in every job that runs the suite",
+  "fix": "oss-invisible/playwright@da46984a6964a8a44da3b5d37bc3ad7f1efcad1e",
+  "pr": "oss-invisible/playwright#654",
+  "added": "2026-12-10"
  }
 ]
