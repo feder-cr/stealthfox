@@ -1,0 +1,610 @@
+"""The executor of one cell of the dual-stack matrix (``_dualstack_cells``) does what its docstring says, with no browser.
+
+What is held:
+
+* the case: its defaults, the ports a destination needs, and a refusal (with where, what and how to correct it) for a key it does not read, a destination it does not know, a declaration or a context on the retail side;
+* the visits: the address of each destination (``?v=n``, no port for the hint site at 443, the IPv6 literal in brackets), the code of Firefox's error page, what a document says, and the rule of the extra visits that
+  looks for HTTP/3 (a count: it stops one visit after the first h3, at the budget, and at anything that is not ``ok``);
+* the candidates of WebRTC: the parse of an ICE line, the class of an address from the plan of the lab (``mdns``, ``<client>.lan4``, ``<router>.wan4``, ``private``, ``other``), the relations between candidates, and that no
+  address of any kind reaches the output (the sources hold no address as text, an error is redacted);
+* the roads: the prefs the retail browser is given for each kind of proxy, the ``proxy`` of the wrapper, the environment of the core's process;
+* the script of the page as text (the same text on every side, no timer, the gathering ends at an event) and its answer unwrapped;
+* a whole measurement on a fake tab (visits, the extra visits, an error page, WebRTC, the session, a reading that fails is ``unmeasured``), and a launch that fails (ours and retail) written as ``launch.ok = false`` with no visit.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+import _dualstack_cells as cells
+import _dualstack_lab as lab
+import _dualstack_services as services
+
+pytestmark = pytest.mark.unit
+
+HERE = Path(__file__).resolve().parent
+SITE_PORT = 40001
+HINT_PORT = 443
+STUN_PORT = 40002
+
+
+def case_of(**changes: Any) -> Dict[str, Any]:
+    raw: Dict[str, Any] = {"name": "unit", "destinations": ["dual", "lit6"], "site_port": SITE_PORT}
+    raw.update(changes)
+    return raw
+
+
+def parsed(side: str = "ours", **changes: Any) -> Dict[str, Any]:
+    return cells.parse_case(case_of(**changes), side)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the case
+
+def test_a_case_has_its_defaults():
+    case = parsed()
+    assert case["road"] == {"kind": "direct"} and case["h3_visits"] == 0 and case["webrtc"] is None and case["session"] is False
+    assert case["prefs"] == {} and case["contexts"] == [] and case["declaration"] is None and case["seed"] == cells.DEFAULT_SEED
+    assert case["site_port"] == SITE_PORT and "hint_port" not in case
+
+
+def test_the_ports_a_destination_needs_are_asked_for():
+    with pytest.raises(cells.CaseError, match="site_port"):
+        cells.parse_case({"name": "x", "destinations": ["dual"]}, "ours")
+    with pytest.raises(cells.CaseError, match="hint_port"):
+        cells.parse_case({"name": "x", "destinations": ["h3hint"]}, "ours")
+    assert cells.parse_case({"name": "x", "destinations": ["h3hint"], "hint_port": HINT_PORT}, "ours")["hint_port"] == HINT_PORT
+    # a destination of a context needs the port too
+    with pytest.raises(cells.CaseError, match="site_port"):
+        cells.parse_case({"name": "x", "contexts": [{"name": "c", "road": {"kind": "direct"}, "destinations": ["dual"]}]}, "ours")
+
+
+@pytest.mark.parametrize("changes, text", [
+    ({"typo": 1}, "typo"),
+    ({"destinations": ["dual", "nowhere"]}, "nowhere"),
+    ({"destinations": ["dual", "dual"]}, "twice"),
+    ({"road": {"kind": "ftp", "host": "h", "port": 1}}, "ftp"),
+    ({"road": {"kind": "socks5", "host": "h"}}, "port"),
+    ({"road": {"kind": "socks5", "host": "h", "port": 1, "user": "u"}}, "user and password"),
+    ({"road": {"kind": "direct", "host": "h"}}, "direct"),
+    ({"h3_visits": -1}, "h3_visits"),
+    ({"webrtc": {"stun": ["name"]}}, "stun_port"),
+    ({"webrtc": {"stun": ["other"], "stun_port": 1}}, "stun"),
+    ({"webrtc": {"permission": "yes"}}, "permission"),
+    ({"prefs": {"a": 1.5}}, "prefs"),
+    ({"name": ""}, "name"),
+])
+def test_a_case_that_cannot_be_run_is_refused_with_where_and_how(changes, text):
+    with pytest.raises(cells.CaseError) as failure:
+        parsed(**changes)
+    message = str(failure.value)
+    assert text in message and message.startswith("case "), message
+    assert ". " in message, "the message must say how to correct it: " + message
+
+
+def test_declaration_and_contexts_are_for_ours_only():
+    with pytest.raises(cells.CaseError, match="ours only"):
+        parsed("retail", declaration="x")
+    context = {"name": "px", "road": {"kind": "socks5", "host": "h", "port": 1}, "destinations": ["dual"]}
+    with pytest.raises(cells.CaseError, match="ours only"):
+        parsed("retail", contexts=[context])
+    case = parsed("ours-remote", contexts=[context], declaration="x")
+    assert case["contexts"][0]["name"] == "px" and case["declaration"] == "x"
+    with pytest.raises(cells.CaseError, match="name"):
+        parsed("ours", contexts=[context, context])
+    with pytest.raises(cells.CaseError, match="name"):
+        parsed("ours", contexts=[dict(context, name="default")])
+
+
+def test_the_prefs_both_browsers_get():
+    assert cells.effective_prefs(parsed(prefs={"network.http.happy_eyeballs_enabled": True})) == {"network.http.happy_eyeballs_enabled": True}
+    with_permission = parsed(webrtc={"permission": True, "stun": [], "stun_port": None}, prefs={"media.navigator.streams.fake": False, "a.b": 1})
+    prefs = cells.effective_prefs(with_permission)
+    assert prefs["media.navigator.permission.disabled"] is True, "the permission is given without a prompt"
+    assert prefs["media.navigator.streams.fake"] is False, "a pref of the case wins over the media prefs"
+    assert prefs["a.b"] == 1
+    assert "media.navigator.permission.disabled" not in cells.effective_prefs(parsed(webrtc={"permission": False}))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the roads and the environment
+
+def test_the_wrapper_is_given_the_proxy_of_a_road():
+    assert cells.ours_proxy({"kind": "direct"}) is None
+    assert cells.ours_proxy({"kind": "socks5", "host": "px.test", "port": 7}) == {"server": "socks5://px.test:7"}
+    got = cells.ours_proxy({"kind": "http", "host": "px.test", "port": 8, "user": "u", "password": "p"})
+    assert got == {"server": "http://px.test:8", "username": "u", "password": "p"}
+
+
+def test_the_retail_browser_is_given_the_road_by_its_prefs():
+    assert cells.retail_road_prefs({"kind": "direct"}) == {"network.proxy.type": 0}
+    http = cells.retail_road_prefs({"kind": "http", "host": "px.test", "port": 8})
+    assert http["network.proxy.type"] == 1 and http["network.proxy.http"] == "px.test" and http["network.proxy.http_port"] == 8
+    assert http["network.proxy.ssl"] == "px.test" and http["network.proxy.ssl_port"] == 8, "an https page goes through the http proxy"
+    for kind, version in (("socks5", 5), ("socks4", 4)):
+        socks = cells.retail_road_prefs({"kind": kind, "host": "px.test", "port": 9})
+        assert socks["network.proxy.socks"] == "px.test" and socks["network.proxy.socks_port"] == 9 and socks["network.proxy.socks_version"] == version
+        assert socks["network.proxy.socks_remote_dns"] is True
+    tls = cells.retail_road_prefs({"kind": "https", "host": "px.test", "port": 10})
+    assert tls["network.proxy.type"] == 2 and "HTTPS%20px.test%3A10" in tls["network.proxy.autoconfig_url"], tls
+    with pytest.raises(cells.RoadUnsupported, match="credentials"):
+        cells.retail_road_prefs({"kind": "http", "host": "px.test", "port": 8, "user": "u", "password": "p"})
+
+
+def test_the_output_never_says_the_credentials_of_a_road():
+    road = {"kind": "socks5", "host": "px.test", "port": 7, "user": "someone", "password": "secret"}
+    assert cells.road_record(road) == {"kind": "socks5", "host": "px.test", "port": 7}
+
+
+def test_the_environment_of_the_process_of_the_core():
+    base = {"PATH": "x", "STEALTHFOX_WEBRTC_NETWORK": "inherited", "KEEP": "1"}
+    plain = cells.cell_environment(parsed(), "ours", base)
+    assert "STEALTHFOX_WEBRTC_NETWORK" not in plain, "a declaration the caller had is not the case's"
+    assert plain["KEEP"] == "1" and "REQUESTS_CA_BUNDLE" not in plain
+    full = cells.cell_environment(parsed(ca_bundle="ca.pem", geoip_mmdb="geo.mmdb", declaration="v4=a;v6=0;p6="), "ours", base)
+    assert full["REQUESTS_CA_BUNDLE"] == "ca.pem" and full["STEALTHFOX_GEOIP_MMDB"] == "geo.mmdb" and full["STEALTHFOX_WEBRTC_NETWORK"] == "v4=a;v6=0;p6="
+    retail = cells.cell_environment(parsed("retail", ca_bundle="ca.pem"), "retail", base)
+    assert "REQUESTS_CA_BUNDLE" not in retail, "the core's variables are for the core's process"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the addresses of the visits
+
+def test_the_address_of_each_destination():
+    case = parsed(destinations=list(cells.DESTINATIONS), hint_port=HINT_PORT)
+    expected = {"dual": "dual.test", "v6only": "v6only.test", "v4only": "v4only.test"}
+    for key, host in expected.items():
+        assert cells.visit_url(case, key, 3) == "https://%s:%d/family?v=3" % (host, SITE_PORT)
+    assert cells.visit_url(case, "lit6", 1) == "https://[%s]:%d/family?v=1" % (lab.SITE6, SITE_PORT)
+    assert cells.visit_url(case, "lit4", 1) == "https://%s:%d/family?v=1" % (lab.SITE4, SITE_PORT)
+    assert cells.visit_url(case, "h3hint", 2) == "https://h3hint.test/family?v=2", "the hint site is at 443: no port in the address"
+    assert cells.visit_url(dict(case, hint_port=HINT_PORT + 1), "h3hint", 2) == "https://h3hint.test:%d/family?v=2" % (HINT_PORT + 1)
+
+
+def test_the_stun_servers_of_a_case():
+    webrtc = {"permission": False, "stun": ["name", "lit4", "lit6"], "stun_port": STUN_PORT}
+    assert cells.stun_servers(webrtc) == ["stun:stun.test:%d" % STUN_PORT, "stun:%s:%d" % (services.STUN4, STUN_PORT), "stun:[%s]:%d" % (services.STUN6, STUN_PORT)]
+    assert cells.stun_servers({"permission": True, "stun": [], "stun_port": None}) == []
+
+
+@pytest.mark.parametrize("text, code", [
+    ("about:neterror?e=connectionFailure&u=https%3A//dual.test/&c=UTF-8&d=x", "connectionFailure"),
+    ("unknown error: Reached error page: about:neterror?e=dnsNotFound&u=https%3A//v6only.test%3A1/", "dnsNotFound"),
+    ("Reached error page: about:certerror?e=nssFailure2&u=x&d=y", "nssFailure2"),
+    ("about:neterror", "unknown"),
+    ("https://dual.test/family", None),
+    ("NS_ERROR_CONNECTION_REFUSED", None),
+    (None, None),
+])
+def test_the_code_of_the_error_page(text, code):
+    assert cells.error_code(text) == code
+
+
+def test_what_a_document_says():
+    ok = cells.read_page({"uri": "u", "text": json.dumps({"family": 6, "protocol": "h2"}), "hop": "h2"})
+    assert ok == {"family": 6, "protocol": "h2", "next_hop": "h2"}
+    unread_hop = cells.read_page({"text": '{"family": 4, "protocol": "h3"}'})
+    assert unread_hop["next_hop"] == cells.UNMEASURED, "a hop the page did not give is unmeasured, never a guess"
+    unread_protocol = cells.read_page({"text": '{"family": 4}', "hop": "h2"})
+    assert unread_protocol["protocol"] == cells.UNMEASURED
+    for bad in ({"text": ""}, {"text": "not json"}, {"text": '{"family": 5}'}, {"text": "[]"}, None):
+        with pytest.raises(ValueError):
+            cells.read_page(bad)
+
+
+@pytest.mark.parametrize("seen, budget, more", [
+    ([("ok", "h2")], 1, False),                                     # the budget is the number of visits it may have
+    ([("ok", "h2")], 4, True),
+    ([("ok", "h2"), ("ok", "h2"), ("ok", "h2")], 4, True),
+    ([("ok", "h2"), ("ok", "h2"), ("ok", "h2"), ("ok", "h2")], 4, False),
+    ([("ok", "h2"), ("ok", "h3")], 4, True),                        # the first h3 gets a confirmation
+    ([("ok", "h2"), ("ok", "h3"), ("ok", "h3")], 4, False),
+    ([("ok", "h2"), ("ok", "h3"), ("ok", "h2")], 4, False),         # whatever the confirmation says
+    ([("ok", "h3")], 4, True),
+    ([("ok", "h3"), ("ok", "h3")], 4, False),
+    ([("ok", "h2"), ("ok", "h3")], 2, False),                       # the budget ends it before the confirmation
+    ([("error:connectionFailure", None)], 4, False),                # a refusal does not change by itself
+    ([("unmeasured", None)], 4, False),
+])
+def test_the_extra_visits_that_look_for_http3(seen, budget, more):
+    assert cells.another_visit(seen, budget) is more
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the candidates
+
+def line(address: str, port: int, kind: str = "host", protocol: str = "UDP", related: Optional[str] = None, related_port: int = 0) -> str:
+    text = "candidate:%d 1 %s 2122252543 %s %d typ %s" % (len(address) + port, protocol, address, port, kind)
+    if related is not None:
+        text += " raddr %s rport %d" % (related, related_port)
+    return text + " generation 0"
+
+
+def test_an_ice_line_is_parsed():
+    host = cells.parse_candidate(line("a1b2.local", 5000))
+    assert host == {"type": "host", "protocol": "udp", "address": "a1b2.local", "port": 5000, "related_address": None, "related_port": None}
+    mapped = cells.parse_candidate("a=" + line(lab.SITE4, 6000, "srflx", related=lab.SITE6, related_port=7000))
+    assert mapped["type"] == "srflx" and mapped["related_port"] == 7000 and mapped["related_address"] == lab.SITE6
+    assert cells.parse_candidate(line(lab.SITE4, 9, protocol="TCP") + " tcptype active")["protocol"] == "tcp"
+    for bad in ("", "candidate:1 1 UDP 1", "candidate:1 1 UDP 1 x y typ host", "foo bar baz qux quux corge grault garply"):
+        assert cells.parse_candidate(bad) is None
+
+
+def test_the_class_of_an_address_is_the_name_the_plan_gives_it():
+    home = lab.client("cli46")
+    exit4 = lab.router(home.router).wan4.client
+    assert cells.address_class(home.v4.client) == "cli46.lan4"
+    assert cells.address_class(home.v6.client) == "cli46.lan6"
+    assert cells.address_class(exit4) == "rt46.wan4", "the address a NAT44 home is seen from is its router's WAN"
+    assert cells.address_class(lab.client("cli6").v6.client) == "cli6.lan6"
+    assert cells.address_class("0123abcd.local") == "mdns"
+    assert cells.address_class(lab.v4(10, 1, 2, 3)) == "private"
+    assert cells.address_class(lab.v4(172, 20, 0, 1)) == "private"
+    assert cells.address_class(lab.v6(0xFD00, 0, 0, 0, 0, 0, 0, 5)) == "private"
+    assert cells.address_class("%s%%eth0" % lab.v6(0xFE80, 0, 0, 0, 0, 0, 0, 5)) == "private", "a zone id is read through"
+    assert cells.address_class(lab.SITE4) == "other" and cells.address_class(lab.v4(8, 8, 8, 8)) == "other" and cells.address_class("not an address") == "other"
+
+
+def test_a_candidate_is_described_without_its_address():
+    home = lab.client("cli46")
+    parsed_host = cells.parse_candidate(line(home.v6.client, 4444))
+    described = cells.describe_candidate(parsed_host)
+    assert described == {"type": "host", "protocol": "udp", "family": 6, "port": 4444, "related_port": None, "address_class": "cli46.lan6"}
+    mdns = cells.describe_candidate(cells.parse_candidate(line("x.local", 4445)))
+    assert mdns["family"] is None and mdns["address_class"] == "mdns", "a name has no family a page can read"
+    srflx = cells.describe_candidate(cells.parse_candidate(line(lab.router("rt46").wan4.client, 5555, "srflx", related=home.v4.client, related_port=4446)))
+    assert srflx["address_class"] == "rt46.wan4" and srflx["related_port"] == 4446 and set(srflx) == {"type", "protocol", "family", "port", "related_port", "address_class"}
+
+
+def candidates(*lines: str) -> List[Dict[str, Any]]:
+    return [cells.parse_candidate(item) for item in lines]
+
+
+def test_the_relations_between_candidates():
+    home = lab.client("cli46")
+    match = candidates(line(home.v6.client, 4000), line(home.v6.client, 4000, "srflx", related=home.v6.client, related_port=4000))
+    assert cells.relations_of(match)["srflx_matches_host"] == [{"family": 6, "protocol": "udp", "matches_host": True}]
+    other_port = candidates(line(home.v6.client, 4000), line(home.v6.client, 4001, "srflx"))
+    assert cells.relations_of(other_port)["srflx_matches_host"][0]["matches_host"] is False
+    through_nat = candidates(line(home.v4.client, 4000), line(lab.router("rt46").wan4.client, 4000, "srflx"))
+    assert cells.relations_of(through_nat)["srflx_matches_host"][0]["matches_host"] is False, "the same port at another address is not a match"
+    hidden = candidates(line("name.local", 4000), line(lab.router("rt46").wan4.client, 4000, "srflx"))
+    assert cells.relations_of(hidden)["srflx_matches_host"][0]["matches_host"] is False, "a name is not known to be an address"
+
+
+def test_consecutive_host_ports_of_the_two_families():
+    home = lab.client("cli46")
+    consecutive = candidates(line(home.v4.client, 4000), line(home.v6.client, 4001))
+    assert cells.relations_of(consecutive)["host_udp_ports_consecutive"] is True
+    far = candidates(line(home.v4.client, 4000), line(home.v6.client, 4005))
+    assert cells.relations_of(far)["host_udp_ports_consecutive"] is False
+    one_family = candidates(line(home.v4.client, 4000), line(home.v4.client, 4001, protocol="TCP"))
+    assert cells.relations_of(one_family)["host_udp_ports_consecutive"] is None, "nothing to compare is not an agreement"
+    assert cells.relations_of([])["host_udp_ports_consecutive"] is None and cells.relations_of([])["srflx_matches_host"] == []
+
+
+def test_the_webrtc_of_the_output_from_the_state_of_the_page():
+    home = lab.client("cli46")
+    state = {"done": True, "gathering": "complete", "gum": "granted", "error": None,
+             "candidates": [line(home.v4.client, 4000), line(home.v6.client, 4001), line(lab.router("rt46").wan4.client, 4000, "srflx", related=home.v4.client, related_port=4000), "garbage"]}
+    errors: List[str] = []
+    result = cells.webrtc_result(state, True, errors)
+    assert result["gathering"] == "complete" and result["permission"] is True and result["get_user_media"] == "granted"
+    assert [c["address_class"] for c in result["candidates"]] == ["cli46.lan4", "cli46.lan6", "rt46.wan4"]
+    assert result["relations"]["host_udp_ports_consecutive"] is True
+    assert errors == ["webrtc: 1 candidate lines are not ICE candidates"]
+    text = json.dumps(result)
+    for address in (home.v4.client, home.v6.client, lab.router("rt46").wan4.client):
+        assert address not in text, "an address reached the output"
+    assert cells.webrtc_result(dict(state, gum="granted"), False, [])["get_user_media"] is None, "no permission asked, no reading of it"
+
+
+def test_a_webrtc_that_could_not_be_read_is_unmeasured_not_empty():
+    result = cells.webrtc_unmeasured(True)
+    assert result["gathering"] == cells.UNMEASURED and result["candidates"] == [] and result["relations"]["host_udp_ports_consecutive"] is None
+
+
+def test_an_error_carries_no_address():
+    home = lab.client("cli46")
+    for address in (home.v4.client, home.v6.client, lab.SITE6):
+        for text in ("connect to %s failed" % address, "connect to [%s]:443 failed" % address, "peer %s:443 reset" % address):
+            assert address not in cells.redact(text), text
+    assert cells.redact("about:blank, v4only.test and 12:30:45 stay readable").startswith("about:blank, v4only.test")
+    assert len(cells.redact("x" * 1000)) == 400
+    assert cells.error_of(RuntimeError("no route to %s" % lab.SITE4)) == {"class": "RuntimeError", "message": "no route to <address>"}
+
+
+def test_the_sources_of_the_executor_hold_no_address():
+    text = (HERE / "_dualstack_cells.py").read_text(encoding="utf-8") + (HERE / "test_dualstack_cells.py").read_text(encoding="utf-8")
+    assert not re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text), "an IPv4 address is written as text"
+    assert not re.findall(r"\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){3,}\b", text), "an IPv6 address is written as text"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the script of the page
+
+def test_the_script_of_the_page_is_one_text_for_every_side():
+    text = cells.call_text("1 + 1")
+    assert text.startswith("(function () { try { var value = (1 + 1);") and "JSON.stringify" in text
+    source = cells.injection_source("1 + 1")
+    assert source.startswith("document.documentElement.setAttribute('%s', " % cells.ANSWER_ATTRIBUTE) and text in source
+    assert cells.unwrap(json.dumps({"ok": True, "value": {"a": 1}})) == {"a": 1}
+    assert cells.unwrap(json.dumps({"ok": True, "value": None})) is None
+    with pytest.raises(cells.CellScriptError, match="no answer"):
+        cells.unwrap(None)
+    with pytest.raises(cells.CellScriptError, match="ReferenceError"):
+        cells.unwrap(json.dumps({"ok": False, "error": "ReferenceError: x is not defined"}))
+
+
+def test_the_webrtc_script_ends_at_an_event_and_uses_no_timer():
+    for permission in (True, False):
+        script = cells.webrtc_start_js(cells.stun_servers({"permission": permission, "stun": ["name", "lit6"], "stun_port": STUN_PORT}), permission)
+        assert "icegatheringstatechange" in script and "'complete'" in script and "createDataChannel" in script and "createOffer" in script and "setLocalDescription" in script
+        assert not re.search(r"set(?:Timeout|Interval)\(|requestAnimationFrame", script), "a timer of the page decides when the gathering ends"
+        config = json.loads(script[script.rindex("})(") + 3:-1])
+        assert config["permission"] is permission and config["servers"][0] == "stun:stun.test:%d" % STUN_PORT
+    assert "getUserMedia({audio: true})" in cells.webrtc_start_js([], True), "the permission is exercised by the same call a page makes"
+    assert cells.WEBRTC_READ_JS == "window.__cellRtc || null"
+    assert "nextHopProtocol" in cells.READ_JS and "documentURI" in cells.READ_JS
+    assert "resolvedOptions().timeZone" in cells.SESSION_JS and "navigator.languages" in cells.SESSION_JS
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- a whole measurement on a fake tab
+
+class FakeTab(cells.Tab):
+    """A tab that answers from a table: what each address does, what the page says, and the state of the WebRTC after a number of looks."""
+
+    def __init__(self, behaviour: Dict[str, Any], rtc: Optional[Dict[str, Any]] = None, looks: int = 2, failing: Optional[str] = None) -> None:
+        self.behaviour, self.rtc, self.looks, self.failing = behaviour, rtc, looks, failing
+        self.visited: List[str] = []
+        self.url: Optional[str] = None
+        self.reads = 0
+        self.last: Optional[str] = None
+
+    def goto(self, url: str) -> Optional[str]:
+        self.visited.append(url)
+        self.last = url
+        what = self.behaviour(url)
+        if what.get("error"):
+            self.url = "about:neterror?e=%s&u=x" % what["error"]
+            return "Reached error page: " + self.url
+        self.url = url
+        return what.get("raise")
+
+    def current_url(self) -> Optional[str]:
+        return self.url
+
+    def page_eval(self, code: str) -> Any:
+        if self.failing == code:
+            raise cells.CellScriptError("the script threw in the page: boom")
+        if code == cells.READ_JS:
+            what = self.behaviour(self.last)
+            return {"uri": self.last, "text": json.dumps({"family": what["family"], "protocol": what["protocol"]}), "hop": what.get("hop", what["protocol"])}
+        if code == cells.SESSION_JS:
+            return {"timezone": "Europe/Rome", "language": "it-IT", "languages": ["it-IT", "it"]}
+        if code == cells.WEBRTC_READ_JS:
+            self.reads += 1
+            return dict(self.rtc, done=self.reads >= self.looks, gathering="complete" if self.reads >= self.looks else "gathering")
+        assert "icegatheringstatechange" in code, code
+        return None
+
+    def pause(self) -> None:
+        pass
+
+
+def opened(tab: cells.Tab, extra: Optional[Dict[str, cells.Tab]] = None) -> cells.Opened:
+    return cells.Opened(tab, (lambda road: extra[road["host"]]) if extra else None)
+
+
+def measure(tab: cells.Tab, **changes: Any) -> Dict[str, Any]:
+    case = parsed(**changes)
+    record = cells.new_record("ours", case["name"])
+    cells.measure_tabs(opened(tab), case, record)
+    return record
+
+
+def h3_after_the_first(url: str) -> Dict[str, Any]:
+    n = int(url.rsplit("v=", 1)[1])
+    return {"family": 6, "protocol": "h2" if n == 1 else "h3"}
+
+
+def test_the_visits_of_a_cell_and_the_extra_ones_that_look_for_http3():
+    tab = FakeTab(h3_after_the_first)
+    record = measure(tab, destinations=["dual"], h3_visits=4)
+    rows = record["visits"]
+    assert [(r["n"], r["protocol"], r["outcome"]) for r in rows] == [(1, "h2", "ok"), (2, "h3", "ok"), (3, "h3", "ok")], "the first h3 and its confirmation, and no more"
+    assert all(r["context"] == "default" and r["dest"] == "dual" and r["family"] == 6 and r["next_hop"] == r["protocol"] for r in rows)
+    assert [u.rsplit("?", 1)[1] for u in tab.visited] == ["v=1", "v=2", "v=3"]
+
+
+def test_a_destination_that_never_gets_http3_stops_at_the_budget_and_one_that_fails_stops_at_once():
+    def behaviour(url: str) -> Dict[str, Any]:
+        return {"error": "connectionFailure"} if "lit6" in url or "[" in url else {"family": 4, "protocol": "h2"}
+
+    record = measure(FakeTab(behaviour), destinations=["v4only", "lit6"], h3_visits=2)
+    by_dest = {d: [r for r in record["visits"] if r["dest"] == d] for d in ("v4only", "lit6")}
+    assert [r["n"] for r in by_dest["v4only"]] == [1, 2, 3] and {r["protocol"] for r in by_dest["v4only"]} == {"h2"}
+    assert len(by_dest["lit6"]) == 1
+    failed = by_dest["lit6"][0]
+    assert failed["outcome"] == "error:connectionFailure" and failed["family"] is None and failed["protocol"] is None and failed["next_hop"] is None
+    assert record["errors"] == []
+
+
+def test_a_visit_that_could_not_be_read_is_unmeasured_and_says_why():
+    def behaviour(url: str) -> Dict[str, Any]:
+        return {"raise": "NS_ERROR_SOMETHING"} if "dual" in url else {"family": 4, "protocol": "h2"}
+
+    record = measure(FakeTab(behaviour, failing=cells.READ_JS), destinations=["dual", "v4only"])
+    assert [r["outcome"] for r in record["visits"]] == [cells.UNMEASURED, cells.UNMEASURED]
+    assert len(record["errors"]) == 2 and "no error page to read" in record["errors"][0] and "could not be read" in record["errors"][1]
+    assert all(r["family"] is None and r["protocol"] is None for r in record["visits"])
+
+
+def test_a_session_and_a_webrtc_are_read_when_asked():
+    home = lab.client("cli46")
+    rtc = {"candidates": [line(home.v4.client, 4000), line(home.v6.client, 4001), line(lab.router("rt46").wan4.client, 4000, "srflx", related=home.v4.client, related_port=4000)],
+           "gum": "granted", "error": None}
+    tab = FakeTab(lambda url: {"family": 6, "protocol": "h2"}, rtc, looks=3)
+    record = measure(tab, destinations=["dual"], session=True, webrtc={"permission": True, "stun": ["name", "lit4"], "stun_port": STUN_PORT})
+    assert record["session"] == {"timezone": "Europe/Rome", "language": "it-IT", "languages": ["it-IT", "it"]}
+    assert tab.reads == 3, "the page is looked at until the gathering is complete"
+    assert record["webrtc"]["gathering"] == "complete" and record["webrtc"]["get_user_media"] == "granted"
+    assert [c["address_class"] for c in record["webrtc"]["candidates"]] == ["cli46.lan4", "cli46.lan6", "rt46.wan4"]
+    assert tab.visited[-1] == "https://dual.test:%d/family?v=0" % SITE_PORT, "WebRTC runs on a document of a destination the cell reached"
+    assert record["errors"] == []
+    assert set(record["webrtc"]) == {"permission", "gathering", "candidates", "relations", "get_user_media"}
+
+
+def test_a_webrtc_that_never_completes_says_so_and_keeps_what_it_has(monkeypatch):
+    home = lab.client("cli46")
+    tab = FakeTab(lambda url: {"family": 4, "protocol": "h2"}, {"candidates": [line(home.v4.client, 4000)], "gum": None, "error": None}, looks=10 ** 9)
+    monkeypatch.setattr(cells, "WEBRTC_DEADLINE_S", 0.0)       # the deadline only ends a hang: here it is over at the first look
+    record = measure(tab, destinations=["v4only"], webrtc={"permission": False, "stun": [], "stun_port": None})
+    assert record["webrtc"]["gathering"] == "gathering" and len(record["webrtc"]["candidates"]) == 1
+    assert any("did not reach 'complete'" in e for e in record["errors"])
+
+
+def test_webrtc_with_no_document_to_run_on_is_unmeasured():
+    record = measure(FakeTab(lambda url: {"error": "connectionFailure"}), destinations=["dual"], webrtc={"permission": True, "stun": [], "stun_port": None})
+    assert record["webrtc"] == cells.webrtc_unmeasured(True)
+    assert any("no destination" in e for e in record["errors"])
+
+
+def test_the_session_that_cannot_be_read_is_unmeasured_not_a_value():
+    record = measure(FakeTab(lambda url: {"family": 4, "protocol": "h2"}, failing=cells.SESSION_JS), destinations=[], session=True)
+    assert record["session"] == {"timezone": "unmeasured", "language": "unmeasured", "languages": "unmeasured"}
+    assert len(record["errors"]) == 1 and "session" in record["errors"][0]
+
+
+def test_the_contexts_of_a_case_are_visited_with_their_own_tab():
+    default = FakeTab(lambda url: {"family": 6, "protocol": "h2"})
+    second = FakeTab(lambda url: {"family": 4, "protocol": "h2"})
+    case = parsed(destinations=["dual"], contexts=[{"name": "proxied", "road": {"kind": "socks5", "host": "px.test", "port": 7}, "destinations": ["dual", "v4only"]}])
+    record = cells.new_record("ours", "unit")
+    cells.measure_tabs(opened(default, {"px.test": second}), case, record)
+    assert [(r["context"], r["dest"], r["family"]) for r in record["visits"]] == [("default", "dual", 6), ("proxied", "dual", 4), ("proxied", "v4only", 4)]
+    assert len(default.visited) == 1 and len(second.visited) == 2
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the record and the launch
+
+def test_the_record_has_its_fixed_keys_and_is_json():
+    record = cells.new_record("retail", "unit")
+    assert set(record) == {"side", "case", "prefs_that_differ", "tls", "launch", "visits", "webrtc", "session", "errors", "road", "declaration"}
+    assert record["tls"] == "acceptInsecureCerts" and cells.new_record("ours", "u")["tls"] == "ignore_https_errors" and cells.new_record("ours-remote", "u")["tls"] == "ignore_https_errors"
+    assert record["launch"] == {"ok": False, "error": None} and record["webrtc"] is None and record["session"] is None
+    json.dumps(record)
+
+
+def test_a_launch_of_ours_that_fails_is_a_record_and_not_an_exception(monkeypatch):
+    import invisible_playwright
+
+    class Refusing:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        def __enter__(self) -> Any:
+            raise RuntimeError("the core refuses a proxy whose exit is %s" % lab.SITE4)
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Refusing)
+    case = parsed(road={"kind": "socks5", "host": "px.test", "port": 7}, prefs={"a.b": True})
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", case, record)
+    assert record["launch"] == {"ok": False, "error": {"class": "RuntimeError", "message": "the core refuses a proxy whose exit is <address>"}}
+    assert record["visits"] == [] and record["webrtc"] is None
+    assert record["prefs_that_differ"] == {"a.b": True} and record["road"] == {"kind": "socks5", "host": "px.test", "port": 7}
+
+
+def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of_the_case(monkeypatch):
+    import invisible_playwright
+
+    seen: Dict[str, Any] = {}
+
+    class Page:
+        def __init__(self, options: Dict[str, Any]) -> None:
+            self.options = options
+
+    class Browser:
+        def new_page(self, **options: Any) -> Page:
+            seen["page_options"] = options
+            return Page(options)
+
+    class Recording:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen["args"], seen["kwargs"] = args, kwargs
+
+        def __enter__(self) -> Browser:
+            seen["environment"] = {k: os.environ.get(k) for k in ("REQUESTS_CA_BUNDLE", "STEALTHFOX_GEOIP_MMDB", "STEALTHFOX_WEBRTC_NETWORK")}
+            return Browser()
+
+        def __exit__(self, *exc: Any) -> None:
+            seen["closed"] = True
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Recording)
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: seen.setdefault("measured", True))
+    case = parsed(road={"kind": "http", "host": "px.test", "port": 8, "user": "u", "password": "p"}, prefs={"a.b": 1}, ca_bundle="ca.pem", geoip_mmdb="geo.mmdb", declaration="v4=a;v6=0;p6=",
+                  webrtc={"permission": True, "stun": [], "stun_port": None}, seed=7)
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", case, record)
+    assert record["launch"]["ok"] is True and seen["measured"] and seen["closed"]
+    assert seen["args"] == (7,) and seen["kwargs"]["headless"] is True
+    assert seen["kwargs"]["proxy"] == {"server": "http://px.test:8", "username": "u", "password": "p"}
+    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, "media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+    assert seen["page_options"] == {"ignore_https_errors": True}
+    assert seen["environment"] == {"REQUESTS_CA_BUNDLE": "ca.pem", "STEALTHFOX_GEOIP_MMDB": "geo.mmdb", "STEALTHFOX_WEBRTC_NETWORK": "v4=a;v6=0;p6="}
+    assert record["declaration"] == "v4=a;v6=0;p6=" and "password" not in json.dumps(record) and record["road"] == {"kind": "http", "host": "px.test", "port": 8}
+    assert os.environ.get("REQUESTS_CA_BUNDLE") != "ca.pem", "the environment of the process is what it was when the run ends"
+
+
+def test_a_retail_launch_that_fails_is_a_record_too(monkeypatch):
+    def missing() -> str:
+        raise cells.retail.MissingReference("MISSING REFERENCE: no retail Firefox 159")
+
+    monkeypatch.setattr(cells.retail, "retail_executable", missing)
+    record = cells.new_record("retail", "unit")
+    cells.run_side("retail", parsed("retail"), record)
+    assert record["launch"]["ok"] is False and record["launch"]["error"]["class"] == "MissingReference" and record["visits"] == []
+
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    record = cells.new_record("retail", "unit")
+    cells.run_side("retail", parsed("retail", road={"kind": "http", "host": "px.test", "port": 8, "user": "u", "password": "p"}), record)
+    assert record["launch"]["error"]["class"] == "RoadUnsupported" and "credentials" in record["launch"]["error"]["message"] and record["visits"] == []
+
+
+def test_the_retail_session_is_given_the_certificate_capability_and_the_prefs_of_the_case(monkeypatch, tmp_path):
+    made: Dict[str, Any] = {}
+
+    class Fake(cells.CellRetailSession):
+        def __enter__(self) -> "Fake":
+            made["prefs"], made["capabilities"], made["executable"] = self.prefs, self.capabilities, self.executable
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            made["closed"] = True
+
+    monkeypatch.setattr(cells, "CellRetailSession", Fake)
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: made.setdefault("tab", type(opened.default).__name__))
+    case = parsed("retail", prefs={"network.http.happy_eyeballs_enabled": True}, road={"kind": "socks5", "host": "px.test", "port": 7})
+    record = cells.new_record("retail", "unit")
+    cells.run_side("retail", case, record)
+    assert made["capabilities"] == {"acceptInsecureCerts": True} and made["executable"] == "firefox" and made["tab"] == "RetailTab" and made["closed"] is True
+    assert made["prefs"]["network.http.happy_eyeballs_enabled"] is True and made["prefs"]["network.proxy.socks"] == "px.test"
+
+
+def test_the_command_line_writes_the_record_whatever_the_launch_did(monkeypatch, tmp_path):
+    def missing() -> str:
+        raise cells.retail.MissingReference("no retail")
+
+    monkeypatch.setattr(cells.retail, "retail_executable", missing)
+    case_file, out = tmp_path / "case.json", tmp_path / "out" / "record.json"
+    case_file.write_text(json.dumps(case_of()), encoding="utf-8")
+    assert cells.main(["run", "--side", "retail", "--case", str(case_file), "--out", str(out)]) == 0
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert record["side"] == "retail" and record["case"] == "unit" and record["launch"]["ok"] is False and record["visits"] == []
+    case_file.write_text(json.dumps(case_of(declaration="x")), encoding="utf-8")
+    assert cells.main(["run", "--side", "retail", "--case", str(case_file), "--out", str(out)]) == 2
+    assert json.loads(out.read_text(encoding="utf-8"))["launch"]["error"]["class"] == "CaseError"
