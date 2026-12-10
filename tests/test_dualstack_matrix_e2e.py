@@ -296,7 +296,7 @@ def run_matrix(world: World, part: Tuple[int, int]) -> Measured:
     for ref in wanted:
         executor = ref.executor
         roads = [ref.road] if ref.road is not None else []
-        references[ref.id] = execute(world, _run_name("retail-" + ref.id), executor, "retail", matrix.build_reference_case(ref, world.ports), _net(world, ref.net), roads, watch=False)
+        references[ref.id] = execute(world, _run_name("retail-" + ref.id), executor, "retail", matrix.build_reference_case(ref, world.ports, str(world.ca_bundle)), _net(world, ref.net), roads, watch=False)
     ours: Dict[str, matrix.RunData] = {}
     for cell in selected:
         roads = ([cell.road] if cell.road is not None else []) + [c.road for c in cell.contexts]

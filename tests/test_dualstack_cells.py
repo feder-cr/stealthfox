@@ -27,6 +27,12 @@ import _dualstack_services as services
 
 pytestmark = pytest.mark.unit
 
+
+@pytest.fixture(autouse=True)
+def no_settling_deadline(monkeypatch):
+    """A fake tab does not change by itself: the deadline of the wait for an error page is over at the first look, so a test that has none does not wait for it."""
+    monkeypatch.setattr(cells, "SETTLE_DEADLINE_S", 0.0)
+
 HERE = Path(__file__).resolve().parent
 SITE_PORT = 40001
 HINT_PORT = 443
@@ -700,3 +706,49 @@ def test_the_report_folder_keeps_the_raw_record_of_every_run_and_the_lab_has_one
     first.write_text(pem_of("QUJD").rstrip("\n"), encoding="ascii")
     second.write_text(pem_of("REVG"), encoding="ascii")
     assert cells.pem_bodies(e2e._trust_of_the_lab(tmp_path, first, second).read_text(encoding="ascii")) == ["QUJD", "REVG"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- a navigation that failed is settled before the next one, and a timeout is an outcome
+
+def test_a_navigation_that_timed_out_is_error_timeout_with_its_limit_in_the_errors():
+    assert cells.navigation_timeout("Page.goto: Timeout 60000ms exceeded.\nCall log:") == 60000 and cells.navigation_timeout("Page.goto: NS_ERROR_UNKNOWN_HOST") is None and cells.navigation_timeout(None) is None
+    record = measure(FakeTab(lambda url: {"raise": "Page.goto: Timeout 60000ms exceeded."}), destinations=["v4only"], h3_visits=2)
+    assert [(r["outcome"], r["family"]) for r in record["visits"]] == [("error:timeout", None)]
+    assert record["errors"] == ["visit default/v4only/1: the navigation did not end within its limit of 60000 ms"]
+    assert cells.GOTO_MS >= 30000, "the limit of a navigation is not under the 30 s the tests give a wait for something that must happen"
+
+
+class SlowErrorPage(FakeTab):
+    """The browser puts the page of the error in the tab only some looks after the navigation was refused, as the engine does: a navigation made before that is interrupted by it."""
+
+    def __init__(self, looks_until_the_page: int) -> None:
+        super().__init__(lambda url: {"family": 4, "protocol": "h2"})
+        self.looks_until_the_page, self.looks = looks_until_the_page, 0
+        self.interrupted: List[str] = []
+
+    def goto(self, url: str) -> Optional[str]:
+        if self.looks_until_the_page and self.looks < self.looks_until_the_page and self.visited and "v6only" in self.visited[-1]:
+            self.interrupted.append(url)
+        self.visited.append(url)
+        if "v6only" in url:
+            self.looks = 0
+            self.url = url
+            return "Page.goto: NS_ERROR_UNKNOWN_HOST"
+        self.url = url
+        return None
+
+    def current_url(self) -> Optional[str]:
+        if self.visited and "v6only" in self.visited[-1]:
+            self.looks += 1
+            if self.looks >= self.looks_until_the_page:
+                self.url = "about:neterror?e=dnsNotFound&u=x"
+        return self.url
+
+
+def test_the_next_navigation_waits_for_the_page_of_the_error_of_the_last_one(monkeypatch):
+    monkeypatch.setattr(cells, "SETTLE_DEADLINE_S", 30.0)
+    tab = SlowErrorPage(looks_until_the_page=3)
+    record = measure(tab, destinations=["v6only", "v4only"])
+    assert [(r["dest"], r["outcome"]) for r in record["visits"]] == [("v6only", "error:NS_ERROR_UNKNOWN_HOST"), ("v4only", "ok")]
+    assert tab.interrupted == [], "the next navigation came while the page of the error was still on its way"
+    assert record["errors"] == []

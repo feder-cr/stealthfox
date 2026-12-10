@@ -409,12 +409,13 @@ def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str) -> Dic
     return case
 
 
-def build_reference_case(ref: Reference, ports: Ports) -> Dict[str, Any]:
-    """The case file of the retail run of ``ref``: no declaration, no contexts, and the same prefs ours was given where the cell says so."""
+def build_reference_case(ref: Reference, ports: Ports, ca_bundle: str) -> Dict[str, Any]:
+    """The case file of the retail run of ``ref``: no declaration, no contexts, the same prefs ours was given where the cell says so, and the authority of the lab (the executor imports it into the retail profile)."""
     case = _body("retail-" + ref.id, ref.workload, ports)
     case["road"] = _road_json(ref.road, ports)
     if ref.prefs:
         case["prefs"] = dict(ref.prefs)
+    case["ca_bundle"] = ca_bundle
     return case
 
 
@@ -771,6 +772,9 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
         launch = data.record.get("launch") or {}
         if not launch.get("ok"):
             problems.append("the retail run %s did not launch: %s" % (ref.id, (launch.get("error") or {}).get("message", "no reason given")))
+            continue
+        if data.record.get("tls") != cells.TLS_RETAIL_CA:
+            problems.append("the retail run %s did not import the lab's authority into its profile (tls is %s): every https visit of it would be a certificate error" % (ref.id, data.record.get("tls")))
             continue
         if ref in DIAGNOSTICS:
             continue

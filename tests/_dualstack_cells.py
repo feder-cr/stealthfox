@@ -73,6 +73,7 @@ RETAIL_CAPABILITIES = {TLS_RETAIL: True}
 #: What a page of the lab is asked to say, and the deadlines of the waits: a navigation, and the end of the ICE gathering (the event ``icegatheringstatechange`` to ``complete``; the deadline only ends a hang).
 GOTO_MS = 60000
 WEBRTC_DEADLINE_S = 90.0
+SETTLE_DEADLINE_S = 30.0
 PAUSE_MS = 200
 #: The query of the document the WebRTC read runs on: the visit number 0, never a visit of the output.
 WEBRTC_VISIT = 0
@@ -557,16 +558,30 @@ def visit_row(context: str, dest: str, n: int, outcome: str, read: Optional[Dict
     return {"context": context, "dest": dest, "n": n, "outcome": outcome, "family": read.get("family"), "protocol": read.get("protocol"), "next_hop": read.get("next_hop")}
 
 
+def settle(tab: Tab) -> None:
+    """After a navigation that failed, until the browser has put the page of the error in the tab (the event the next navigation must not interrupt: it is "interrupted by another navigation" and ends
+    in NS_BINDING_ABORTED), or the deadline. The page may also have none (a refused navigation that left the page where it was)."""
+    wait_until(lambda: error_code(tab.current_url()) is not None, SETTLE_DEADLINE_S, tab.pause)
+
+
 def read_visit(tab: Tab, context: str, dest: str, n: int, url: str, errors: List[str]) -> Dict[str, Any]:
     """One visit: the navigation, and then either the code of the error page or what the document says."""
     problem = tab.goto(url)
     code = error_code(tab.current_url()) or error_code(problem)
     if code is not None:
+        settle(tab)
         return visit_row(context, dest, n, "error:" + code)
     name = error_name(problem)
     if name is not None:
+        settle(tab)
         return visit_row(context, dest, n, "error:" + name)
+    limit = navigation_timeout(problem)
+    if limit is not None:
+        errors.append("visit %s/%s/%d: the navigation did not end within its limit of %d ms" % (context, dest, n, limit))
+        settle(tab)
+        return visit_row(context, dest, n, "error:timeout")
     if problem is not None:
+        settle(tab)
         errors.append("visit %s/%s/%d: the navigation failed with no error page and no NS_ERROR name to read: %s" % (context, dest, n, redact(problem)))
         return visit_row(context, dest, n, UNMEASURED)
     try:
@@ -574,6 +589,12 @@ def read_visit(tab: Tab, context: str, dest: str, n: int, url: str, errors: List
     except (ValueError, CellScriptError, RuntimeError, OSError) as failure:
         errors.append("visit %s/%s/%d: the document could not be read: %s: %s" % (context, dest, n, type(failure).__name__, redact(str(failure))))
         return visit_row(context, dest, n, UNMEASURED)
+
+
+def navigation_timeout(text: Optional[str]) -> Optional[int]:
+    """The limit in milliseconds of a navigation that ended with ``Timeout <N>ms exceeded`` (Playwright's own words), None when it did not."""
+    match = re.search(r"Timeout ([0-9]+)ms exceeded", text or "")
+    return int(match.group(1)) if match else None
 
 
 def another_visit(seen: Sequence[Tuple[str, Optional[str]]], budget: int) -> bool:

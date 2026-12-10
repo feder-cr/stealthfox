@@ -132,8 +132,9 @@ def test_the_case_file_of_ours_is_one_the_executor_reads(cell):
 
 @pytest.mark.parametrize("ref", m.references_of(list(m.cells_catalogue())), ids=lambda r: r.id)
 def test_the_case_file_of_a_retail_reference_is_one_the_executor_reads(ref):
-    parsed = cells.parse_case(m.build_reference_case(ref, fake_ports()), "retail")
+    parsed = cells.parse_case(m.build_reference_case(ref, fake_ports(), "lab-trust.pem"), "retail")
     assert parsed["declaration"] is None and parsed["contexts"] == [] and "network.trr.uri" not in parsed["prefs"]
+    assert parsed["ca_bundle"] == "lab-trust.pem", "every retail run imports the authority of the lab: the executor reads it from the case"
     assert parsed["webrtc"] is None or parsed["webrtc"]["stun_port"] == STUN_PORT
 
 
@@ -492,7 +493,9 @@ def test_a_socks5_cell_judges_the_atyp_and_the_doh_beside_its_columns():
 def control_record(lit6: str, dual: str, launch_ok: bool = True, rtc: Any = None) -> m.RunData:
     visits = [visit("dual", **({"outcome": "error:x"} if dual == "error" else {"family": int(dual)})), visit("lit6", **({"outcome": "error:x"} if lit6 == "error" else {"family": int(lit6)})),
               visit("lit4", 4)]
-    return run(record(visits, rtc if rtc is not None else webrtc(), launch_ok=launch_ok))
+    data = run(record(visits, rtc if rtc is not None else webrtc(), launch_ok=launch_ok))
+    data.record["tls"] = cells.TLS_RETAIL_CA
+    return data
 
 
 def reference_set(**runs: m.RunData) -> Dict[str, m.RunData]:
@@ -519,6 +522,9 @@ def test_a_retail_run_that_did_not_launch_was_not_made_or_did_not_read_something
     ref = m.Reference("cli46", "standard")
     assert any("did not launch" in p for p in m.control_problems(reference_set(cli46=control_record("6", "6", launch_ok=False)), [ref]))
     assert any("was not made" in p for p in m.control_problems({}, [ref]))
+    untrusted = control_record("6", "6")
+    untrusted.record["tls"] = cells.TLS_RETAIL
+    assert any("did not import the lab's authority" in p for p in m.control_problems(reference_set(cli46=untrusted), [ref])), "a retail run that does not trust the lab reads every https visit as an error"
     assert any("webrtc.host was not measured" in p for p in m.control_problems(reference_set(cli46=control_record("6", "6", rtc=webrtc(gathering="gathering"))), [ref]))
     diagnosis = m.DIAGNOSTICS[0]
     assert m.control_problems({diagnosis.id: control_record("error", "error")}, [diagnosis]) == [], "the diagnosis is reported, never judged"
