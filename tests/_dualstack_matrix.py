@@ -1136,9 +1136,18 @@ def check_zone(ours: Dict[str, Any], retail: Dict[str, Any], net: str, zone_of: 
     return out
 
 
-def check_context_zone(extra: Dict[str, Any], zone_of: Callable[[str], Optional[str]]) -> Optional[Difference]:
-    """The zone of a context with a proxy of its own is the zone the GeoIP gives the address the lab's server saw of that context's visit (the exit of that proxy)."""
-    family = extra.get("family")
+def context_exit_family(road: Road, arrived: Any) -> Optional[int]:
+    """The family of the exit of the proxy of a context: the one of its road when the road has one family (the lab fixes it, whatever the visit did), else the family the visit arrived by (None when it
+    did not arrive: nothing is known)."""
+    if road.policy in (proxies.V4, proxies.V6):
+        return 4 if road.policy == proxies.V4 else 6
+    return arrived if arrived in (4, 6) else None
+
+
+def check_context_zone(extra: Dict[str, Any], zone_of: Callable[[str], Optional[str]], road: Road) -> Optional[Difference]:
+    """The zone of a context with a proxy of its own (``road``) is the zone the GeoIP gives the exit of that proxy. The exit is read from the road, not from the visit of the context: that visit can fail (a
+    name behind an exit that has only IPv6) and the zone of the session is still the context's."""
+    family = context_exit_family(road, extra.get("family"))
     zone = extra.get("timezone")
     expected = zone_of(proxy_exit_address(family)) if family in (4, 6) else None
     if expected is None or zone in (None, UNMEASURED):
@@ -1221,7 +1230,7 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
         elif check == "connect-target":
             found = [check_connect_target(ours.proxy_log, ports.site)]
         elif check == "context-zone":
-            found = [check_context_zone(ours.extra, zone_of)]
+            found = [check_context_zone(ours.extra, zone_of, cell.contexts[0].road)]
         result.differences += [d for d in found if d is not None]
     return result
 

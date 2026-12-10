@@ -563,9 +563,25 @@ def test_the_zone_ours_declares_is_the_zone_of_the_address_retail_arrived_by():
 
 def test_the_zone_of_a_context_is_the_zone_of_the_exit_of_its_own_proxy():
     zones = {m.proxy_exit_address(6): "Asia/Seoul", m.proxy_exit_address(4): "America/Sao_Paulo"}
-    assert m.check_context_zone({"timezone": "Asia/Seoul", "family": 6}, zones.get) is None
-    assert m.check_context_zone({"timezone": "America/Sao_Paulo", "family": 6}, zones.get).signature == "zone.context ours=America/Sao_Paulo expected=Asia/Seoul"
-    assert m.check_context_zone({"timezone": "Asia/Seoul", "family": None}, zones.get).unmeasured
+    both = m.CONTEXT_ROAD_DUAL
+    assert m.check_context_zone({"timezone": "Asia/Seoul", "family": 6}, zones.get, both) is None
+    assert m.check_context_zone({"timezone": "America/Sao_Paulo", "family": 6}, zones.get, both).signature == "zone.context ours=America/Sao_Paulo expected=Asia/Seoul"
+    assert m.check_context_zone({"timezone": "Asia/Seoul", "family": None}, zones.get, both).unmeasured, "an exit with both families is known by the visit only"
+
+
+def test_the_exit_of_a_context_with_one_family_is_known_when_its_visit_failed():
+    """context-c: the visit of the name behind an exit that has only IPv6 ends in an error page, so the record has no family: the expected zone is still the one of the IPv6 exit of the road."""
+    zones = {m.proxy_exit_address(6): "Asia/Seoul", m.proxy_exit_address(4): "America/Sao_Paulo"}
+    road = m.CONTEXT_ROAD_V6
+    assert m.context_exit_family(road, None) == 6 and m.context_exit_family(m.LAUNCH_ROAD, None) == 4 and m.context_exit_family(m.CONTEXT_ROAD_DUAL, None) is None
+    assert m.context_exit_family(m.CONTEXT_ROAD_DUAL, 4) == 4
+    failed = {"timezone": "America/Sao_Paulo", "family": None}
+    assert m.check_context_zone(failed, zones.get, road).signature == "zone.context ours=America/Sao_Paulo expected=Asia/Seoul"
+    assert m.check_context_zone({"timezone": "Asia/Seoul", "family": None}, zones.get, road) is None
+    assert m.check_context_zone({"timezone": m.UNMEASURED, "family": None}, zones.get, road).unmeasured
+    cell = m.cell_by_id("context-c")
+    result = m.judge_cell(cell, run(record(), extra=failed), {}, fake_ports(), zones.get)
+    assert [d.signature for d in result.differences] == ["zone.context ours=America/Sao_Paulo expected=Asia/Seoul"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- one cell
