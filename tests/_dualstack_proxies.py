@@ -4,7 +4,7 @@
 
 ``FILE`` (``--config``) is a JSON list with one object per proxy: ``name``, ``type`` (``http`` | ``https`` | ``socks5`` | ``socks4``), ``host`` and ``port`` to listen on (port 0: an
 ephemeral one), and optionally ``policy`` (default ``v6first``), ``udp`` (SOCKS5 only, default ``both``), ``user`` and ``password`` (HTTP Basic, SOCKS5 RFC 1929), ``cert`` and ``key``
-(PEM paths, required by ``https``). The server prints one JSON line with the ports it got (``{"ports": {name: {"host": ..., "port": ...}}}``), then ``READY`` alone on a line once every
+(PEM paths, required by ``https``), ``h2`` (``https`` only: offer HTTP/2 by ALPN and accept CONNECT inside a stream). The server prints one JSON line with the ports it got (``{"ports": {name: {"host": ..., "port": ...}}}``), then ``READY`` alone on a line once every
 socket listens. SIGTERM, SIGINT and CTRL_BREAK close everything: the listeners, the connections, the UDP relays and every thread (the exit code is 1 if a thread outlived the close).
 
 THE EXIT POLICY (``policy``): which family the proxy uses towards the sites.
@@ -23,12 +23,19 @@ services stand for) holds it: those are added to the two defaults, never instead
 
 SOCKS5 UDP (``udp``): ``both`` relays datagrams to IPv4 and IPv6 destinations from the proxy's own exit sockets (one per family); ``v4`` relays only IPv4 ones and drops (and records)
 the datagrams to IPv6 ones; ``none`` refuses UDP ASSOCIATE with reply 0x07. BND.ADDR is the local address of the control connection; the replies come back with the SOCKS5 header and the
-ATYP of their source; the relay lives as long as the control connection. The ``udp`` mode, not the policy, decides which families a datagram may use.
+ATYP of their source; the relay lives as long as the control connection. The ``udp`` mode, not the policy, decides which families a datagram may use. ``strict`` relays like ``both``
+and applies RFC 1928 section 7: the association is bound to the address and the SOURCE PORT of the client's first datagram, a datagram from another source port (or address) is dropped and
+recorded (``dropped_source``, with ``source_port`` and ``reason``), and a DST.ADDR / DST.PORT that is not zero in the UDP ASSOCIATE limits the association to that source from the first datagram.
+
+HTTP/2 (``h2: true`` on an ``https`` proxy): ALPN offers ``h2`` and ``http/1.1``; a client that picks ``http/1.1`` or sends no ALPN is served as before. In h2 a request is CONNECT with ``:authority``
+(RFC 9113 section 8.5) and the stream is the tunnel, with the exit policy of every other request. The record has ``form`` ``h2``, ``authority`` (the RAW value of ``:authority``, as it arrived, null only
+when the target is outside the lab), ``status`` (what the proxy answered) and the outcome: ``ok`` (tunnel opened), ``bad_authority`` (400: the value is not ``host:port`` with an IPv6 literal in
+brackets, RFC 3986; the proxy never corrects it), ``no_address`` (502: a name that does not resolve) and the other outcomes above.
 
 THE RECORD (``--log``, one JSON object per line, flushed at every request): ``proxy``, ``type``, ``policy``, ``udp`` (SOCKS5, else null), ``command`` (``CONNECT``, a method such as ``GET``,
 ``UDP_ASSOCIATE``, ``UDP``, ``AUTH``, ``BIND``...), ``target_kind`` (``name`` | ``lit4`` | ``lit6``), ``target`` (the name, or a literal that is in the lab), ``port``, ``atyp`` (SOCKS5), ``family``
 (the family used towards the site, 4, 6 or null), ``outcome`` (``ok``, ``family_not_allowed``, ``no_address``, ``connect_failed``, ``refused_outside_lab``, ``auth_failed``, ...). A datagram
-adds ``direction`` (``out`` towards the site, ``in`` back to the client) and ``size``; an HTTP request adds ``form`` (``connect`` or ``absolute``).
+adds ``direction`` (``out`` towards the site, ``in`` back to the client) and ``size``; an HTTP request adds ``form`` (``connect``, ``absolute`` or ``h2``).
 
 Reusable by the pieces that follow: :class:`Proxy` (one proxy: ``start``, ``stop``, ``port``), :class:`ProxyConfig`, :class:`DnsResolver`, and the pure helpers ``preference``,
 ``order``, ``inside_lab``, ``parse_udp``. The wire code is written here, from the RFCs (1928, 1929, SOCKS4 and 4a, 9110), because the proxies of ``_socks_servers`` and ``_http_proxy`` are
@@ -58,12 +65,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _dualstack_dns as dns  # noqa: E402
 import _dualstack_lab as lab  # noqa: E402
 
+try:      # HTTP/2 needs the h2 package, a development dependency of the wrapper: a proxy without ``h2`` does not need it
+    import h2.config as h2_config
+    import h2.connection as h2_connection
+    import h2.events as h2_events
+    import h2.exceptions as h2_exceptions
+except ImportError:      # pragma: no cover - depends on the environment
+    h2_config = h2_connection = h2_events = h2_exceptions = None
+
 HTTP, HTTPS, SOCKS5, SOCKS4 = "http", "https", "socks5", "socks4"
 KINDS = (HTTP, HTTPS, SOCKS5, SOCKS4)
 V4, V6, V6FIRST, V4FIRST = "v4", "v6", "v6first", "v4first"
 POLICIES = (V4, V6, V6FIRST, V4FIRST)
-UDP_BOTH, UDP_V4, UDP_NONE = "both", "v4", "none"
-UDP_MODES = (UDP_BOTH, UDP_V4, UDP_NONE)
+UDP_BOTH, UDP_V4, UDP_NONE, UDP_STRICT = "both", "v4", "none", "strict"
+UDP_MODES = (UDP_BOTH, UDP_V4, UDP_NONE, UDP_STRICT)
 
 ATYP_V4, ATYP_NAME, ATYP_V6 = 1, 3, 4
 KIND_NAME, KIND_LIT4, KIND_LIT6 = "name", "lit4", "lit6"
@@ -77,6 +92,8 @@ AUTH_FAILED = "auth_failed"
 NO_METHOD = "no_method"
 BAD_REQUEST = "bad_request"
 NOT_SUPPORTED = "command_not_supported"
+BAD_AUTHORITY = "bad_authority"
+DROPPED_SOURCE = "dropped_source"
 UDP_REFUSED = "udp_refused"
 DROPPED_FAMILY = "dropped_family"
 DROPPED_FRAGMENT = "dropped_fragment"
@@ -192,6 +209,7 @@ class ProxyConfig:
     password: Optional[str] = None
     cert: Optional[str] = None
     key: Optional[str] = None
+    h2: bool = False
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -204,19 +222,21 @@ class ProxyConfig:
             raise ValueError("proxy %r: udp %r is not one of %s" % (self.name, self.udp, ", ".join(UDP_MODES)))
         if self.kind == HTTPS and not (self.cert and self.key):
             raise ValueError("proxy %r: an https proxy needs cert and key" % self.name)
+        if self.h2 and self.kind != HTTPS:
+            raise ValueError("proxy %r: h2 is an option of an https proxy, not of %s" % (self.name, self.kind))
         if (self.user is None) != (self.password is None):
             raise ValueError("proxy %r: user and password go together" % self.name)
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "ProxyConfig":
-        known = {"name", "type", "host", "port", "policy", "udp", "user", "password", "cert", "key"}
+        known = {"name", "type", "host", "port", "policy", "udp", "user", "password", "cert", "key", "h2"}
         extra = sorted(set(raw) - known)
         if extra:
             raise ValueError("proxy %r: unknown keys %s (known: %s)" % (raw.get("name"), ", ".join(extra), ", ".join(sorted(known))))
         if "host" not in raw or "type" not in raw:
             raise ValueError("proxy %r: host and type are required" % raw.get("name"))
         return cls(name=str(raw.get("name", "")), kind=raw["type"], host=raw["host"], port=int(raw.get("port", 0)), policy=raw.get("policy", V6FIRST),
-                   udp=raw.get("udp", UDP_BOTH), user=raw.get("user"), password=raw.get("password"), cert=raw.get("cert"), key=raw.get("key"))
+                   udp=raw.get("udp", UDP_BOTH), user=raw.get("user"), password=raw.get("password"), cert=raw.get("cert"), key=raw.get("key"), h2=bool(raw.get("h2", False)))
 
 
 def load_configs(path: Path) -> List[ProxyConfig]:
@@ -372,6 +392,21 @@ def parse_udp(packet: bytes) -> Optional[Tuple[int, int, str, int, bytes]]:
     return frag, atyp, host, port, packet[at + size + 2:]
 
 
+def parse_authority(raw: str) -> Optional[Tuple[str, int]]:
+    """``(host, port)`` of the ``:authority`` of a CONNECT as RFC 3986 writes it: ``host:port``, an IPv6 literal inside brackets (returned without them). None when it cannot be read that way,
+    an IPv6 literal written without brackets included (its colons cannot be told from the port's): nothing here guesses what the sender meant."""
+    if raw.startswith("["):
+        inner, closed, rest = raw[1:].partition("]")
+        literal = address_of(inner) if closed else None
+        if literal is None or literal[0] != 6 or not rest.startswith(":") or not rest[1:].isdigit() or int(rest[1:]) > 65535:
+            return None
+        return inner, int(rest[1:])
+    host, colon, port = raw.rpartition(":")
+    if not colon or not host or ":" in host or not port.isdigit() or int(port) > 65535:
+        return None
+    return host, int(port)
+
+
 def _abort(sock: socket.socket) -> None:
     """End a connection another thread is blocked on: shutdown wakes a reader on Linux, and only closing does on Windows (SD_RECEIVE leaves a pending recv alone)."""
     try:
@@ -431,11 +466,23 @@ class Dial:
     detail: str = ""
 
 
+class _Tunnel:
+    """One CONNECT stream of an HTTP/2 connection: the socket to the site, and which of the two directions is still open."""
+
+    def __init__(self, upstream: socket.socket) -> None:
+        self.upstream = upstream
+        self.up_open = True
+        self.client_open = True
+
+
 class _Association:
     """The state of one UDP ASSOCIATE: the client's address once it sent a datagram, and the exit sockets made so far (by family)."""
 
-    def __init__(self, client_ip: str, relay_socket: socket.socket) -> None:
+    def __init__(self, client_ip: str, relay_socket: socket.socket, declared_ip: Optional[str] = None, declared_port: Optional[int] = None) -> None:
         self.client_ip = client_ip
+        #: ``strict`` only: what the client declared in UDP ASSOCIATE (None: zero), and the (address, port) the first datagram bound the association to.
+        self.declared_ip, self.declared_port = declared_ip, declared_port
+        self.bound: Optional[Tuple[str, int]] = None
         self.client: Optional[Tuple[Any, ...]] = None
         self.relay = relay_socket
         self.exits: Dict[int, socket.socket] = {}
@@ -472,6 +519,10 @@ class Proxy:
         if cfg.kind == HTTPS:
             self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             self._context.load_cert_chain(cfg.cert, cfg.key)
+            if cfg.h2:
+                if h2_connection is None:
+                    raise RuntimeError("proxy %r: h2 needs the h2 package (a development dependency of the wrapper)" % cfg.name)
+                self._context.set_alpn_protocols(["h2", "http/1.1"])
         family = socket.AF_INET6 if ":" in cfg.host else socket.AF_INET
         listener = socket.socket(family, socket.SOCK_STREAM)
         try:
@@ -572,6 +623,8 @@ class Proxy:
                 self._untrack(conn)
                 self._track(current)
             handler = {HTTP: self._serve_http, HTTPS: self._serve_http, SOCKS5: self._serve_socks5, SOCKS4: self._serve_socks4}[self.config.kind]
+            if self.config.h2 and isinstance(current, ssl.SSLSocket) and current.selected_alpn_protocol() == "h2":
+                handler = self._serve_h2
             handler(current)
         except ProtocolError as failure:
             self._record("?", BAD_REQUEST, error=str(failure))
@@ -703,6 +756,160 @@ class Proxy:
         finally:
             upstream.close()
 
+    # ---- HTTP/2: CONNECT in a stream (RFC 9113 section 8.5) ------------------------------------------------------------------------------------------
+    @staticmethod
+    def _h2_flush(conn: Any, tls: socket.socket) -> None:
+        out = conn.data_to_send()
+        if out:
+            tls.sendall(out)
+
+    @staticmethod
+    def _h2_window(conn: Any, stream_id: int) -> int:
+        try:
+            return int(conn.local_flow_control_window(stream_id))
+        except h2_exceptions.ProtocolError:
+            return 0
+
+    def _serve_h2(self, tls: socket.socket) -> None:
+        """One thread per h2 connection: the TLS socket and the socket to the site of each tunnel stream, until the client ends the connection or the proxy stops."""
+        tls.settimeout(None)
+        conn = h2_connection.H2Connection(config=h2_config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        self._h2_flush(conn, tls)
+        tunnels: Dict[int, _Tunnel] = {}
+        try:
+            while True:
+                reading = {t.upstream: sid for sid, t in tunnels.items() if t.up_open and self._h2_window(conn, sid) > 0}
+                if isinstance(tls, ssl.SSLSocket) and tls.pending():
+                    ready = [tls]
+                else:
+                    ready, _, _ = select.select([tls, self._stop_r] + list(reading), [], [])
+                    if self._stop_r in ready:
+                        return
+                if tls in ready and self._h2_receive(conn, tls, tunnels):
+                    return
+                for upstream in [u for u in ready if u in reading]:
+                    if reading[upstream] in tunnels:
+                        self._h2_from_site(conn, tunnels, reading[upstream])
+                self._h2_flush(conn, tls)
+        finally:
+            for tunnel in tunnels.values():
+                tunnel.upstream.close()
+
+    def _h2_receive(self, conn: Any, tls: socket.socket, tunnels: Dict[int, _Tunnel]) -> bool:
+        """Read and handle what the client sent; True when the connection is over."""
+        try:
+            data = tls.recv(65536)
+            while isinstance(tls, ssl.SSLSocket) and tls.pending():
+                data += tls.recv(tls.pending())
+        except OSError:
+            return True
+        if not data:
+            return True
+        try:
+            events = conn.receive_data(data)
+        except h2_exceptions.ProtocolError:
+            self._h2_flush(conn, tls)
+            return True
+        over = False
+        for event in events:
+            try:
+                if isinstance(event, h2_events.RequestReceived):
+                    self._h2_request(conn, tunnels, event)
+                elif isinstance(event, h2_events.DataReceived):
+                    self._h2_from_client(conn, tunnels, event)
+                elif isinstance(event, h2_events.StreamEnded):
+                    tunnel = tunnels.get(event.stream_id)
+                    if tunnel is not None:
+                        tunnel.client_open = False
+                        try:
+                            tunnel.upstream.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                        if not tunnel.up_open:
+                            self._h2_drop(conn, tunnels, event.stream_id, reset=False)
+                elif isinstance(event, h2_events.StreamReset):
+                    self._h2_drop(conn, tunnels, event.stream_id, reset=False)
+                elif isinstance(event, h2_events.ConnectionTerminated):
+                    over = True
+            except h2_exceptions.ProtocolError:
+                pass       # a stream that is already closed: nothing left to answer
+        self._h2_flush(conn, tls)
+        return over
+
+    @staticmethod
+    def _h2_drop(conn: Any, tunnels: Dict[int, _Tunnel], stream_id: int, reset: bool) -> None:
+        tunnel = tunnels.pop(stream_id, None)
+        if tunnel is not None:
+            tunnel.upstream.close()
+        if reset:
+            try:
+                conn.reset_stream(stream_id)
+            except h2_exceptions.ProtocolError:
+                pass
+
+    def _h2_from_client(self, conn: Any, tunnels: Dict[int, _Tunnel], event: Any) -> None:
+        tunnel = tunnels.get(event.stream_id)
+        if tunnel is not None:
+            try:
+                tunnel.upstream.sendall(event.data)
+            except OSError:
+                self._h2_drop(conn, tunnels, event.stream_id, reset=True)
+        conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+
+    def _h2_from_site(self, conn: Any, tunnels: Dict[int, _Tunnel], stream_id: int) -> None:
+        tunnel = tunnels[stream_id]
+        try:
+            data = tunnel.upstream.recv(max(1, min(65536, self._h2_window(conn, stream_id), conn.max_outbound_frame_size)))
+        except OSError:
+            data = b""
+        try:
+            if data:
+                conn.send_data(stream_id, data)
+                return
+            tunnel.up_open = False
+            conn.end_stream(stream_id)
+        except h2_exceptions.ProtocolError:
+            self._h2_drop(conn, tunnels, stream_id, reset=False)
+            return
+        if not tunnel.client_open:
+            self._h2_drop(conn, tunnels, stream_id, reset=False)
+
+    def _h2_request(self, conn: Any, tunnels: Dict[int, _Tunnel], event: Any) -> None:
+        stream_id = event.stream_id
+        first: Dict[str, str] = {}
+        for name, value in event.headers:
+            first.setdefault(name.decode("latin-1"), value.decode("utf-8", "replace"))
+        method, authority = first.get(":method"), first.get(":authority")
+
+        def refuse(status: int) -> None:
+            conn.send_headers(stream_id, [(":status", str(status))], end_stream=True)
+
+        if method != "CONNECT":
+            self._record(method or "?", BAD_REQUEST, form="h2", authority=authority, status=405)
+            refuse(405)
+            return
+        if self.config.user is not None:
+            expected = "Basic " + b64encode(("%s:%s" % (self.config.user, self.config.password)).encode("utf-8")).decode("ascii")
+            if first.get("proxy-authorization") != expected:
+                self._record("CONNECT", AUTH_FAILED, form="h2", authority=authority, status=407)
+                conn.send_headers(stream_id, [(":status", "407"), ("proxy-authenticate", 'Basic realm="lab"')], end_stream=True)
+                return
+        parsed = parse_authority(authority or "")
+        if parsed is None:
+            self._record("CONNECT", BAD_AUTHORITY, form="h2", authority=authority, status=400)
+            refuse(400)
+            return
+        host, port = parsed
+        dial = self._dial(host, port)
+        status = 200 if dial.outcome == OK else 403 if dial.outcome == OUTSIDE_LAB else 502
+        self._record_dial("CONNECT", dial, port, form="h2", authority=None if dial.outcome == OUTSIDE_LAB else authority, status=status)
+        if dial.outcome != OK or dial.upstream is None:
+            refuse(status)
+            return
+        conn.send_headers(stream_id, [(":status", "200")])
+        tunnels[stream_id] = _Tunnel(dial.upstream)
+
     # ---- SOCKS4 and SOCKS4a --------------------------------------------------------------------------------------------------------------------------
     def _serve_socks4(self, conn: socket.socket) -> None:
         version, command, port, packed = struct.unpack(">BBH4s", recv_exact(conn, 8))
@@ -817,12 +1024,18 @@ class Proxy:
             return
         local = _unmapped(conn.getsockname()[0])
         relay_socket = socket.socket(socket.AF_INET6 if ":" in local else socket.AF_INET, socket.SOCK_DGRAM)
-        association = _Association(_unmapped(conn.getpeername()[0]), relay_socket)
+        declared_ip: Optional[str] = None
+        declared_port: Optional[int] = None
+        if self.config.udp == UDP_STRICT:
+            if literal is not None and not ipaddress.ip_address(literal[1]).is_unspecified:
+                declared_ip = literal[1]
+            declared_port = port or None
+        association = _Association(_unmapped(conn.getpeername()[0]), relay_socket, declared_ip, declared_port)
         try:
             relay_socket.bind((local, 0))
             conn.sendall(socks5_reply(0x00, local, relay_socket.getsockname()[1]))
             conn.settimeout(None)
-            self._record("UDP_ASSOCIATE", OK, kind=requested, atyp=atyp)
+            self._record("UDP_ASSOCIATE", OK, kind=requested, atyp=atyp, port=port)
             self._udp_loop(conn, association)
         finally:
             for sock in list(association.exits.values()) + [relay_socket]:
@@ -848,17 +1061,33 @@ class Proxy:
                 self._udp_in(association, sock)
 
     def _udp_record(self, direction: str, outcome: str, *, atyp: Optional[int] = None, host: Optional[str] = None, kind: Optional[str] = None, port: Optional[int] = None,
-                    family: Optional[int] = None, size: int = 0) -> None:
+                    family: Optional[int] = None, size: int = 0, **extra: Any) -> None:
         shown = host if host is not None and (kind == KIND_NAME or self._inside(host)) else None
-        self._record("UDP", outcome, kind=kind, target=shown, port=port, atyp=atyp, family=family, direction=direction, size=size)
+        self._record("UDP", outcome, kind=kind, target=shown, port=port, atyp=atyp, family=family, direction=direction, size=size, **extra)
 
     def _udp_out(self, association: _Association) -> None:
         try:
             packet, source = association.relay.recvfrom(65535)
         except OSError:
             return       # Windows reports an ICMP "port unreachable" of an earlier datagram as a reset on the next read
-        if _unmapped(source[0]) != association.client_ip:
+        ip = _unmapped(source[0])
+        strict = self.config.udp == UDP_STRICT
+        if ip != association.client_ip:
+            if strict:
+                self._udp_record("out", DROPPED_SOURCE, size=len(packet), source_port=source[1], reason="address")
             return
+        if strict:
+            reason = None
+            if association.declared_ip is not None and ip != association.declared_ip:
+                reason = "declared"
+            elif association.declared_port is not None and source[1] != association.declared_port:
+                reason = "declared"
+            elif association.bound is not None and (ip, source[1]) != association.bound:
+                reason = "bound"
+            if reason is not None:
+                self._udp_record("out", DROPPED_SOURCE, size=len(packet), source_port=source[1], reason=reason)
+                return
+            association.bound = (ip, source[1])
         association.client = source
         parsed = parse_udp(packet)
         if parsed is None:
@@ -870,7 +1099,7 @@ class Proxy:
         if frag != 0:
             self._udp_record("out", DROPPED_FRAGMENT, atyp=atyp, host=host, kind=kind, port=port, size=len(payload))
             return
-        allowed = (4, 6) if self.config.udp == UDP_BOTH else (4,)
+        allowed = (4, 6) if self.config.udp in (UDP_BOTH, UDP_STRICT) else (4,)
         try:
             found = [literal] if literal else self._resolve_name(host)
         except (OSError, ValueError):

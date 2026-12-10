@@ -27,6 +27,9 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+import h2.config
+import h2.connection
+import h2.events
 import pytest
 
 import _dualstack_dns as dns
@@ -720,6 +723,144 @@ def test_a_proxy_that_resolves_with_the_lab_dns_reaches_the_site_the_zone_names(
     assert (status, body) == (200, "6"), "a name of both families through the proxy and the lab DNS: status %s, body %r, records %s" % (status, body, env.records.of(proxy))
     asked = sorted(str(q["type"]) for q in found.queries)
     assert asked == ["A", "AAAA"], "the proxy must ask the lab DNS once for each family, it asked %s" % asked
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- SOCKS5 UDP, strict (RFC 1928 section 7)
+
+def test_strict_udp_accepts_the_first_datagram_and_binds_the_association_to_its_source_port(env, sites):
+    proxy = env.proxy(px.SOCKS5, udp=px.UDP_STRICT)
+    control = associate(proxy, LOOP4)
+    first, other = udp_client(LOOP4), udp_client(LOOP4)
+    mark = len(sites.udp_families)
+    try:
+        first.sendto(udp_request(1, LOOP4, sites.udp_port), (control.host, control.port))
+        assert udp_answer(first.recvfrom(65535)[0])[2] == b"4", "the first datagram must be relayed and answered"
+        other_port = other.getsockname()[1]
+        other.sendto(udp_request(1, LOOP4, sites.udp_port), (control.host, control.port))
+        dropped = env.records.wait_for(proxy, "the datagram of another source port", command="UDP", direction="out", outcome=px.DROPPED_SOURCE)
+        assert dropped["source_port"] == other_port and dropped["reason"] == "bound", "the drop must name the source port and say the association was bound: %s" % dropped
+        first.sendto(udp_request(1, LOOP4, sites.udp_port), (control.host, control.port))
+        assert udp_answer(first.recvfrom(65535)[0])[2] == b"4", "the bound source must still be served after a foreign datagram"
+    finally:
+        first.close()
+        other.close()
+        control.sock.close()
+    reached = sites.udp_families[mark:]
+    assert reached == [4, 4], "only the two datagrams of the bound source may reach the site; the sites saw families %s" % reached
+
+
+def test_strict_udp_holds_the_association_to_the_source_the_client_declared(env, sites):
+    proxy = env.proxy(px.SOCKS5, udp=px.UDP_STRICT)
+    declared, stranger = udp_client(LOOP4), udp_client(LOOP4)
+    control = socks5_request(proxy, 3, 1, LOOP4, declared.getsockname()[1])
+    mark = len(sites.udp_families)
+    try:
+        assert control.rep == 0, "UDP ASSOCIATE with a declared source must be granted: reply %s" % control.rep
+        stranger.sendto(udp_request(1, LOOP4, sites.udp_port), (control.host, control.port))
+        dropped = env.records.wait_for(proxy, "the datagram of an undeclared source", command="UDP", direction="out", outcome=px.DROPPED_SOURCE)
+        assert dropped["source_port"] == stranger.getsockname()[1] and dropped["reason"] == "declared", "the drop must say the source is not the declared one: %s" % dropped
+        declared.sendto(udp_request(1, LOOP4, sites.udp_port), (control.host, control.port))
+        assert udp_answer(declared.recvfrom(65535)[0])[2] == b"4", "the declared source must be served, even after a stranger came first"
+    finally:
+        declared.close()
+        stranger.close()
+        control.sock.close()
+    assert sites.udp_families[mark:] == [4], "only the declared source's datagram may reach the site; the sites saw %s" % sites.udp_families[mark:]
+
+
+def test_strict_udp_relays_to_both_families_like_both(env, sites):
+    proxy = env.proxy(px.SOCKS5, udp=px.UDP_STRICT)
+    control = associate(proxy, LOOP4)
+    client = udp_client(LOOP4)
+    try:
+        for atyp, host, family in ((1, LOOP4, 4), (4, LOOP6, 6)):
+            client.sendto(udp_request(atyp, host, sites.udp_port), (control.host, control.port))
+            answered = udp_answer(client.recvfrom(65535)[0])
+            assert (answered[0], answered[2]) == (atyp, str(family).encode()), "strict must relay to the IPv%d site: %s" % (family, answered)
+    finally:
+        client.close()
+        control.sock.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- HTTP/2 CONNECT (RFC 9113 section 8.5)
+
+def h2_connect(proxy: px.Proxy, authority: str, cafile: Path) -> Tuple[Optional[int], str]:
+    """CONNECT in an h2 stream with the ``:authority`` EXACTLY as given, then GET through the stream: (status, what the site answered: its body, or empty)."""
+    context = ssl.create_default_context(cafile=str(cafile))
+    context.set_alpn_protocols(["h2"])
+    sock = context.wrap_socket(socket.create_connection((LOOP4, proxy.port), timeout=DEAD_MAN), server_hostname="proxy.test")
+    try:
+        assert sock.selected_alpn_protocol() == "h2", "the proxy must pick h2 when it is offered: it picked %r" % sock.selected_alpn_protocol()
+        conn = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
+        conn.initiate_connection()
+        conn.send_headers(1, [(":method", "CONNECT"), (":authority", authority)])
+        sock.sendall(conn.data_to_send())
+        status: Optional[int] = None
+        received = b""
+        done = False
+        while not done:
+            data = sock.recv(65536)
+            if not data:
+                break
+            for event in conn.receive_data(data):
+                if isinstance(event, h2.events.ResponseReceived):
+                    status = int(dict(event.headers)[":status"])
+                    if status == 200:
+                        conn.send_data(1, GET)
+                elif isinstance(event, h2.events.DataReceived):
+                    received += event.data
+                    conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                elif isinstance(event, (h2.events.StreamEnded, h2.events.StreamReset)):
+                    done = True
+            out = conn.data_to_send()
+            if out:
+                sock.sendall(out)
+        return status, body_of(received)
+    finally:
+        sock.close()
+
+
+H2_CASES = {
+    "name": (lambda port: "%s:%d" % (DUAL, port), 200, "6", px.OK, "name"),
+    "ipv4": (lambda port: "%s:%d" % (LOOP4, port), 200, "4", px.OK, "lit4"),
+    "ipv6-in-brackets": (lambda port: "[%s]:%d" % (LOOP6, port), 200, "6", px.OK, "lit6"),
+    "ipv6-without-brackets": (lambda port: "%s:%d" % (LOOP6, port), 400, "", px.BAD_AUTHORITY, None),
+    "name-that-does-not-resolve": (lambda port: "nowhere.test:%d" % port, 502, "", px.NO_ADDRESS, "name"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(H2_CASES))
+def test_an_h2_connect_is_served_by_its_authority_and_the_raw_authority_is_recorded(env, sites, certificate, case):
+    cert, key = certificate
+    build, status_wanted, body_wanted, outcome, kind = H2_CASES[case]
+    authority = build(sites.tcp_port)
+    proxy = env.proxy(px.HTTPS, cert=str(cert), key=str(key), h2=True)
+    mark = len(sites.heads)
+    status, body = h2_connect(proxy, authority, cert)
+    records = env.records.of(proxy)
+    seen = "case %s, :authority %r: status %s, body %r, records %s" % (case, authority, status, body, json.dumps(records, sort_keys=True))
+    assert (status, body) == (status_wanted, body_wanted), "the answer to the CONNECT is wrong: " + seen
+    assert len(records) == 1, "one CONNECT must leave one record: " + seen
+    record = records[0]
+    assert (record["form"], record["command"], record["outcome"], record["status"], record["target_kind"]) == ("h2", "CONNECT", outcome, status_wanted, kind), "the record is wrong: " + seen
+    assert record["authority"] == authority, "the proxy must record :authority exactly as it arrived: " + seen
+    if status_wanted != 200:
+        assert len(sites.heads) == mark, "a CONNECT the proxy refused must not have reached a site (the proxy does not correct the authority): " + seen
+
+
+def test_an_https_proxy_with_h2_still_serves_a_client_that_does_not_ask_for_it(env, sites, certificate):
+    cert, key = certificate
+    proxy = env.proxy(px.HTTPS, cert=str(cert), key=str(key), h2=True)
+    status, body = http_connect(proxy, "%s:%d" % (DUAL, sites.tcp_port), cafile=cert)
+    records = env.records.of(proxy)
+    assert (status, body) == (200, "6"), "an HTTP/1.1 CONNECT over TLS without ALPN: status %s, body %r, records %s" % (status, body, records)
+    assert records[0]["form"] == "connect", "the request was not h2 and must not be recorded as one: %s" % records
+
+
+def test_h2_is_an_option_of_an_https_proxy_only():
+    with pytest.raises(ValueError, match="https proxy"):
+        px.ProxyConfig.from_dict({"name": "a", "type": "http", "host": LOOP4, "h2": True})
+    assert px.ProxyConfig.from_dict({"name": "a", "type": "https", "host": LOOP4, "cert": "c", "key": "k", "h2": True}).h2 is True
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- configuration, closing, command line
