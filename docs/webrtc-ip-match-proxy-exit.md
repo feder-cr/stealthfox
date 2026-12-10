@@ -100,8 +100,8 @@ proxy alone does not stop the leak in a stock browser, whatever the proxy suppor
 ## When there is no srflx
 
 If the proxy refuses the UDP ASSOCIATE, the relay stays silent, UDP exits from another
-address than the TCP exit, or the TCP exit is an IPv6 address, the browser treats the
-proxy as a router that drops UDP. The same holds for a proxy that is not SOCKS5. No
+address than the TCP exit, or the exit is IPv6 and the relay carries only IPv4, the browser
+treats the proxy as a router that drops UDP. The same holds for a proxy that is not SOCKS5. No
 datagram leaves, neither through the proxy nor from the machine, so there is no `srflx`
 to disagree with the HTTP exit and nothing to leak. There is no fallback to a direct
 send: with a proxy set, a datagram never leaves directly from the machine.
@@ -115,8 +115,8 @@ send: with a proxy set, a datagram never leaves directly from the machine.
 
 The host candidates are never an address of the machine. The browser does not read the
 machine's network interfaces: the session declares one plausible home network, and the
-host candidates are `.local` names. No IPv6 candidate is produced, with or without a
-proxy.
+host candidates are `.local` names. IPv6 follows the exit of the session: an IPv6
+candidate appears only when the exit has IPv6, and it is never an address of the machine.
 
 ## One srflx per context, and the options that exist
 

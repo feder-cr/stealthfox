@@ -113,7 +113,7 @@ address it can ever report is the proxy's exit address.
 ## Testing WebRTC: assert the positive shape, on the shipped configuration
 
 A WebRTC check that only asserts the absence of a bad signal (the host candidate does
-not expose the LAN address, no IPv6 candidate appears) passes on a browser whose WebRTC
+not expose the LAN address, no IPv6 candidate appears behind an IPv4-only exit) passes on a browser whose WebRTC
 is dead, because a feature that gathers nothing leaks nothing. Such a check cannot tell
 "working correctly" from "not working".
 
@@ -148,8 +148,10 @@ IPv4 can be perfectly proxied while your IPv6 sits in the SDP in plain text.
 
 Set the preference, verify it changed nothing, and then go looking for an actual
 fix. In this library the browser does not read the machine's interfaces at all: the
-session declares one plausible home network with no IPv6, so no IPv6 candidate is
-produced, with or without a proxy, and the browser does no AAAA lookups.
+session declares one plausible home network, with IPv6 only when the exit of the session
+has it. With an IPv4-only exit no IPv6 candidate is produced and the browser does no AAAA
+lookups; with a dual-stack exit an IPv6 candidate can appear, and it is never an address of
+the machine.
 
 ## Why a stock Firefox behind a proxy can gather nothing
 
@@ -207,7 +209,8 @@ What you want to see:
   equals the exit address of your proxy. With any other proxy there is no srflx, and
   gathering ends with one `icecandidateerror` 701 after about eleven seconds (see the
   table below).
-- No IPv6 candidate.
+- No IPv6 candidate behind an IPv4-only exit; behind a dual-stack exit, an IPv6 srflx that
+  equals the exit's IPv6 address, never the machine's.
 - The same page in a stock Firefox, side by side, differing only in the IP (or, with a
   proxy that cannot carry UDP, in the missing srflx).
 
@@ -220,17 +223,19 @@ problem.
 Candidates are produced by Firefox's own ICE code from real STUN/TURN replies. No
 candidate is made up and no address is rewritten. The browser does not read the
 machine's network interfaces: each session declares one plausible home network (one
-adapter, one private IPv4 drawn from the seed), and the host candidates are mDNS
-`<uuid>.local` names, never an address of the machine. No IPv6 candidate is produced,
-with or without a proxy.
+adapter, one private IPv4 drawn from the seed, and IPv6 when the exit has it), and the host
+candidates are mDNS `<uuid>.local` names, never an address of the machine. IPv6 follows the
+exit of the session, measured on the road the session uses: an IPv6 candidate appears only
+when the exit has IPv6.
 
 Before launch, and before a context that brings its own SOCKS5 proxy, the library
 measures the proxy. It opens a SOCKS5 UDP ASSOCIATE, sends a STUN Binding request
 through the relay, and compares the address the STUN server saw with the proxy's TCP
-exit. Only if a reply comes back and the two addresses are equal does the browser send
-WebRTC's UDP through the relay. The measurement fits in about three seconds and runs in
-parallel with the exit discovery. Anything else (refused, no reply, a different
-address, an IPv6 TCP exit, a proxy that is not SOCKS5) means the browser treats the
+exit. Only if a reply comes back and the addresses are equal, for every family the exit
+has, does the browser send WebRTC's UDP through the relay. The measurement fits in about
+three seconds and runs in parallel with the measurement of the exit. Anything else
+(refused, no reply, a different address, an IPv6 exit whose relay carries only IPv4, a
+proxy that is not SOCKS5) means the browser treats the
 proxy as a router that drops UDP. With the defaults, the exit address is resolved at
 launch by the library, in the same lookup that resolves the timezone, so the two cannot disagree.
 
@@ -298,7 +303,8 @@ handling policy flag; Firefox does not. Test the engine you actually ship.
 
 **Is `media.peerconnection.ice.disableIPv6` the fix for an IPv6 leak?** Not in current
 Firefox. See the section above: the preference is not read during ICE gathering. In
-this library no IPv6 candidate is produced, with or without a proxy.
+this library IPv6 follows the exit of the session: with an IPv4-only exit no IPv6 candidate
+is produced, and one that appears is the exit's, never the machine's.
 
 **Will a VPN fix it?** Usually yes, because a VPN moves the whole interface rather
 than just the browser's TCP traffic, so STUN leaves through the tunnel too. That is

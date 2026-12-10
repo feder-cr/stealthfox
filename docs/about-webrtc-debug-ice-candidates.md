@@ -171,7 +171,8 @@ Three things hold in every case:
 - Host candidates are mDNS names (`<uuid>.local`), never an address of the machine.
   The browser does not read the machine's network interfaces; the session declares one
   plausible home network.
-- No IPv6 candidate is produced, with or without a proxy.
+- IPv6 follows the exit of the session: an IPv6 candidate appears only when the exit has
+  IPv6, and it is never an address of the machine.
 - The names of STUN and TURN servers in `iceServers` are resolved by the browser over
   DNS-over-HTTPS through the proxy of the context, not by the machine's resolver.
   Without a proxy the system resolver is used, as in retail Firefox.
@@ -277,6 +278,8 @@ with InvisiblePlaywright(seed=42, proxy=PROXY) as browser:
     # A proxied session has exactly two shapes: a srflx from the relay (no error), or
     # no srflx and a single 701 for the STUN request.
     assert srflx or errors == [701], "no srflx must come with exactly one 701"
+    # The exit of this proxy is IPv4 only, so no IPv6 candidate either. A dual-stack exit
+    # gives an IPv6 srflx equal to the exit's IPv6 address instead.
     assert not any(":" in c.split()[4] for c in candidates), "no IPv6 candidate"
 ```
 
