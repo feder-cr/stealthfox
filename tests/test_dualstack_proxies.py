@@ -1,6 +1,6 @@
 """The fake proxies of the dual-stack lab (``_dualstack_proxies``) do what their docstring says, on loopback only.
 
-Sites on the IPv4 and the IPv6 loopback (TCP and UDP, the same port for both families) answer with the family of the socket they listen on, so the family a connection arrived by is
+FamilyTargets on the IPv4 and the IPv6 loopback (TCP and UDP, the same port for both families) answer with the family of the socket they listen on, so the family a connection arrived by is
 read from the SITE, and the record of the proxy is a second witness. A fake resolver gives a name with both families, one with IPv6 only and one with IPv4 only. What is held:
 
 * HTTP and SOCKS5, under each exit policy, for each of the five targets of the lab (``lab.DESTINATIONS``): the family used is a function of the policy and of what the target offers,
@@ -73,7 +73,7 @@ def _bind_pair(kind: int) -> Tuple[socket.socket, socket.socket]:
     pytest.fail("no port was free on both the IPv4 and the IPv6 loopback in 50 tries (last error: %s)" % last)
 
 
-class Sites:
+class FamilyTargets:
     """TCP and UDP sites on both loopbacks. A TCP site reads one request head and answers ``HTTP 200`` whose body is its family (4 or 6); a UDP site answers the datagram with it."""
 
     def __init__(self) -> None:
@@ -158,7 +158,7 @@ class Sites:
 
 @pytest.fixture(scope="module")
 def sites():
-    found = Sites()
+    found = FamilyTargets()
     found.start()
     yield found
     survivors = found.stop()
@@ -349,7 +349,7 @@ def host_of(key: str) -> str:
     return {"dual": DUAL, "v6only": V6ONLY, "v4only": V4ONLY, "lit4": LOOP4, "lit6": LOOP6}[key]
 
 
-def target_of(key: str, sites: Sites) -> Tuple[int, str, str]:
+def target_of(key: str, sites: FamilyTargets) -> Tuple[int, str, str]:
     """(SOCKS5 ATYP, host, the text of the CONNECT target) of one destination of the lab, standing at the TCP port of the sites."""
     host = host_of(key)
     atyp = {"lit4": 1, "lit6": 4}.get(key, 3)
@@ -549,7 +549,7 @@ def socks4_request(ip: bytes, name: Optional[str], dst: int) -> bytes:
     return request + (name.encode() + b"\x00" if name is not None else b"")
 
 
-def socks4_get(proxy: px.Proxy, ip: bytes, name: Optional[str], sites: Sites) -> Tuple[int, Optional[str]]:
+def socks4_get(proxy: px.Proxy, ip: bytes, name: Optional[str], sites: FamilyTargets) -> Tuple[int, Optional[str]]:
     with socket.create_connection((LOOP4, proxy.port), timeout=DEAD_MAN) as sock:
         sock.sendall(socks4_request(ip, name, sites.tcp_port))
         reply = recv_exact(sock, 8)
@@ -593,7 +593,7 @@ def test_socks4a_serves_a_name_and_records_it_as_a_name(env, sites):
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- HTTP forms and HTTPS
 
-def url_of(key: str, sites: Sites) -> str:
+def url_of(key: str, sites: FamilyTargets) -> str:
     _atyp, _host, target = target_of(key, sites)
     return "http://%s/family" % target
 
