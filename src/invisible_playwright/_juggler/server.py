@@ -4973,12 +4973,21 @@ class PageDispatcher(Dispatcher):
                 self._screencast_starting = False
                 self._screencast_early = None
             raise
+        # ⛔ THE FRAME HELD DURING THE START IS HANDED UP UNDER THE LOCK, in the
+        # block that stores the id. Handed up after the lock was let go, a stop
+        # on another worker (the client's operations run on four) could clear
+        # the id between the two and return, and the frame would reach the
+        # client and its ack be posted after the stop was over. Under the lock
+        # a stop either comes first (and drops the held frame itself) or waits
+        # until frame and ack are out. The reader's frames do not take this
+        # path: they hand up outside the lock, in wire order before the reply
+        # to the stop.
         with self._screencast_lock:
             self._screencast_id = screencast_id
             self._screencast_starting = False
             early, self._screencast_early = self._screencast_early, None
-        if early is not None:
-            self._hand_up_screencast_frame(screencast_id, early)
+            if early is not None:
+                self._hand_up_screencast_frame(screencast_id, early)
         # The client's `start()` reads an optional `artifact` from the reply
         # for the video-file case, which does not exist here.
         return {}
