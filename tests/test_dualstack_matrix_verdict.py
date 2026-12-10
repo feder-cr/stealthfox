@@ -945,6 +945,51 @@ def test_a_declared_difference_that_is_no_longer_seen_is_red():
     assert len(verdict.red) == 1 and "no longer seen" in verdict.red[0] and verdict.rows[0]["status"] == "no longer seen"
 
 
+def test_an_entry_that_an_engine_closed_declares_nothing_from_that_engine_on():
+    closed = entry(until_engine=74)
+    on_73 = m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"], engine=73)
+    assert on_73.red == [] and on_73.rows[0]["status"] == "declared", "on the engine 73 the entry declares"
+    on_74 = m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"], engine=74)
+    assert len(on_74.red) == 1 and on_74.rows[0]["status"] == "differs" and "Where:" in on_74.red[0], "on the engine 74 the same line is red"
+    gone = m.judge([result("proxy-http-v4first")], [closed], {}, ["proxy-http-v4first"], engine=74)
+    assert gone.red == [] and gone.rows == [] and gone.known == [], "an entry that does not hold is not no longer seen"
+    assert m.judge([result("proxy-http-v4first")], [closed], {}, ["proxy-http-v4first"], engine=73).rows[0]["status"] == "no longer seen"
+    assert m.judge([result("proxy-http-v4first")], [closed], {}, ["proxy-http-v4first"], engine=75).red == []
+
+
+@pytest.mark.parametrize("engine", [0, 73, 74, 99])
+def test_an_entry_without_until_engine_holds_for_every_engine(engine):
+    verdict = m.judge([result("proxy-http-v4first", SIG)], [entry()], {}, ["proxy-http-v4first"], engine=engine)
+    assert verdict.red == [] and verdict.rows[0]["status"] == "declared"
+
+
+def test_the_engine_under_test_is_the_one_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
+    closed = entry(until_engine=74)
+    for number, red in ((73, 0), (74, 1)):
+        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        assert len(m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red) == red
+
+
+@pytest.mark.parametrize("value", [73, 0, -1, "74", 74.0, True, None, [74]])
+def test_the_file_check_refuses_an_until_engine_that_is_not_an_integer_of_74_or_more(value):
+    problems = m.known_problems(file_of(entry(until_engine=value)), IDS, None, "absent")
+    assert any("until_engine must be an integer of at least 74" in p for p in problems), problems
+
+
+def test_the_file_check_accepts_until_engine_and_an_entry_without_it_and_the_file_marks_what_the_74_closes():
+    assert m.known_problems(file_of(entry(until_engine=74), entry(cell="proxy-https-v4first", until_engine=80), entry(cell="e4-v6off")), IDS, None, "absent") == []
+    assert any("exactly the keys" in p for p in m.known_problems(file_of(entry(other=1)), IDS, None, "absent"))
+    marked = {(e["cell"], e["signature"].split(" ", 1)[0]) for e in m.read_known()["differences"] if e.get("until_engine") == 74}
+    assert marked == {("proxy-http-v4first", "tcp.dual"), ("proxy-https-v4first", "tcp.dual"), ("context-b", "ctx:dual/tcp.dual"), ("context-c", "zone.context"),
+                      ("e1-permission", "webrtc.host"), ("e1-permission", "webrtc.reflexive"), ("e1-permission", "webrtc.relation.host"), ("e1-permission", "webrtc.relation.srflx"),
+                      ("e1e-permission-no-udp", "webrtc.host"), ("e1e-permission-no-udp", "webrtc.relation.host"), ("e4-v6off", "h3.h3hint"), ("e4-v6off", "tcp.h3hint"),
+                      ("d-h2-authority-of-an-ipv6-literal", "h2.authority.lit6"), ("d-h2-authority-of-an-ipv6-literal", "h2.authority.v6only"),
+                      ("preconnect-http-proxy", "connect.target"), ("preconnect-http-proxy", "preconnect.pre")}
+    for e in m.read_known()["differences"]:
+        assert ("until_engine" in e) == ((e["cell"], e["signature"].split(" ", 1)[0]) in marked), e
+        assert "until_engine" not in e or e["closes"].startswith("74: "), e
+
+
 def test_another_difference_in_a_cell_that_has_a_declared_one_is_red_and_the_declared_one_is_not():
     verdict = m.judge([result("proxy-http-v4first", SIG, "tcp.lit6 ours=error retail=ok/6/h2")], [entry()], {}, ["proxy-http-v4first"])
     assert len(verdict.red) == 1 and "tcp.lit6" in verdict.red[0]

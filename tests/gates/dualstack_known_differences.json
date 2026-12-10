@@ -4,61 +4,71 @@
       "cell": "proxy-http-v4first",
       "signature": "tcp.dual ours=ok/4/h2 retail=ok/6/h2",
       "why": "Through an HTTP proxy whose exit tries IPv4 first, the name of a dual-stack site goes to the proxy and the proxy chooses the family; retail resolves it itself and prefers IPv6. The browser must resolve the name itself also behind an HTTP proxy and connect by address.",
-      "closes": "74: il browser risolve anche con HTTP"
+      "closes": "74: il browser risolve anche con HTTP",
+      "until_engine": 74
     },
     {
       "cell": "proxy-https-v4first",
       "signature": "tcp.dual ours=ok/4/h2 retail=ok/6/h2",
       "why": "Same as the HTTP proxy: behind an HTTPS proxy whose exit tries IPv4 first the proxy resolves the name and chooses IPv4, where retail prefers IPv6.",
-      "closes": "74: il browser risolve anche con HTTP"
+      "closes": "74: il browser risolve anche con HTTP",
+      "until_engine": 74
     },
     {
       "cell": "context-b",
       "signature": "ctx:dual/tcp.dual ours=ok/4/h2 retail=ok/6/h2",
       "why": "The session declares IPv6 once, at launch, from the proxy of the launch (IPv4 only, v6=0): a context created later with a dual-stack proxy of its own stays on IPv4.",
-      "closes": "74: motore"
+      "closes": "74: motore",
+      "until_engine": 74
     },
     {
       "cell": "context-c",
       "signature": "zone.context ours=America/Sao_Paulo expected=Asia/Seoul",
       "why": "The zone and the language of a context with a proxy of its own are those of the exit of the launch, not of the exit of that proxy: the context has no exit fact of its own until the transport of a context carries one (E3 of the 74, designed with E4).",
-      "closes": "74: E3"
+      "closes": "74: E3",
+      "until_engine": 74
     },
     {
       "cell": "e1-permission",
       "signature": "webrtc.host -rel:ports_consecutive=False +rel:ports_consecutive=True",
       "why": "With the microphone permission on the dual-stack home, the UDP ports of our IPv4 and IPv6 host candidates are consecutive numbers where those of retail's two host candidates are not. The cause is not yet found: ours builds the IPv6 host candidate from the declared prefix and a random identifier, while retail takes the address from its own interface.",
-      "closes": "74: E1"
+      "closes": "74: E1",
+      "until_engine": 74
     },
     {
       "cell": "e1-permission",
       "signature": "webrtc.reflexive +rel:srflx/6/udp/matches_host=False +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public +srflx/udp/6/public",
       "why": "With the microphone permission on the dual-stack home, ours gathers two IPv6 server-reflexive candidates at a public address, neither at the port of a host candidate; retail gathers none over IPv6 (nICEr prunes it).",
-      "closes": "74: E1"
+      "closes": "74: E1",
+      "until_engine": 74
     },
     {
       "cell": "e1-permission",
       "signature": "webrtc.relation.host +host6=other -host6=public",
       "why": "With the microphone permission on the dual-stack home, ours builds the IPv6 host candidate from the declared prefix and a random identifier, so it is not the public IPv6 address of the machine; retail shows its public IPv6 address as the host candidate, the address a page compares with the one a STUN server reports (and no IPv6 server-reflexive candidate, because nICEr prunes it).",
-      "closes": "74: E1"
+      "closes": "74: E1",
+      "until_engine": 74
     },
     {
       "cell": "e1-permission",
       "signature": "webrtc.relation.srflx -srflx6=no +srflx6=yes",
       "why": "The same fact as the reflexive candidates: with the permission on the dual-stack home ours has an IPv6 server-reflexive candidate and retail has none.",
-      "closes": "74: E1"
+      "closes": "74: E1",
+      "until_engine": 74
     },
     {
       "cell": "e1e-permission-no-udp",
       "signature": "webrtc.host -rel:ports_consecutive=False +rel:ports_consecutive=True",
       "why": "With the permission, on an exit that has IPv6 and carries no UDP, the UDP ports of our IPv4 and IPv6 host candidates are consecutive numbers where those of retail's are not (the same fact as in e1-permission).",
-      "closes": "74: E1"
+      "closes": "74: E1",
+      "until_engine": 74
     },
     {
       "cell": "e1e-permission-no-udp",
       "signature": "webrtc.relation.host +host6=other -host6=public",
       "why": "With the permission, on an exit that has IPv6 and carries no UDP, ours still has an IPv6 host candidate (a host candidate needs no packet), built from the declared prefix and a random identifier, so it is not the public IPv6 address of the machine; retail shows its public IPv6 address.",
-      "closes": "74: E1"
+      "closes": "74: E1",
+      "until_engine": 74
     },
     {
       "cell": "e2-plain-http",
@@ -70,37 +80,43 @@
       "cell": "e4-v6off",
       "signature": "h3.h3hint ours=h3/6 retail=h3/4",
       "why": "With IPv6 declared off and Happy Eyeballs on, the HTTPS record of the hint site (alpn h3, ipv6hint) still sends QUIC over IPv6; retail on an IPv4-only network with the same pref reads everything over IPv4.",
-      "closes": "74: E4"
+      "closes": "74: E4",
+      "until_engine": 74
     },
     {
       "cell": "e4-v6off",
       "signature": "tcp.h3hint ours=ok/6/h3 retail=ok/4/h3",
       "why": "With IPv6 declared off and Happy Eyeballs on, the first connection to the hint site is also made over IPv6, from the ipv6hint of the HTTPS record (HappyEyeballsConnectionAttempt.cpp:181-192 of Firefox 159); retail on an IPv4-only network with the same pref reads it over IPv4.",
-      "closes": "74: E4"
+      "closes": "74: E4",
+      "until_engine": 74
     },
     {
       "cell": "d-h2-authority-of-an-ipv6-literal",
       "signature": "h2.authority.lit6 ours=unbracketed expected=bracketed",
       "why": "Inside HTTP/2 the engine 73 builds the :authority of a CONNECT for an IPv6 literal without brackets (Http2StreamTunnel.cpp:309-312 of Firefox 159: GetOrigin() + \":\" + port), where RFC 3986 section 3.2.2 writes an IPv6 literal as [address]:port; a proxy that parses the authority answers 400.",
-      "closes": "74: E2"
+      "closes": "74: E2",
+      "until_engine": 74
     },
     {
       "cell": "d-h2-authority-of-an-ipv6-literal",
       "signature": "h2.authority.v6only ours=name expected=bracketed",
       "why": "Through an HTTPS proxy that takes CONNECT inside HTTP/2 the engine 73 puts the name of a destination that resolves only to IPv6 in the :authority (the name goes to the proxy, which resolves it); the browser must resolve the name itself and send [address]:port, as RFC 3986 section 3.2.2 writes an IPv6 literal.",
-      "closes": "74: E2"
+      "closes": "74: E2",
+      "until_engine": 74
     },
     {
       "cell": "preconnect-http-proxy",
       "signature": "connect.target ours=name expected=literal",
       "why": "Through an HTTP proxy the engine 73 sends the name of the site in the CONNECT of a connection ahead of a request (the page's preconnect) and the proxy resolves it; the browser must resolve the name itself and send the address it chose.",
-      "closes": "74: E2"
+      "closes": "74: E2",
+      "until_engine": 74
     },
     {
       "cell": "preconnect-http-proxy",
       "signature": "preconnect.pre ours=none retail=handshake",
       "why": "Behind an HTTP proxy the engine 73 opens no connection ahead of a request: the preconnect of the page leaves no handshake at the site, where retail makes one.",
-      "closes": "74: E2"
+      "closes": "74: E2",
+      "until_engine": 74
     },
     {
       "cell": "proxy-socks5-both-v4",

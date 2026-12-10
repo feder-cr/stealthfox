@@ -22,7 +22,7 @@ address, a page cannot tell and neither does this). A value that was not measure
 THE VISITS. A destination gets the extra visits that look for HTTP/3 (``H3_VISITS``, and one QUIC wait after the first visit) only where UDP reaches the site (``quic_road``: the network of the UDP reference carries UDP and has
 no proxy road). On cli46u and behind a proxy without a UDP relay HTTP/3 cannot arrive and ``tcp.<dest>`` reads the first visit, so a case there visits each destination once (``extra_visits``).
 
-THE KNOWN DIFFERENCES (``tests/gates/dualstack_known_differences.json``): one entry per difference, ``cell``, ``signature`` (the text ``judge`` recomputes from the records), ``why``, ``closes``. A difference no entry declares
+THE KNOWN DIFFERENCES (``tests/gates/dualstack_known_differences.json``): one entry per difference, ``cell``, ``signature`` (the text ``judge`` recomputes from the records), ``why``, ``closes``, and ``until_engine`` where an engine closes it (the entry declares nothing from that engine on). A difference no entry declares
 is red; an entry whose difference is no longer seen is red; the file may only shorten against ``origin/main`` (``known_problems``).
 """
 from __future__ import annotations
@@ -1342,10 +1342,20 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the known differences
 
 KNOWN_KEYS = ("cell", "signature", "why", "closes")
+#: ``until_engine`` is the number of the first engine that closes the difference: an entry that has it declares nothing for an engine at or after that number (the difference is red there if it is seen, and
+#: the entry is not "no longer seen"); an entry without it holds for every engine. It is explicit, never read from the text of ``closes``.
+OPTIONAL_KEYS = ("until_engine",)
+FIRST_UNTIL_ENGINE = 74
 
 
 def read_known(path: Path = KNOWN_PATH) -> Dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def entry_applies(entry: Dict[str, Any], engine: Optional[int] = None) -> bool:
+    """Whether ``entry`` declares its difference for ``engine`` (the one the installed core is sealed to when None, ``engine_number``): an entry with ``until_engine`` does not, from that engine on."""
+    until = entry.get("until_engine")
+    return until is None or (engine_number() if engine is None else engine) < until
 
 
 def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, Any]], main_status: str = "present") -> List[str]:
@@ -1360,9 +1370,11 @@ def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, A
     seen: List[Tuple[str, str]] = []
     for index, entry in enumerate(entries):
         where = "%s entry %d" % (KNOWN_RELATIVE, index)
-        if not isinstance(entry, dict) or sorted(entry) != sorted(KNOWN_KEYS):
-            problems.append("%s must have exactly the keys %s" % (where, ", ".join(KNOWN_KEYS)))
+        if not isinstance(entry, dict) or not set(KNOWN_KEYS) <= set(entry) <= set(KNOWN_KEYS + OPTIONAL_KEYS):
+            problems.append("%s must have exactly the keys %s (and may have %s)" % (where, ", ".join(KNOWN_KEYS), ", ".join(OPTIONAL_KEYS)))
             continue
+        if "until_engine" in entry and (type(entry["until_engine"]) is not int or entry["until_engine"] < FIRST_UNTIL_ENGINE):
+            problems.append("%s: until_engine must be an integer of at least %d (the number of the engine that closes the difference), not %r" % (where, FIRST_UNTIL_ENGINE, entry["until_engine"]))
         for key in KNOWN_KEYS:
             if not isinstance(entry[key], str) or not entry[key].strip():
                 problems.append("%s: %s is empty: say why the difference is known and which line of the list of 74 closes it" % (where, key))
@@ -1406,10 +1418,12 @@ class Verdict:
     known: List[Dict[str, Any]] = field(default_factory=list)
 
 
-def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perimeters: Dict[str, Perimeter], executed: Sequence[str]) -> Verdict:
+def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perimeters: Dict[str, Perimeter], executed: Sequence[str], engine: Optional[int] = None) -> Verdict:
     """The one verdict "same outcome as retail": red for a difference no entry declares, a difference that cannot be declared (not measured), a reference that was not measured, and an entry of a cell
-    that ran whose difference is no longer seen. ``perimeters`` says which slots a system could not read (an entry of such a column is not judged there)."""
+    that ran whose difference is no longer seen. ``perimeters`` says which slots a system could not read (an entry of such a column is not judged there). An entry the engine under test has closed
+    (``until_engine``, see ``entry_applies``; ``engine`` is ``engine_number`` when None) declares nothing."""
     verdict = Verdict()
+    known = [e for e in known if entry_applies(e, engine)]
     index = {(e["cell"], e["signature"]): e for e in known}
     used: set = set()
     seen: set = set()
