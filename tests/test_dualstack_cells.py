@@ -13,6 +13,7 @@ What is held:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -280,6 +281,34 @@ def test_the_relations_between_candidates():
     assert cells.relations_of(through_nat)["srflx_matches_host"][0]["matches_host"] is False, "the same port at another address is not a match"
     hidden = candidates(line("name.local", 4000), line(lab.router("rt46").wan4.client, 4000, "srflx"))
     assert cells.relations_of(hidden)["srflx_matches_host"][0]["matches_host"] is False, "a name is not known to be an address"
+
+
+def _beside(address: str) -> str:
+    """Another address of the same /64 (the host a declared prefix and a random identifier give), built from the number of the plan's address."""
+    return str(ipaddress.ip_address(int(ipaddress.ip_address(address)) ^ 0xABCD))
+
+
+def test_the_public_address_of_a_family_is_what_the_plan_says_a_server_sees():
+    public = cells.public_addresses()
+    home = lab.client("cli46")
+    assert ipaddress.ip_address(home.v6.client) in public[6] and ipaddress.ip_address(lab.router("rt46").wan4.client) in public[4]
+    assert ipaddress.ip_address(home.v4.client) not in public[4], "the private address of a home behind NAT44 is not public"
+    assert all(ipaddress.ip_address(c.exit_address(f)) in public[f] for c in lab.CLIENTS for f in (4, 6) if c.exit_address(f) is not None)
+
+
+def test_the_host_candidates_against_the_public_address_of_each_family():
+    home = lab.client("cli46")
+    same = cells.relations_of(candidates(line(home.v4.client, 4000), line(home.v6.client, 4001), line(lab.router("rt46").wan4.client, 4002, "srflx", related=home.v4.client, related_port=4000)))
+    assert same["host_is_public"] == {"v4": False, "v6": True}, "the host at the address the lab sees is public; the private one of IPv4 is not"
+    assert same["has_srflx"] == {"v4": True, "v6": False}
+    built = cells.relations_of(candidates(line(home.v4.client, 4000), line(_beside(home.v6.client), 4001), line(home.v6.client, 4001, "srflx")))
+    assert built["host_is_public"]["v6"] is False and built["has_srflx"]["v6"] is True, "a host built from the prefix is not the public address"
+    mixed = cells.relations_of(candidates(line(home.v6.client, 4001), line(_beside(home.v6.client), 4001, protocol="TCP")))
+    assert mixed["host_is_public"]["v6"] is False, "one host that is not public is the reading"
+    hidden = cells.relations_of(candidates(line("name.local", 4000)))
+    assert hidden["host_is_public"] == {"v4": None, "v6": None} and hidden["has_srflx"] == {"v4": False, "v6": False}, "a name has no address to compare"
+    assert cells.relations_of([])["host_is_public"] == {"v4": None, "v6": None}
+    assert cells.relations_of(candidates(line(home.v6.client, 4001)), public={4: set(), 6: set()})["host_is_public"]["v6"] is False, "the public addresses are the ones given"
 
 
 def test_consecutive_host_ports_of_the_two_families():

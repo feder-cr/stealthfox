@@ -14,7 +14,8 @@ THE CASES (``cells_catalogue``). Each cell is run by OURS in a network of the la
   (the ``:authority`` an HTTP/2 proxy is sent for an IPv6 literal): ours is judged against RFC 3986, retail's is only reported (``PROXY_DIAGNOSES``).
 
 WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
-and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the role is what a page can tell: ``mdns``, ``private``, ``public``), and the checks beside them: ``declaration.v6``, ``atyp.family``, ``doh.types``,
+and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the role is what a page can tell: ``mdns``, ``private``, ``public``), ``webrtc.relation`` (the host address against the public address
+of each family, and whether a server-reflexive candidate exists), and the checks beside them: ``declaration.v6``, ``atyp.family``, ``doh.types``,
 ``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``, ``connect.target`` (the preconnect cell: the target of the CONNECT is an address, not a name), ``h2.authority.<dest>`` (the diagnosis: the raw ``:authority`` is ``[address]:port`` for the IPv6 literal and for a name that resolves only to IPv6). An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
 address, a page cannot tell and neither does this). A value that was not measured is a failure, never an agreement.
 
@@ -776,13 +777,25 @@ def _sync_reading(rows: Sequence[Dict[str, Any]]) -> str:
     return "same" if quic[0].get("family") == tcp else "tcp=%s,quic=%s" % (tcp, quic[0].get("family"))
 
 
+def relation_reading(relations: Dict[str, Any]) -> str:
+    """``webrtc.relation``: how the host candidates stand against the public address of each family and whether a server-reflexive candidate exists, as tokens without a port or an address
+    (``host4=public|other|none``, ``host6=...``, ``srflx4=yes|no``, ``srflx6=...``) joined with ``|``; unmeasured for a record that does not carry them."""
+    host, srflx = relations.get("host_is_public"), relations.get("has_srflx")
+    if not isinstance(host, dict) or not isinstance(srflx, dict) or any(key not in host or key not in srflx for key in ("v4", "v6")):
+        return UNMEASURED
+    tokens = ["host%s=%s" % (family, "none" if host["v" + family] is None else "public" if host["v" + family] else "other") for family in ("4", "6")]
+    tokens += ["srflx%s=%s" % (family, "yes" if srflx["v" + family] else "no") for family in ("4", "6")]
+    return "|".join(tokens)
+
+
 def webrtc_columns(webrtc: Any) -> Dict[str, str]:
-    """``webrtc.host`` and ``webrtc.reflexive`` of the record's WebRTC: the sorted tokens of the candidates (``type/protocol/family/role``) and of their relations, joined with ``|``; unmeasured when the
-    gathering did not complete; nothing when the case did not ask for WebRTC."""
+    """``webrtc.host``, ``webrtc.reflexive`` and ``webrtc.relation`` of the record's WebRTC: the sorted tokens of the candidates (``type/protocol/family/role``) and of their relations, joined with ``|``;
+    ``webrtc.relation`` is ``relation_reading`` (the host address against the public address of the family, which the role cannot tell); unmeasured when the gathering did not complete; nothing when the
+    case did not ask for WebRTC."""
     if not isinstance(webrtc, dict):
         return {}
     if webrtc.get("gathering") != "complete":
-        return {"webrtc.host": UNMEASURED, "webrtc.reflexive": UNMEASURED}
+        return {"webrtc.host": UNMEASURED, "webrtc.reflexive": UNMEASURED, "webrtc.relation": UNMEASURED}
     host: List[str] = []
     reflexive: List[str] = []
     for candidate in webrtc.get("candidates") or []:
@@ -792,7 +805,7 @@ def webrtc_columns(webrtc: Any) -> Dict[str, str]:
     host.append("rel:ports_consecutive=%s" % relations.get("host_udp_ports_consecutive"))
     for item in relations.get("srflx_matches_host") or []:
         reflexive.append("rel:srflx/%s/%s/matches_host=%s" % (item.get("family"), item.get("protocol"), item.get("matches_host")))
-    return {"webrtc.host": "|".join(sorted(host)), "webrtc.reflexive": "|".join(sorted(reflexive)) or "none"}
+    return {"webrtc.host": "|".join(sorted(host)), "webrtc.reflexive": "|".join(sorted(reflexive)) or "none", "webrtc.relation": relation_reading(relations)}
 
 
 def readings(record: Dict[str, Any], context: str = cells.DEFAULT_CONTEXT, dests: Optional[Sequence[str]] = None, prefix: str = "", kinds: Sequence[str] = FIRST_COMPARED,

@@ -793,9 +793,31 @@ def _same_address(a: str, b: str) -> bool:
         return False      # two names are not known to be one address
 
 
-def relations_of(parsed: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """What the candidates say of each other, without an address: for each server-reflexive candidate, whether a host candidate has the same address and port; and whether the UDP host candidates
-    of the two families have consecutive ports (None when a family has none to compare)."""
+def public_addresses(clients: Optional[Sequence[Any]] = None) -> Dict[int, Any]:
+    """``{family: {address}}``: the addresses a server of the lab sees of a client over each family (``Client.exit_address``: the router's WAN address for IPv4 behind NAT44, the client's own address for
+    IPv6, which the lab routes without translation). It is the public address of the family that the lab knows, and the one a page can compare a host candidate with."""
+    out: Dict[int, Any] = {4: set(), 6: set()}
+    for c in lab.CLIENTS if clients is None else clients:
+        for family in (4, 6):
+            address = c.exit_address(family)
+            if address is not None:
+                out[family].add(ipaddress.ip_address(address))
+    return out
+
+
+def _is_public(address: str, public: Dict[int, Any]) -> bool:
+    try:
+        parsed = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    return parsed in public[parsed.version]
+
+
+def relations_of(parsed: Sequence[Dict[str, Any]], public: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+    """What the candidates say of each other, without an address: for each server-reflexive candidate, whether a host candidate has the same address and port; whether the UDP host candidates
+    of the two families have consecutive ports (None when a family has none to compare); for each family (``v4``, ``v6``) whether the host candidates are at the public address of that family
+    (``public_addresses``: True when all are, False when one is not, None when there is no host candidate with an address, a name having none) and whether there is a server-reflexive candidate."""
+    public = public_addresses() if public is None else public
     hosts = [c for c in parsed if c["type"] == "host"]
     reflexive = [{"family": _family(c["address"]), "protocol": c["protocol"],
                   "matches_host": any(_same_address(c["address"], h["address"]) and c["port"] == h["port"] for h in hosts)} for c in parsed if c["type"] == "srflx"]
@@ -803,7 +825,12 @@ def relations_of(parsed: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     consecutive: Optional[bool] = None
     if ports[4] and ports[6]:
         consecutive = any(abs(a - b) == 1 for a in ports[4] for b in ports[6])
-    return {"srflx_matches_host": reflexive, "host_udp_ports_consecutive": consecutive}
+    host_is_public: Dict[str, Optional[bool]] = {}
+    for family in (4, 6):
+        addresses = [h["address"] for h in hosts if _family(h["address"]) == family]
+        host_is_public["v%d" % family] = all(_is_public(a, public) for a in addresses) if addresses else None
+    return {"srflx_matches_host": reflexive, "host_udp_ports_consecutive": consecutive, "host_is_public": host_is_public,
+            "has_srflx": {"v%d" % family: any(r["family"] == family for r in reflexive) for family in (4, 6)}}
 
 
 def webrtc_unmeasured(permission: bool) -> Dict[str, Any]:
