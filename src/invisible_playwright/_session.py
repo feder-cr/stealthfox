@@ -37,7 +37,7 @@ from invisible_core.launch import (FontManifestMismatch,
                                    verify_font_manifest)
 
 __all__ = ["build_prefs", "refuse_retired_true_headless", "TRUE_HEADLESS_ENV",
-           "ProxyEgressDrifted", "egress_ancora_valido", "apply_session_geo", "exit_changes"]
+           "ProxyEgressDrifted", "egress_ancora_valido", "apply_session_geo", "exit_changes", "exit_gaps"]
 
 #: The name of a retired variable. This product runs ONE path, the tested one: a real browser window on a hidden display. The
 #: variable used to opt into a different rendering path (Firefox `-headless`, no window at all); that path is gone, and a variable
@@ -350,17 +350,31 @@ USCITA_NON_MISURABILE = "non_misurabile"
 
 
 def exit_changes(atteso: Exit, attuale: Exit) -> "list[str]":
-    """What differs between the exit of the launch and the exit measured now, one line per field that changed (empty when the exit
-    holds): the IPv4 exit, the /64 of the IPv6 exit, the identity of the address a site sees (`Exit.seen_identity`, the rule of the core)."""
+    """What was MEASURED different between the exit of the launch and the exit measured now, one line per field that changed (empty
+    when nothing measured differs): the IPv4 exit, the /64 of the IPv6 exit, the identity of the address a site sees
+    (`Exit.seen_identity`, the rule of the core). A difference is two values that are both there and are not the same, or a family
+    that the exit did not have at launch and has now. A family that the launch measured and this measurement did not see is not a
+    difference: it is a gap (`exit_gaps`)."""
     changes = []
-    if attuale.v4 != atteso.v4:
-        changes.append("the IPv4 exit was %s at launch and is now %s" % (atteso.v4 or "absent", attuale.v4 or "absent"))
-    if attuale.prefix6 != atteso.prefix6:
-        changes.append("the IPv6 prefix of the exit was %s at launch and is now %s"
-                       % (atteso.prefix6 or "absent", attuale.prefix6 or "absent"))
-    if attuale.seen_identity != atteso.seen_identity:
+    if attuale.v4 is not None and attuale.v4 != atteso.v4:
+        changes.append("the IPv4 exit was %s at launch and is now %s" % (atteso.v4 or "absent", attuale.v4))
+    if attuale.prefix6 and attuale.prefix6 != atteso.prefix6:
+        changes.append("the IPv6 prefix of the exit was %s at launch and is now %s" % (atteso.prefix6 or "absent", attuale.prefix6))
+    if attuale.seen_identity is not None and attuale.seen_identity != atteso.seen_identity:
         changes.append("the address a site sees was %s at launch and is now %s" % (atteso.seen, attuale.seen))
     return changes
+
+
+def exit_gaps(atteso: Exit, attuale: Exit) -> "list[str]":
+    """The families the exit of the launch had and this measurement did not see (empty when it saw all of them): the IPv4 exit and
+    the IPv6 prefix. An echo that stays silent once is the network, not a different exit, so a gap is not a drift
+    (`egress_ancora_valido` makes it `USCITA_NON_MISURABILE`)."""
+    gaps = []
+    if atteso.v4 is not None and attuale.v4 is None:
+        gaps.append("the IPv4 exit was %s at launch and was not measured now" % atteso.v4)
+    if atteso.prefix6 and not attuale.prefix6:
+        gaps.append("the IPv6 prefix of the exit was %s at launch and was not measured now" % atteso.prefix6)
+    return gaps
 
 
 def egress_ancora_valido(proxy: Optional[Dict[str, str]],
@@ -398,8 +412,10 @@ def egress_ancora_valido(proxy: Optional[Dict[str, str]],
 
     WHAT IS COMPARED is the exit as the core measures it (`invisible_core.measure_exit`, the same function as the launch, with
     the same STUN list), field by field against the `Exit` of the launch (`exit_changes`): the IPv4 exit, the /64 of the IPv6 exit
-    and the stable identity of the address a site sees. Any one of them different is `USCITA_DERIVATA`. A measurement with no
-    `seen` is `USCITA_NON_MISURABILE`, whatever the other fields say."""
+    and the stable identity of the address a site sees. A difference that was measured (`exit_changes`: two values that are there and
+    are not the same, or a family the exit gained) is `USCITA_DERIVATA`, and it wins over a family that is missing. A family the
+    launch had and this measurement did not see (`exit_gaps`), and a measurement with no `seen`, are `USCITA_NON_MISURABILE`
+    whatever the other fields say: an echo that stayed silent is not a different exit."""
 
     if not proxy or atteso is None or not atteso.seen:
         return USCITA_REGGE, None
@@ -411,7 +427,9 @@ def egress_ancora_valido(proxy: Optional[Dict[str, str]],
         return USCITA_NON_MISURABILE, None
     if attuale.seen is None:
         return USCITA_NON_MISURABILE, attuale
-    return (USCITA_DERIVATA if exit_changes(atteso, attuale) else USCITA_REGGE), attuale
+    if exit_changes(atteso, attuale):
+        return USCITA_DERIVATA, attuale
+    return (USCITA_NON_MISURABILE if exit_gaps(atteso, attuale) else USCITA_REGGE), attuale
 
 
 class CommonLaunch:

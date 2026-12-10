@@ -6,12 +6,12 @@ left from is not the exit it leaves from now: the timezone, the language, the po
 What is compared is what a page can tell apart (``_session.exit_changes``):
 
 * the IPv4 exit (``Exit.v4``);
-* the /64 of the IPv6 exit (``Exit.prefix6``): a different /64 is a different network, and an exit that gained or lost IPv6 is a different network;
+* the /64 of the IPv6 exit (``Exit.prefix6``): a different /64 is a different network, and an exit that gained IPv6 is a different network;
 * the stable identity of the address a site sees (``Exit.seen``): the address itself when it is IPv4, its /64 when it is IPv6. Inside one /64 a host
   changes its IPv6 address by itself (RFC 4941 temporary addresses), which is not a drift of the exit.
 
-Any one of the three different is ``derivata``. A measurement that saw no address at all is ``non_misurabile`` (it is not a drift and it is not a
-confirmation), and the two classes raise with a message that says WHICH of the three changed. The check is only ever stricter than the one that compared
+Any one of the three that was measured different is ``derivata``. A measurement that saw no address at all, or that did not see a family the launch had (an
+IPv4 or an IPv6 echo that stayed silent), is ``non_misurabile`` (it is not a drift and it is not a confirmation; a measured difference wins over a missing family), and the two classes raise with a message that says WHICH of the three changed. The check is only ever stricter than the one that compared
 a single address: it is not loosened by the /64 rule, which only says that two addresses of one /64 are one exit.
 
 Addresses are of the documentation ranges (IPv4 203.0.113.0/24 and 198.51.100.0/24, IPv6 3fff::/20); nothing leaves the machine.
@@ -77,10 +77,49 @@ def test_a_different_ipv6_prefix_is_a_drift(monkeypatch):
         "the IPv6 prefix of the exit was 3fff:0:1:2::/64 at launch and is now 3fff:0:1:3::/64"], "only the /64 changed, and the message says so"
 
 
-def test_an_exit_that_gained_or_lost_ipv6_is_a_drift(monkeypatch):
-    """The declared network said v6=1 or v6=0 and the exit now has the other: the page would see two networks."""
+def test_an_exit_that_gained_a_family_is_a_drift(monkeypatch):
+    """The declared network said v6=1 or v6=0 and the exit now has the other way round: the page would see two networks."""
     assert _check(monkeypatch, _dual(seen=A4, v6=None), _dual(seen=A4, v6=A6)) == DERIVATA
-    assert _check(monkeypatch, _dual(seen=A4, v6=A6), _dual(seen=A4, v6=None)) == DERIVATA
+    assert _session.exit_changes(_dual(seen=A4, v6=None), _dual(seen=A4, v6=A6)) == [
+        "the IPv6 prefix of the exit was absent at launch and is now 3fff:0:1:2::/64"]
+    assert _check(monkeypatch, _dual(seen=A4, v4=None), _dual(seen=A4, v4=B4)) == DERIVATA, "an IPv4 exit that the launch did not have"
+
+
+def _said(launched, now):
+    """What the check made of two exits, in words, for the message of an assert: the outcome, the differences it measured and the gaps."""
+    return "launched %r, measured now %r: differences %r, gaps %r" % (
+        launched, now, _session.exit_changes(launched, now), _session.exit_gaps(launched, now))
+
+
+@pytest.mark.parametrize("launched, now, gap", [
+    (_dual(seen=A4), _dual(seen=A4, v4=None), "the IPv4 exit was %s at launch and was not measured now" % A4),
+    (_dual(seen=A4), _dual(seen=A4, v6=None), "the IPv6 prefix of the exit was 3fff:0:1:2::/64 at launch and was not measured now"),
+], ids=["ipv4-missing", "ipv6-missing"])
+def test_a_family_the_launch_had_and_the_remeasurement_did_not_see_is_not_measurable_and_no_drift(monkeypatch, launched, now, gap):
+    """One silent echo is the network and not another exit: nothing measured differs, so the session is neither refused as drifted nor said to hold."""
+    outcome = _check(monkeypatch, launched, now)
+    assert outcome == NON_MISURABILE, "a family missing from the remeasurement gave %r instead of %r; %s" % (outcome, NON_MISURABILE, _said(launched, now))
+    assert _session.exit_changes(launched, now) == [], _said(launched, now)
+    assert _session.exit_gaps(launched, now) == [gap], _said(launched, now)
+
+
+@pytest.mark.parametrize("launched, now", [
+    (_dual(seen=A4), _dual(seen=A4, v4=B4, v6=None)),
+    (_dual(seen=A4), _dual(seen=A4, v4=None, v6=A6_OTHER_NET)),
+    (_dual(seen=A4), _dual(seen=B4, v4=None)),
+    (_dual(seen=A6), _dual(seen=A4, v6=None)),
+], ids=["ipv4-differs-ipv6-missing", "ipv6-differs-ipv4-missing", "seen-differs-ipv4-missing", "seen-changed-family-ipv6-missing"])
+def test_a_measured_difference_wins_over_a_family_that_is_missing(monkeypatch, launched, now):
+    outcome = _check(monkeypatch, launched, now)
+    assert outcome == DERIVATA, "a difference that was measured, next to a missing family, gave %r instead of %r; %s" % (outcome, DERIVATA, _said(launched, now))
+    assert _session.exit_gaps(launched, now), "the control: this case really has a missing family. " + _said(launched, now)
+
+
+def test_an_exit_that_has_every_family_it_had_and_nothing_else_holds(monkeypatch):
+    """The positive next to the gaps: all the families are there and equal, so no gap and no difference."""
+    launched = _dual(seen=A4)
+    assert _check(monkeypatch, launched, _dual(seen=A4)) == REGGE, _said(launched, _dual(seen=A4))
+    assert _session.exit_gaps(launched, _dual(seen=A4)) == []
 
 
 def test_a_different_ipv4_address_a_site_sees_is_a_drift(monkeypatch):
@@ -198,6 +237,14 @@ def test_an_exit_that_holds_raises_nothing_and_resets_the_count_of_silent_checks
     session._uscite_non_misurabili = 2
     _run(session)
     assert session._uscite_non_misurabili == 0
+
+
+@pytest.mark.parametrize("cls", [InvisiblePlaywright, AsyncInvisiblePlaywright])
+def test_a_family_missing_from_the_remeasurement_counts_as_a_silent_check_and_raises_no_drift(monkeypatch, cls):
+    _measuring(monkeypatch, _dual(seen=A4, v4=None))
+    session = _session_with(cls, _dual(seen=A4))
+    _run(session)
+    assert session._uscite_non_misurabili == 1, "a missing IPv4 exit was counted %d times as a silent check, expected 1" % session._uscite_non_misurabili
 
 
 @pytest.mark.parametrize("cls", [InvisiblePlaywright, AsyncInvisiblePlaywright])
