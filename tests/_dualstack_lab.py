@@ -521,6 +521,17 @@ class LinuxLab:
         for ns, device, gateway, peer_ns, peer_device in self._neighbours:
             self.ip(*(["-6"] if ":" in gateway else []), "neigh", "replace", gateway, "lladdr", self.mac(peer_ns, peer_device), "dev", device, "nud", "permanent", ns=ns)
 
+    def _sysctls(self, ns: str) -> None:
+        """Every setting of a new namespace the plan relies on, written EXPLICITLY at its creation: a new namespace inherits these from the namespace the runner started in (which runs Docker, and
+        so forwards IPv4), and a value nobody wrote is a value the lab does not control. Forwarding is 1 in the routers of the homes and 0 in every other namespace (the server, the proxies,
+        the clients); router advertisements are not accepted (the plan's addresses and routes are static); the reverse-path filter is off (the lab's paths are symmetric, and a filter in
+        a router that translates would be a second, silent policy)."""
+        forwards = ns in [r.ns for r in ROUTERS if r.forwards]
+        for setting in ("net.ipv4.ip_forward=%d" % forwards, "net.ipv6.conf.all.forwarding=%d" % forwards,
+                        "net.ipv6.conf.all.accept_ra=0", "net.ipv6.conf.default.accept_ra=0",
+                        "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0"):
+            self.sysctl(ns, setting)
+
     # ------------------------------------------------------------------------------------------------------------------------------------ the build
 
     def build(self) -> None:
@@ -533,7 +544,7 @@ class LinuxLab:
         for ns in self.namespaces():
             self.ip("netns", "add", ns)
             self.ip("link", "set", "lo", "up", ns=ns)
-            self.sysctl(ns, "net.ipv6.conf.default.accept_ra=0")
+            self._sysctls(ns)
         self._server()
         for r in ROUTERS:
             self._router(r)
@@ -553,8 +564,6 @@ class LinuxLab:
 
     def _server(self) -> None:
         """The server: the sites, the DNS and the addresses of the services on a dummy interface; nothing is forwarded."""
-        self.sysctl(SERVER_NS, "net.ipv4.ip_forward=0")
-        self.sysctl(SERVER_NS, "net.ipv6.conf.all.forwarding=0")
         self.ip("link", "add", "lab0", "type", "dummy", ns=SERVER_NS)
         self.ip("link", "set", "lab0", "up", ns=SERVER_NS)
         for address in (SITE4, DNS4):
@@ -575,9 +584,6 @@ class LinuxLab:
             self.add_address(r.ns, "wan0", leg.client, leg.prefix)
             self.default_route(r.ns, "wan0", leg.gateway)
             self.gateway_is(r.ns, "wan0", leg.gateway, SERVER_NS, device)
-        if r.forwards:
-            self.sysctl(r.ns, "net.ipv4.ip_forward=1")
-            self.sysctl(r.ns, "net.ipv6.conf.all.forwarding=1")
 
     def _client(self, c: Client) -> None:
         """A client: its link to its router (or to the server), its addresses and default routes; the server's route back to its IPv6 prefix through the router's WAN."""
