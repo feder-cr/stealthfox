@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - `udp_stun_servers` accepts IPv6 servers in the form `"[ipv6]:port"`, and the list keeps the brackets.
+- `page.screencast.stop()` called on another thread while `start()` is handing up the frame that arrived with its reply no longer
+  lets that frame reach `on_frame`, or its acknowledgement go to the engine, after `stop()` has returned.
 
 ## [0.63.1] - 2026-12-10
 
