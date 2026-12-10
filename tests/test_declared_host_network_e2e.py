@@ -36,7 +36,7 @@ import pytest
 from _e2e_verdicts import MDNS_RETRY_MS, opened_at_the_retry_problem
 from _evidence_with_files import FailureEvidenceWithFiles, probe_machine, tee_browser_output
 from _mdns_listener import MdnsListener
-from test_webrtc_realness import _e2e_binary, _launch, candidates, decode_priority, host_candidates, is_mdns  # noqa: F401
+from test_webrtc_realness import _e2e_binary, _launch, _launch_behind, candidates, decode_priority, host_candidates, is_mdns  # noqa: F401
 
 pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("the_udp_line")]
 # The two tests that read a consecutive pair of ports (N, N+1) carry `wall_clock`: the e2e run gives them the machine alone, after the parallel tests,
@@ -200,6 +200,18 @@ RETAIL_MEDIAN_WINDOW_MS = (30, 55)       # printed beside the measure, for the r
 MDNS_MOZ_LOG = "timestamp,sync,mdns_service::*:3,mtransport:5,signaling:1"
 
 
+@pytest.fixture
+def dual_stack_gateway():
+    """A SOCKS5 gateway of the lab whose exit has both families: its relay carries UDP, and the fake STUN server of its IPv6 literal answers the IPv6 exit. Under the
+    engine 74 the IPv6 host of a declared ``v6=1`` exists only when the engine observed the IPv6 address of the exit with a STUN binding through such a road
+    (``nr_stealth_network.h``: the placeholder of the declaration is replaced by the address observed on the exit of the PeerConnection, or dropped)."""
+    from _ipv6_documentation import V6_EXIT
+    from _socks_servers import coherent
+
+    with coherent(exit_ip6=V6_EXIT) as gateway:
+        yield gateway
+
+
 def _session(declaration, socks, page_url, monkeypatch, seed, script, engine_log=None):
     """One proxied launch with the declaration in the environment; runs ``script`` on the page and returns the result.
     ``engine_log``: a folder where the engine writes its own log of this launch (failure evidence, ``MDNS_MOZ_LOG``)."""
@@ -215,7 +227,14 @@ def _session(declaration, socks, page_url, monkeypatch, seed, script, engine_log
         tee_browser_output(monkeypatch, os.path.join(engine_log, "engine-stdout.log"))
     prefs = {"network.proxy.allow_hijacking_localhost": True, "network.proxy.no_proxies_on": ""}
     proxy = {"server": "socks5://127.0.0.1:%d" % socks.port}
-    with _launch(binary_path=binary, proxy=proxy, extra_prefs=prefs, seed=seed) as browser:
+    # A gateway of the lab that has a UDP road (``measure_servers``) is launched behind with its own list of STUN servers: the same list is the pref the engine observes
+    # the IPv6 address of the exit from (``stealthfox.network.exit_stun_servers``), so with an IPv6 exit it points at the fake STUN server of the gateway. A TCP-only
+    # server has no road for UDP: the engine observes nothing, and an IPv6 declared on it gives no IPv6 host (the first test below says it).
+    if hasattr(socks, "measure_servers"):
+        launch = _launch_behind(socks, binary_path=binary, extra_prefs=prefs, seed=seed)
+    else:
+        launch = _launch(binary_path=binary, proxy=proxy, extra_prefs=prefs, seed=seed)
+    with launch as browser:
         page = browser.new_context().new_page()
         page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
         return script(page)
@@ -247,9 +266,9 @@ def test_without_a_declared_ipv6_the_page_sees_one_host_name(local_https_page, s
     assert _by_protocol(hosts) == {"UDP": [UDP_127], "TCP": [TCP_127]}, _by_protocol(hosts)
 
 
-def test_a_declared_ipv6_gives_two_host_names_ranked_127_and_126(local_https_page, socks5_tcp_only, monkeypatch):
+def test_a_declared_ipv6_gives_two_host_names_ranked_127_and_126(local_https_page, dual_stack_gateway, monkeypatch):
     """One adapter with IPv6: two names; the IPv6 host ranks one above the IPv4 one, as on the retail capture."""
-    hosts = _host_shape(DUAL, socks5_tcp_only, local_https_page, monkeypatch)
+    hosts = _host_shape(DUAL, dual_stack_gateway, local_https_page, monkeypatch)
     assert all(is_mdns(c["address"]) for c in hosts), [c["address"] for c in hosts]
     assert len({c["address"] for c in hosts}) == 2, "host names: %r" % sorted({c["address"] for c in hosts})
     assert _by_protocol(hosts) == {"UDP": [UDP_127, UDP_126], "TCP": [TCP_127, TCP_126]}, _by_protocol(hosts)
@@ -264,11 +283,11 @@ def test_ipv6_without_the_exit_prefix_is_no_ipv6(local_https_page, socks5_tcp_on
 
 
 @pytest.mark.wall_clock
-def test_the_host_ports_are_those_of_a_windows_machine(local_https_page, socks5_tcp_only, monkeypatch):
+def test_the_host_ports_are_those_of_a_windows_machine(local_https_page, dual_stack_gateway, monkeypatch):
     """Retail on Windows (6 of 6 runs, ``captures/retail/firefox-159.0-win/direct-dualstack-srflx-ports``): the UDP host
     ports are in the dynamic range 49152-65535 and, on one connection, the IPv4 port and the IPv6 port are consecutive
     (N, N+1). A page reads them. Linux hands out 32768-60999 at random, so on a Linux host this is red today."""
-    hosts = _host_shape(DUAL, socks5_tcp_only, local_https_page, monkeypatch)
+    hosts = _host_shape(DUAL, dual_stack_gateway, local_https_page, monkeypatch)
     by_rank = _udp_ports_by_rank(hosts)
     assert sorted(by_rank) == [126, 127], by_rank
     assert all(49152 <= port <= 65535 for port in by_rank.values()), by_rank
@@ -295,10 +314,10 @@ def _ports_of_two_connections(declaration, socks, page_url, monkeypatch, seed):
 
 
 @pytest.mark.wall_clock
-def test_two_connections_on_one_page_get_their_own_port_pair(local_https_page, socks5_tcp_only, monkeypatch):
+def test_two_connections_on_one_page_get_their_own_port_pair(local_https_page, dual_stack_gateway, monkeypatch):
     """Retail (``captures/retail/firefox-159.0-win/two-pc-port-sequence``, 6 of 6): each connection gets its own pair,
     consecutive (N, N+1) in the range, and the second pair is unrelated to the first (not increasing)."""
-    first, second = _ports_of_two_connections(DUAL, socks5_tcp_only, local_https_page, monkeypatch, 42)
+    first, second = _ports_of_two_connections(DUAL, dual_stack_gateway, local_https_page, monkeypatch, 42)
     for pair in (first, second):
         assert len(pair) == 2 and pair[1] == pair[0] + 1 and 49152 <= pair[0] and pair[1] <= 65535, (first, second)
     assert first != second, (first, second)

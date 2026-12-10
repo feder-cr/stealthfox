@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from _servers import LocalServer
-from _socks_servers import declared_exit_of
+from _socks_servers import declared_exit6_of, declared_exit_of
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -84,6 +84,10 @@ def answer(url: str, address: Optional[str]) -> Reply:
     question, by_literal = question_of(url)
     if question is None:
         raise AssertionError("%s is not an echo of the core" % url)
+    if isinstance(address, tuple):
+        # An exit with both families, ``(v4, v6)``: each echo answers with its own, and the address a site sees is the IPv6 one (Firefox connects over IPv6 first).
+        v4, v6 = address
+        address = {"v4": v4, "v6": v6}.get(question) or v6 or v4
     wanted = {"v4": 4, "v6": 6}.get(question)
     if address is None or (wanted is not None and ipaddress.ip_address(address).version != wanted):
         raise ConnectionError("no route over IPv%s to the echo" % (wanted or "?"))
@@ -123,7 +127,8 @@ class DeclaredExit:
         self.proxied_questions.append(server)
         declared = declared_exit_of(server)
         if declared is not None:
-            return answer(url, declared)
+            declared6 = declared_exit6_of(server)
+            return answer(url, (declared, declared6) if declared6 is not None else declared)
         return self.original(url, proxies, *args, **kwargs)
 
 

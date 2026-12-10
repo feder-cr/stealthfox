@@ -35,8 +35,14 @@ ROADS = (_DIRECT_ROAD, _H3_PROXY_ROAD) + _H2_ROADS
 
 
 def _literal(entry: Any) -> str:
-    """``"ip:port"`` of an IPv4 literal and a port, or ValueError (the form the launch parameter takes)."""
-    host, sep, port = str(entry).rpartition(":")
+    """``"ip:port"`` of an IPv4 literal and a port, or ``"[ipv6]:port"`` of an IPv6 one, or ValueError (the forms the launch parameter takes)."""
+    text = str(entry)
+    if text.startswith("["):
+        host, close, rest = text[1:].partition("]")
+        if not close or not rest.startswith(":") or ipaddress.ip_address(host).version != 6 or not 1 <= int(rest[1:]) <= 65535:
+            raise ValueError("%r is not an \"[ipv6]:port\" IPv6 literal" % (entry,))
+        return "[%s]:%s" % (ipaddress.ip_address(host), int(rest[1:]))
+    host, sep, port = text.rpartition(":")
     if not sep or ipaddress.ip_address(host).version != 4 or not 1 <= int(port) <= 65535:
         raise ValueError("%r is not an \"ip:port\" IPv4 literal" % (entry,))
     return "%s:%s" % (ipaddress.ip_address(host), int(port))
