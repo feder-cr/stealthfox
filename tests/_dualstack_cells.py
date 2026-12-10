@@ -64,6 +64,8 @@ UNMEASURED = "unmeasured"
 OUTCOME_OK = "ok"
 H3 = "h3"
 TLS_RETAIL = "acceptInsecureCerts"
+#: What the output says of the retail browser when the CA of the lab was also imported into its profile as a trusted root (a user who installed a root).
+TLS_RETAIL_CA = "acceptInsecureCerts+trusted_ca"
 TLS_OURS = "ignore_https_errors"
 #: The capability of the retail session that accepts the certificates of the lab's authority.
 RETAIL_CAPABILITIES = {TLS_RETAIL: True}
@@ -306,6 +308,12 @@ def error_code(text: Optional[str]) -> Optional[str]:
     return found[0] if found else "unknown"
 
 
+def error_name(text: Optional[str]) -> Optional[str]:
+    """The name Mozilla gives a failed navigation in a message with no error page (``NS_ERROR_UNKNOWN_HOST``, ``NS_ERROR_CONNECTION_REFUSED``), None when there is none."""
+    match = re.search(r"\bNS_ERROR_[A-Z0-9_]+", text or "")
+    return match.group(0) if match else None
+
+
 _NUMBERS_AND_COLONS = re.compile(r"[0-9A-Fa-f:.]{3,}")
 
 
@@ -449,13 +457,27 @@ class OursTab(Tab):
         self.page.wait_for_timeout(PAUSE_MS)
 
 
+#: The chrome script that imports a certificate as a root trusted for TLS sites (``nsIX509CertDB.addCertFromBase64``).
+TRUST_ROOT_JS = """
+const [base64] = arguments;
+const database = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
+database.addCertFromBase64(base64, "C,,");
+return JSON.stringify({ok: true});
+"""
+
+
+def pem_bodies(text: str) -> List[str]:
+    """The base64 body of each certificate of a PEM text, on one line."""
+    return ["".join(block.split()) for block in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", text, re.S)]
+
+
 class CellRetailSession(retail.RetailSession):
     """The retail session of the twins with two things more: the prefs of the case in its profile, and the capabilities of the Marionette session (``acceptInsecureCerts``). The launch is that of
     ``RetailSession.__enter__`` (the same command line, display and profile); the session is closed by its ``__exit__``, with the whole tree."""
 
-    def __init__(self, executable: str, prefs: Dict[str, Any], capabilities: Dict[str, Any]) -> None:
+    def __init__(self, executable: str, prefs: Dict[str, Any], capabilities: Dict[str, Any], trusted_ca: Optional[str] = None) -> None:
         super().__init__(executable, 1.0)
-        self.prefs, self.capabilities = dict(prefs), dict(capabilities)
+        self.prefs, self.capabilities, self.trusted_ca = dict(prefs), dict(capabilities), trusted_ca
 
     def __enter__(self) -> "CellRetailSession":
         import webfont_probe
@@ -473,10 +495,18 @@ class CellRetailSession(retail.RetailSession):
             port = webfont_probe.marionette_active_port(Path(self._profile), timeout=120)
             self._marionette = webfont_probe._Marionette(port)
             self._marionette.call("WebDriver:NewSession", {"capabilities": {"alwaysMatch": self.capabilities}})
+            if self.trusted_ca:
+                self.trust_roots(self.trusted_ca)
         except BaseException:
             self.__exit__(None, None, None)
             raise
         return self
+
+
+    def trust_roots(self, bundle: str) -> None:
+        """Imports each certificate of the PEM file ``bundle`` as a trusted root of the profile (trust ``C,,``), from chrome scope, before the first visit: the browser of a user who installed a root."""
+        for body in pem_bodies(Path(bundle).read_text(encoding="ascii")):
+            self.call("chrome", "WebDriver:ExecuteScript", {"script": TRUST_ROOT_JS, "args": [body]})
 
 
 class RetailTab(Tab):
@@ -533,8 +563,11 @@ def read_visit(tab: Tab, context: str, dest: str, n: int, url: str, errors: List
     code = error_code(tab.current_url()) or error_code(problem)
     if code is not None:
         return visit_row(context, dest, n, "error:" + code)
+    name = error_name(problem)
+    if name is not None:
+        return visit_row(context, dest, n, "error:" + name)
     if problem is not None:
-        errors.append("visit %s/%s/%d: the navigation failed with no error page to read: %s" % (context, dest, n, redact(problem)))
+        errors.append("visit %s/%s/%d: the navigation failed with no error page and no NS_ERROR name to read: %s" % (context, dest, n, redact(problem)))
         return visit_row(context, dest, n, UNMEASURED)
     try:
         return visit_row(context, dest, n, OUTCOME_OK, read_page(tab.page_eval(READ_JS)))
@@ -781,7 +814,7 @@ def open_retail(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opened:
     executable = retail.retail_executable()
     prefs = dict(effective_prefs(case))
     prefs.update(retail_road_prefs(case["road"]))
-    session = stack.enter_context(CellRetailSession(executable, prefs, RETAIL_CAPABILITIES))
+    session = stack.enter_context(CellRetailSession(executable, prefs, RETAIL_CAPABILITIES, case["ca_bundle"]))
     return Opened(RetailTab(session))
 
 
@@ -820,6 +853,8 @@ def run_side(side: str, case: Dict[str, Any], record: Dict[str, Any]) -> None:
     record["prefs_that_differ"] = effective_prefs(case)
     record["road"] = road_record(case["road"])
     record["declaration"] = case["declaration"]
+    if side == "retail" and case["ca_bundle"]:
+        record["tls"] = TLS_RETAIL_CA
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.dict(os.environ, cell_environment(case, side), clear=True))
         try:

@@ -432,11 +432,11 @@ def test_a_destination_that_never_gets_http3_stops_at_the_budget_and_one_that_fa
 
 def test_a_visit_that_could_not_be_read_is_unmeasured_and_says_why():
     def behaviour(url: str) -> Dict[str, Any]:
-        return {"raise": "NS_ERROR_SOMETHING"} if "dual" in url else {"family": 4, "protocol": "h2"}
+        return {"raise": "Page.goto: something odd"} if "dual" in url else {"family": 4, "protocol": "h2"}
 
     record = measure(FakeTab(behaviour, failing=cells.READ_JS), destinations=["dual", "v4only"])
     assert [r["outcome"] for r in record["visits"]] == [cells.UNMEASURED, cells.UNMEASURED]
-    assert len(record["errors"]) == 2 and "no error page to read" in record["errors"][0] and "could not be read" in record["errors"][1]
+    assert len(record["errors"]) == 2 and "no error page and no NS_ERROR name to read" in record["errors"][0] and "could not be read" in record["errors"][1]
     assert all(r["family"] is None and r["protocol"] is None for r in record["visits"])
 
 
@@ -608,3 +608,95 @@ def test_the_command_line_writes_the_record_whatever_the_launch_did(monkeypatch,
     case_file.write_text(json.dumps(case_of(declaration="x")), encoding="utf-8")
     assert cells.main(["run", "--side", "retail", "--case", str(case_file), "--out", str(out)]) == 2
     assert json.loads(out.read_text(encoding="utf-8"))["launch"]["error"]["class"] == "CaseError"
+
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the failures of a navigation, and the trust of the retail browser
+
+@pytest.mark.parametrize("text, name", [
+    ("Page.goto: NS_ERROR_UNKNOWN_HOST\nCall log:\n  - navigating to x", "NS_ERROR_UNKNOWN_HOST"),
+    ("Page.goto: NS_ERROR_CONNECTION_REFUSED at https://dual.test/", "NS_ERROR_CONNECTION_REFUSED"),
+    ("Page.goto: Timeout 60000ms exceeded", None),
+    (None, None),
+])
+def test_the_name_mozilla_gives_a_failed_navigation(text, name):
+    assert cells.error_name(text) == name
+
+
+def test_a_navigation_that_failed_with_no_error_page_is_an_outcome_with_the_name_of_the_error():
+    def behaviour(url: str) -> Dict[str, Any]:
+        return {"raise": "Page.goto: NS_ERROR_UNKNOWN_HOST"} if "v6only" in url else {"family": 4, "protocol": "h2"}
+
+    record = measure(FakeTab(behaviour), destinations=["v6only", "v4only"], h3_visits=3)
+    rows = {r["dest"]: r for r in record["visits"] if r["n"] == 1}
+    assert rows["v6only"]["outcome"] == "error:NS_ERROR_UNKNOWN_HOST" and rows["v6only"]["family"] is None
+    assert len([r for r in record["visits"] if r["dest"] == "v6only"]) == 1 and record["errors"] == []
+    # the error page, when there is one, is read first: it is what the retail browser says too
+    assert cells.read_visit(FakeTab(lambda url: {"error": "dnsNotFound"}), "default", "dual", 1, "x", [])["outcome"] == "error:dnsNotFound"
+
+
+def pem_of(*bodies: str) -> str:
+    return "".join("-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n" % body for body in bodies)
+
+
+def test_the_certificates_of_a_pem_file_are_its_bodies():
+    text = "-----BEGIN CERTIFICATE-----\nQUJD\nREVG\n-----END CERTIFICATE-----\n" + pem_of("R0hJ")
+    assert cells.pem_bodies(text) == ["QUJDREVG", "R0hJ"] and cells.pem_bodies("") == []
+    assert 'addCertFromBase64(base64, "C,,")' in cells.TRUST_ROOT_JS, "trusted for TLS sites, as a root a user installed"
+
+
+def test_the_retail_session_imports_each_root_of_the_bundle_before_any_visit(tmp_path):
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text(pem_of("QUJD", "REVG"), encoding="ascii")
+    calls: List[Any] = []
+
+    class Session(cells.CellRetailSession):
+        def call(self, context: str, command: str, params: Dict[str, Any]) -> Any:
+            calls.append((context, command, params["script"], params["args"]))
+            return {"value": "{}"}
+
+    session = Session("firefox", {}, cells.RETAIL_CAPABILITIES, str(bundle))
+    session.trust_roots(session.trusted_ca)
+    assert [(c[0], c[1], c[2] is cells.TRUST_ROOT_JS, c[3]) for c in calls] == [("chrome", "WebDriver:ExecuteScript", True, ["QUJD"]), ("chrome", "WebDriver:ExecuteScript", True, ["REVG"])]
+
+
+def test_the_retail_output_says_when_it_trusts_the_ca_of_the_lab(monkeypatch):
+    made: Dict[str, Any] = {}
+
+    class Fake(cells.CellRetailSession):
+        def __enter__(self) -> "Fake":
+            made["trusted_ca"] = self.trusted_ca
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(cells, "CellRetailSession", Fake)
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: None)
+    with_ca = cells.new_record("retail", "unit")
+    cells.run_side("retail", parsed("retail", ca_bundle="lab-ca.pem"), with_ca)
+    assert with_ca["tls"] == "acceptInsecureCerts+trusted_ca" and made["trusted_ca"] == "lab-ca.pem"
+    without = cells.new_record("retail", "unit")
+    cells.run_side("retail", parsed("retail"), without)
+    assert without["tls"] == "acceptInsecureCerts" and made["trusted_ca"] is None
+    assert cells.new_record("ours", "unit")["tls"] == "ignore_https_errors"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the matrix keeps the raw records and one trust file for the whole lab
+
+def test_the_report_folder_keeps_the_raw_record_of_every_run_and_the_lab_has_one_trust_file(tmp_path):
+    import test_dualstack_matrix_e2e as e2e
+
+    class Run:
+        def __init__(self, record: Dict[str, Any]) -> None:
+            self.record = record
+
+    measured = type("M", (), {"ours": {"proxy-https/direct": Run({"case": "a"})}, "references": {"cli46:plain": Run({"case": "b"})}})()
+    e2e.write_records(measured, tmp_path / "records")
+    assert sorted(p.name for p in (tmp_path / "records").iterdir()) == ["ours-proxy-https_direct.json", "ref-cli46_plain.json"]
+    assert json.loads((tmp_path / "records" / "ref-cli46_plain.json").read_text(encoding="utf-8")) == {"case": "b"}
+    first, second = tmp_path / "sites.pem", tmp_path / "proxies.pem"
+    first.write_text(pem_of("QUJD").rstrip("\n"), encoding="ascii")
+    second.write_text(pem_of("REVG"), encoding="ascii")
+    assert cells.pem_bodies(e2e._trust_of_the_lab(tmp_path, first, second).read_text(encoding="ascii")) == ["QUJD", "REVG"]

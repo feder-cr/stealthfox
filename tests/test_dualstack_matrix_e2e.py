@@ -94,6 +94,14 @@ def _proxy_places(platform: str) -> List[Tuple[str, str, List[str], str]]:
     return [("proxies-px", lab.router("px").ns, [matrix.WHERE_PX], lab.PROXY_LAN4), ("proxies-home", lab.router(str(home.router)).ns, [matrix.WHERE_HOME], home.v4.gateway)]
 
 
+def _trust_of_the_lab(work: Path, *bundles: Path) -> Path:
+    """The file every client of the lab is given to trust it (``REQUESTS_CA_BUNDLE`` of the core, the root imported into the retail profile): the authorities of the lab, the one of the sites and the one of the
+    HTTPS proxies, both made by ``LabAuthority`` and nothing else. The certificate of an HTTPS proxy is then verified like every other one, by the core that measures the exit through it and by the browser."""
+    joined = work / "lab-trust.pem"
+    joined.write_bytes(b"".join(path.read_bytes().rstrip(b"\n") + b"\n" for path in bundles))
+    return joined
+
+
 def build_world(stack: contextlib.ExitStack, work: Path) -> World:
     """Builds the lab of this system and starts everything in it; ``stack`` closes it all, the lab last. Raises ``lab.LabError`` (or the error of a server) when something cannot be made."""
     platform = LINUX if sys.platform.startswith("linux") else WINDOWS
@@ -147,7 +155,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
     geoip = work / "geoip-aio-all.mmdb"
     geoip.write_bytes(_lab_egress.lab_database_bytes())
     ports = matrix.Ports(site=int(published["site"]), hint=int(published["hint"]), stun=int(published["stun"]), echo=lab.read_echo_port(work / "echo-port.json"), proxies=proxy_ports)
-    return World(platform, work, ports, out / services.CA_BUNDLE_NAME, geoip, prefix_of, out / services.LOG_NAME, proxy_logs, trap_log, description)
+    return World(platform, work, ports, _trust_of_the_lab(work, out / services.CA_BUNDLE_NAME, authority.bundle), geoip, prefix_of, out / services.LOG_NAME, proxy_logs, trap_log, description)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- one run
@@ -331,6 +339,18 @@ def judge_all(measured: Measured) -> Outcome:
     return Outcome(measured, controls, verdict, file_problems, results)
 
 
+def _file_name(text: str) -> str:
+    return "".join(c if c.isalnum() or c in "._-" else "_" for c in text)
+
+
+def write_records(measured: Measured, folder: Path) -> None:
+    """The whole record of the executor for each cell (``ours-<cell>.json``) and each reference (``ref-<reference>.json``), as the executor wrote it: the artifact of the run keeps what the report summarises."""
+    folder.mkdir(parents=True, exist_ok=True)
+    runs = [("ours-" + cell_id, data) for cell_id, data in measured.ours.items()] + [("ref-" + ref_id, data) for ref_id, data in measured.references.items()]
+    for name, data in runs:
+        (folder / (_file_name(name) + ".json")).write_text(json.dumps(data.record, indent=2, sort_keys=True, default=list) + "\n", encoding="utf-8")
+
+
 def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
     measured = outcome.measured
     results = {r.cell: r for r in outcome.results}
@@ -357,6 +377,7 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     stem = "dualstack-matrix-%s-%s" % (measured.world.platform, _label(part))
     (folder / (stem + ".json")).write_text(json.dumps(report, indent=2, sort_keys=True, default=list) + "\n", encoding="utf-8")
+    write_records(measured, folder / (stem + ".records"))
     path = folder / (stem + ".md")
     path.write_text(matrix.render_markdown({**report, "os_perimeter": {k: [tuple(i) for i in v] for k, v in perimeter.items()}}), encoding="utf-8")
     return path
