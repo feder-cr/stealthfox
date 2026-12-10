@@ -808,87 +808,147 @@ def test_the_record_that_says_a_quic_connection_arrived():
     assert cells.quic_target(case, "dual") == ("dual.test", SITE_PORT) and cells.quic_target(case, "lit6") == (None, SITE_PORT) and cells.quic_target(case, "h3hint") == ("h3hint.test", HINT_PORT)
 
 
-class QuicTab(FakeTab):
-    """A tab on a site that answers h2 until a QUIC connection reached it: the connection arrives (a record in the log) some looks after the page that carried the Alt-Svc."""
+class FakeClock:
+    """The time of a test: it only moves when the tab says a visit took a second."""
 
-    def __init__(self, log: Path, looks_until_quic: int, family: int = 6) -> None:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class QuicTab(FakeTab):
+    """A tab on a site that serves the pages over h2 until the visit ``quic_from``, and from then over QUIC (the Alt-Svc map of the browser is ready): the site writes what it served in its log, each request with
+    the query of the visit. A visit takes a second of the fake clock, nothing else moves it."""
+
+    def __init__(self, log: Path, quic_from: Optional[int], clock: FakeClock, family: int = 6, handshake_at: Optional[int] = None) -> None:
         super().__init__(self.answer)
-        self.log, self.looks_until_quic, self.family, self.looks, self.visits_at_quic = log, looks_until_quic, family, 0, None
-        self.quic_arrived = False
+        self.log, self.quic_from, self.clock, self.family, self.handshake_at = log, quic_from, clock, family, handshake_at
+        self.seq = 0
         self.events: List[str] = []
 
+    def write(self, **record: Any) -> None:
+        self.seq += 1
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"seq": self.seq, "service": "site", "family": self.family, "port": SITE_PORT, "path": services.FAMILY_PATH, **record}) + "\n")
+
+    def over_quic(self, n: int) -> bool:
+        return self.quic_from is not None and n >= self.quic_from
+
     def answer(self, url: str) -> Dict[str, Any]:
-        return {"family": 6, "protocol": "h3" if self.quic_arrived else "h2"}
+        return {"family": self.family, "protocol": "h3" if self.over_quic(int(url.rsplit("v=", 1)[1])) else "h2"}
 
     def goto(self, url: str) -> Optional[str]:
+        n = int(url.rsplit("v=", 1)[1])
         self.events.append("visit")
+        self.clock.now += 1.0
+        if self.handshake_at == n:
+            self.write(event="handshake", transport="quic", host="dual.test", alpn="h3")
+        quic = self.over_quic(n)
+        self.write(event="request", transport="quic" if quic else "tcp", host="dual.test:%d" % SITE_PORT, alpn="h3" if quic else "h2", query="?v=%d" % n)
         return super().goto(url)
 
     def pause(self) -> None:
-        self.events.append("look")
-        self.looks += 1
-        if self.looks == self.looks_until_quic:
-            self.quic_arrived = True
-            with open(self.log, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(quic_record(1 + len(self.visited), family=self.family)) + "\n")
+        self.events.append("pause")
 
 
 def quic_case(log: Path, **changes: Any) -> Dict[str, Any]:
     return parsed(**{"destinations": ["dual"], "h3_visits": 4, "site_log": str(log), "quic_road": True, **changes})
 
 
-def test_the_next_visit_waits_for_the_quic_connection_of_the_visit_before(tmp_path):
-    log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=3)
+def run_visits(tab: QuicTab, case: Dict[str, Any]) -> Dict[str, Any]:
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
+    cells.visit_destination(tab, case, record, "default", "dual", tab.clock)
+    return record
+
+
+def reading(record: Dict[str, Any]) -> str:
+    """What the matrix reads of the column h3 (``_dualstack_matrix``: the first visit that is ``ok`` and says h3)."""
+    rows = [r for r in record["visits"] if r["outcome"] == "ok" and r["protocol"] == "h3"]
+    return "h3/%s" % rows[0]["family"] if rows else "no-h3"
+
+
+def test_the_request_over_quic_of_a_visit_is_the_record_with_its_query():
+    records = [dict(quic_record(1), event="request", path="/family", query="?v=2", host="dual.test:%d" % SITE_PORT), dict(quic_record(2), event="request", path="/family", query="?v=3", host="")]
+    assert cells.quic_request(records, 0, "dual.test", SITE_PORT, 2)["seq"] == 1
+    assert cells.quic_request(records, 0, "dual.test", SITE_PORT, 3)["seq"] == 2
+    assert cells.quic_request(records, 0, "dual.test", SITE_PORT, 4) is None, "no other visit's request"
+    assert cells.quic_request(records, 1, "dual.test", SITE_PORT, 2) is None, "a request before the visit is not the visit's"
+    assert cells.quic_request(records, 0, "v4only.test", SITE_PORT, 2) is None, "another name is another destination"
+    assert cells.quic_request(records, 0, None, SITE_PORT, 2)["family"] == 6, "a literal has no name: the port says which site"
+    assert cells.quic_request(records, 0, None, SITE_PORT + 1, 2) is None
+    assert cells.quic_request([dict(quic_record(3), event="handshake", query="?v=2", path="/family")], 0, None, SITE_PORT, 2) is None, "a handshake is not a request"
+    assert cells.quic_request([dict(quic_record(4, transport="tcp"), event="request", query="?v=2", path="/family")], 0, None, SITE_PORT, 2) is None, "a request over TCP is not QUIC"
+
+
+def test_the_third_visit_is_the_one_served_over_quic_and_a_visit_more_confirms_it(tmp_path):
+    log = tmp_path / "services.jsonl"
+    tab = QuicTab(log, quic_from=3, clock=FakeClock())
+    record = run_visits(tab, quic_case(log))
     rows = record["visits"]
-    assert [(r["n"], r["protocol"]) for r in rows] == [(1, "h2"), (2, "h3"), (3, "h3")], "the second visit finds the connection the first one made"
-    assert rows[0]["quic"] == {"handshake": True, "family": 6}
-    assert rows[1]["quic"] is None and rows[2]["quic"] is None, "an h3 visit is not waited after, and neither is the last"
-    assert tab.events[:5] == ["visit", "look", "look", "look", "visit"], "the looks came between the two visits, and nothing else decided when the second one was made"
+    assert [(r["n"], r["protocol"]) for r in rows] == [(1, "h2"), (2, "h2"), (3, "h3"), (4, "h3")], "the third visit reads h3 and one more confirms it, and no more"
+    assert [r["quic"]["request"] for r in rows] == [False, False, True, True] and rows[2]["quic"]["family"] == 6 and rows[0]["quic"]["family"] is None
+    assert not any(r["quic"]["deadline"] for r in rows) and reading(record) == "h3/6"
+    assert tab.events == ["visit"] * 4, "nothing between two visits: each visit is the stimulus of the next"
 
 
-def test_without_the_quic_connection_the_next_visit_is_made_and_the_record_says_it_did_not_come(tmp_path, monkeypatch):
-    monkeypatch.setattr(cells, "QUIC_DEADLINE_S", 0.0)
+def test_a_visit_beyond_the_old_budget_is_still_waited_for(tmp_path):
+    """RED on the code that spent a budget: ``h3_visits`` 2 gave three visits, all h2, and the column read no-h3, while the browser used QUIC from the sixth visit."""
     log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=10 ** 9)
+    tab = QuicTab(log, quic_from=6, clock=FakeClock())
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
-    assert [r["n"] for r in record["visits"]] == [1, 2, 3, 4, 5], "every visit of the budget is made"
-    assert [r["quic"] for r in record["visits"]] == [{"handshake": False, "family": None}] + [None] * 4, "only the first visit of a destination is waited after"
-    assert cells.QUIC_DEADLINE_S == 0.0 and QUIC_DEADLINE_DEFAULT >= 30.0
+    cells.visit_destination(tab, quic_case(log, h3_visits=2), record, "default", "dual")
+    assert [(r["n"], r["protocol"]) for r in record["visits"]] == [(1, "h2"), (2, "h2"), (3, "h2"), (4, "h2"), (5, "h2"), (6, "h3"), (7, "h3")]
+    assert reading(record) == "h3/6"
 
 
-def test_the_wait_for_quic_is_made_after_the_first_visit_only(tmp_path, monkeypatch):
-    """Where UDP reaches the site the first visit is waited after and no other: the second visit still h2 is followed by the third at once."""
-    calls: List[Any] = []
-    monkeypatch.setattr(cells, "wait_for_quic", lambda tab, case, dest, mark: calls.append(dest) or {"handshake": False, "family": None})
+def test_the_request_over_quic_at_the_second_visit_gives_h3_at_the_second(tmp_path):
+    log = tmp_path / "services.jsonl"
+    record = run_visits(QuicTab(log, quic_from=2, clock=FakeClock()), quic_case(log))
+    assert [(r["n"], r["protocol"]) for r in record["visits"]] == [(1, "h2"), (2, "h3"), (3, "h3")] and reading(record) == "h3/6"
+
+
+def test_a_first_visit_that_is_already_served_over_quic_gets_the_confirmation_only(tmp_path):
+    log = tmp_path / "services.jsonl"
+    record = run_visits(QuicTab(log, quic_from=1, clock=FakeClock()), quic_case(log))
+    assert [(r["n"], r["protocol"], r["quic"]["request"]) for r in record["visits"]] == [(1, "h3", True), (2, "h3", True)]
+
+
+def test_with_no_request_over_quic_the_deadline_ends_the_visits_and_the_reading_is_no_h3(tmp_path):
+    log = tmp_path / "services.jsonl"
+    clock = FakeClock()
+    tab = QuicTab(log, quic_from=None, clock=clock, handshake_at=2)
+    record = run_visits(tab, quic_case(log, h3_visits=1))
+    rows = record["visits"]
+    assert len(rows) == 1 + int(cells.QUIC_DEADLINE_S) and clock.now == len(rows), "a visit takes a second: the first, and the thirty of the deadline"
+    assert {r["protocol"] for r in rows} == {"h2"} and reading(record) == "no-h3"
+    assert [r["quic"]["deadline"] for r in rows] == [False] * (len(rows) - 1) + [True], "the record says the deadline ended it"
+    assert not any(r["quic"]["request"] for r in rows) and rows[0]["quic"]["handshake"] is False and rows[-1]["quic"]["handshake"] is True, "the handshake alone is not the use of QUIC"
+    assert cells.QUIC_DEADLINE_S == QUIC_DEADLINE_DEFAULT >= 30.0
+
+
+def test_a_visit_that_fails_ends_the_repetition_at_once(tmp_path):
     log = tmp_path / "services.jsonl"
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(QuicTab(log, looks_until_quic=10 ** 9), quic_case(log), record, "default", "dual")
-    assert [r["n"] for r in record["visits"]] == [1, 2, 3, 4, 5]
-    assert calls == ["dual"] and [r["n"] for r in record["visits"] if r["quic"] is not None] == [1]
+    cells.visit_destination(FakeTab(lambda url: {"error": "connectionFailure"}), quic_case(log), record, "default", "dual", FakeClock())
+    assert [(r["outcome"], r["quic"]) for r in record["visits"]] == [("error:connectionFailure", None)]
 
 
 @pytest.mark.parametrize("h3_visits", [0, 1, 4])
 def test_a_network_with_no_udp_to_the_site_waits_for_nothing(tmp_path, h3_visits):
-    """``quic_road`` false (cli46u, a proxy that carries no UDP): the event cannot come, so no visit is followed by a wait, though the budget of extra visits is spent."""
+    """``quic_road`` false (cli46u, a proxy that carries no UDP): the event cannot come, so the budget of extra visits (0 in a case of the matrix: one visit) is all there is, and no visit looks at the log."""
     log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=1)
-    record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log, h3_visits=h3_visits, quic_road=False), record, "default", "dual")
+    tab = QuicTab(log, quic_from=None, clock=FakeClock())
+    record = run_visits(tab, quic_case(log, h3_visits=h3_visits, quic_road=False))
     assert [r["n"] for r in record["visits"]] == list(range(1, h3_visits + 2)), "the budget is spent as it was"
-    assert [r["quic"] for r in record["visits"]] == [None] * (h3_visits + 1) and "look" not in tab.events
+    assert all(r["quic"] is None for r in record["visits"]) and "pause" not in tab.events
 
 
-def test_the_first_visit_that_is_already_h3_is_not_waited_after(tmp_path):
+def test_a_workload_with_no_extra_visits_makes_one_visit_even_where_udp_reaches_the_site(tmp_path):
     log = tmp_path / "services.jsonl"
-    tab = QuicTab(log, looks_until_quic=1)
-    tab.quic_arrived = True
-    record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
-    assert [r["quic"] for r in record["visits"]] == [None, None] and "look" not in tab.events
+    record = run_visits(QuicTab(log, quic_from=None, clock=FakeClock()), quic_case(log, h3_visits=0))
+    assert [r["n"] for r in record["visits"]] == [1] and record["visits"][0]["quic"] is None
 
 
 def test_the_case_says_whether_udp_reaches_the_site():
@@ -898,17 +958,10 @@ def test_the_case_says_whether_udp_reaches_the_site():
 
 
 def test_a_case_with_no_log_waits_for_nothing(tmp_path):
-    tab = QuicTab(tmp_path / "services.jsonl", looks_until_quic=1)
+    tab = QuicTab(tmp_path / "services.jsonl", quic_from=None, clock=FakeClock())
     record = cells.new_record("ours", "unit")
-    cells.visit_destination(tab, parsed(destinations=["dual"], h3_visits=2), record, "default", "dual")
-    assert [r["quic"] for r in record["visits"]] == [None, None, None] and "look" not in tab.events
-
-
-def test_a_visit_that_failed_is_not_waited_after(tmp_path):
-    log = tmp_path / "services.jsonl"
-    record = cells.new_record("ours", "unit")
-    cells.visit_destination(FakeTab(lambda url: {"error": "connectionFailure"}), quic_case(log), record, "default", "dual")
-    assert [(r["outcome"], r["quic"]) for r in record["visits"]] == [("error:connectionFailure", None)]
+    cells.visit_destination(tab, parsed(destinations=["dual"], h3_visits=2), record, "default", "dual", tab.clock)
+    assert [r["quic"] for r in record["visits"]] == [None, None, None] and "pause" not in tab.events
 
 
 def test_the_case_carries_the_log_of_the_sites():
