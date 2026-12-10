@@ -174,6 +174,17 @@ def test_the_address_of_each_destination():
     assert cells.visit_url(dict(case, hint_port=HINT_PORT + 1), "h3hint", 2) == "https://h3hint.test:%d/family?v=2" % (HINT_PORT + 1)
 
 
+def test_the_udp_stun_servers_of_ours_are_the_lab_stun_over_ipv4_and_over_ipv6_in_brackets():
+    servers = cells.exit_stun_servers(STUN_PORT)
+    assert servers == ["%s:%d" % (services.STUN4, STUN_PORT), "[%s]:%d" % (services.STUN6, STUN_PORT)]
+    assert parsed(udp_stun=servers)["udp_stun"] == servers and parsed()["udp_stun"] == []
+    with pytest.raises(cells.CaseError, match="ours only"):
+        parsed("retail", udp_stun=servers)
+    for bad in ("x", [1], [""]):
+        with pytest.raises(cells.CaseError, match="udp_stun"):
+            parsed(udp_stun=bad)
+
+
 def test_the_stun_servers_of_a_case():
     webrtc = {"permission": False, "stun": ["name", "lit4", "lit6"], "stun_port": STUN_PORT}
     assert cells.stun_servers(webrtc) == ["stun:stun.test:%d" % STUN_PORT, "stun:%s:%d" % (services.STUN4, STUN_PORT), "stun:[%s]:%d" % (services.STUN6, STUN_PORT)]
@@ -599,6 +610,7 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
     cells.run_side("ours", case, record)
     assert record["launch"]["ok"] is True and seen["measured"] and seen["closed"]
     assert seen["args"] == (7,) and seen["kwargs"]["headless"] is True
+    assert seen["kwargs"]["udp_stun_servers"] is None, "a case that names no STUN servers leaves the launch on the defaults"
     assert seen["kwargs"]["proxy"] == {"server": "http://px.test:8", "username": "u", "password": "p"}
     assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.permission.fake": True,
                                          "media.navigator.streams.fake": True}
@@ -607,6 +619,29 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
     assert seen["environment"] == {"REQUESTS_CA_BUNDLE": "ca.pem", "STEALTHFOX_GEOIP_MMDB": "geo.mmdb", "STEALTHFOX_WEBRTC_NETWORK": "v4=a;v6=0;p6="}
     assert record["declaration"] == "v4=a;v6=0;p6=" and "password" not in json.dumps(record) and record["road"] == {"kind": "http", "host": "px.test", "port": 8}
     assert os.environ.get("REQUESTS_CA_BUNDLE") != "ca.pem", "the environment of the process is what it was when the run ends"
+
+
+def test_the_wrapper_is_launched_with_the_udp_stun_servers_of_the_case(monkeypatch):
+    import invisible_playwright
+
+    seen: Dict[str, Any] = {}
+
+    class Recording:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen["kwargs"] = kwargs
+
+        def __enter__(self) -> Any:
+            return object()
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Recording)
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: None)
+    servers = cells.exit_stun_servers(STUN_PORT)
+    cells.run_side("ours", parsed(udp_stun=servers), cells.new_record("ours", "unit"))
+    assert seen["kwargs"]["udp_stun_servers"] == servers and servers[1].startswith("[") and servers[1].endswith("]:%d" % STUN_PORT)
+    assert "udp_stun" not in cells.side_prefs("retail", parsed("retail")) and "udp_stun" not in cells.effective_prefs(parsed(udp_stun=servers)), "no pref carries it: the retail browser has no such input"
 
 
 def test_a_retail_launch_that_fails_is_a_record_too(monkeypatch):

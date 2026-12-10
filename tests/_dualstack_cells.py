@@ -16,6 +16,7 @@ THE CASE (a JSON object; ``parse_case`` is the one place that reads it and refus
 * ``destinations``: some of ``dual``, ``v6only``, ``v4only``, ``lit6``, ``lit4`` (``https://<host>:<site_port>/family``) and ``h3hint`` (``https://h3hint.test/family`` at ``hint_port``, no port in the address
   when it is 443); ``h3_visits``: how many visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time); the visit n asks ``?v=n``, and the log of the sites records that query of each request: it binds a request over QUIC to its visit;
   ``quic_road``: whether the network of the case carries UDP to the site (the matrix computes it, ``_dualstack_matrix.quic_road``); only then (and with ``h3_visits`` > 0) are the visits of a destination repeated until the log of the sites records a request of the page over QUIC, with one more visit to confirm, whatever the number of visits (``visit_until_quic``);
+* ``udp_stun`` (ours only): the ``udp_stun_servers`` of the launch of ours, ``"ip:port"`` for IPv4 and ``"[ip]:port"`` for IPv6 (``exit_stun_servers``), where the core writes the STUN servers the engine observes the exit from; the retail browser is given nothing;
 * ``webrtc``: null or ``{"permission": bool, "stun": ["name", "lit4", "lit6"], "stun_port": N}``; ``session``: read the zone and the language; ``prefs``: prefs set in BOTH browsers (the retail's profile,
   the ``extra_prefs`` of ours) and recorded in the output; ``declaration``: a value of ``STEALTHFOX_WEBRTC_NETWORK`` for the launch of ours; ``contexts``: more contexts of ours, each with a road of
   its own and its destinations; ``ca_bundle`` and ``geoip_mmdb``: put in the environment of the process of the core (``REQUESTS_CA_BUNDLE``, ``STEALTHFOX_GEOIP_MMDB``); ``seed``: the seed of ours.
@@ -104,7 +105,7 @@ RETAIL_RESTORED_PREFS = {"network.captive-portal-service.enabled": True, "networ
 #: The environment variables of the core's process that a case puts in (names from the core, ``REQUESTS_CA_BUNDLE`` is the one of ``requests``).
 CA_BUNDLE_VARIABLE = "REQUESTS_CA_BUNDLE"
 
-CASE_KEYS = ("name", "road", "destinations", "site_port", "hint_port", "h3_visits", "quic_road", "webrtc", "session", "prefs", "declaration", "contexts", "ca_bundle", "geoip_mmdb", "seed", "site_log")
+CASE_KEYS = ("name", "road", "destinations", "site_port", "hint_port", "h3_visits", "quic_road", "webrtc", "session", "prefs", "declaration", "contexts", "udp_stun", "ca_bundle", "geoip_mmdb", "seed", "site_log")
 WEBRTC_KEYS = ("permission", "stun", "stun_port")
 CONTEXT_KEYS = ("name", "road", "destinations")
 ROAD_KEYS = ("kind", "host", "port", "user", "password")
@@ -205,7 +206,7 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
     destinations = parse_destinations("destinations", case.get("destinations", []))
     out: Dict[str, Any] = {"name": name, "road": parse_road("road", case.get("road", {"kind": ROAD_DIRECT})), "destinations": destinations,
                            "h3_visits": 0, "quic_road": False, "webrtc": None, "session": bool(case.get("session", False)), "prefs": {}, "declaration": None, "contexts": [],
-                           "ca_bundle": None, "geoip_mmdb": None, "seed": DEFAULT_SEED, "site_log": None}
+                           "ca_bundle": None, "geoip_mmdb": None, "seed": DEFAULT_SEED, "site_log": None, "udp_stun": []}
     out["contexts"] = parse_contexts(case.get("contexts", []), side)
     used = set(destinations).union(*[set(c["destinations"]) for c in out["contexts"]])
     if used & set(SITE_DESTINATIONS):
@@ -227,6 +228,10 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
         if not isinstance(permission, bool):
             raise _refuse("webrtc.permission", "is %r" % (permission,), "write true or false")
         out["webrtc"] = {"permission": permission, "stun": list(stun), "stun_port": _number("webrtc.stun_port", wanted.get("stun_port")) if stun else None}
+    udp_stun = case.get("udp_stun", [])
+    if not isinstance(udp_stun, list) or not all(isinstance(server, str) and server for server in udp_stun):
+        raise _refuse("udp_stun", "is %r" % (udp_stun,), "write a list of \"ip:port\" or \"[ip]:port\" strings")
+    out["udp_stun"] = list(udp_stun)
     prefs = case.get("prefs", {})
     if not isinstance(prefs, dict) or not all(isinstance(k, str) and isinstance(v, (bool, int, str)) for k, v in prefs.items()):
         raise _refuse("prefs", "is not an object of names and values", "use booleans, whole numbers and strings")
@@ -243,6 +248,8 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
     out["site_log"] = case.get("site_log")
     if side == "retail" and out["declaration"] is not None:
         raise _refuse("declaration", "is for ours only (retail has no declaration)", "leave it out of the retail case")
+    if side == "retail" and out["udp_stun"]:
+        raise _refuse("udp_stun", "is for ours only (the retail browser is given nothing)", "leave it out of the retail case")
     return out
 
 
@@ -336,6 +343,12 @@ def stun_servers(webrtc: Dict[str, Any]) -> List[str]:
     """The ``urls`` of the ICE servers a case asks: the name of the lab's STUN, and its IPv4 and IPv6 literals, at the port of the case."""
     hosts = {"name": services.STUN_HOST, "lit4": services.STUN4, "lit6": "[%s]" % services.STUN6}
     return ["stun:%s:%d" % (hosts[kind], webrtc["stun_port"]) for kind in webrtc["stun"]]
+
+
+def exit_stun_servers(port: int) -> List[str]:
+    """The ``udp_stun_servers`` of the launch of ours in an e1 cell: the lab's STUN over IPv4 (``ip:port``) and over IPv6 (``[ip]:port``), at ``port``. The core writes them to
+    ``stealthfox.network.exit_stun_servers``, from where the engine observes the IPv4 and the IPv6 address of the exit."""
+    return ["%s:%d" % (services.STUN4, port), "[%s]:%d" % (services.STUN6, port)]
 
 
 def error_code(text: Optional[str]) -> Optional[str]:
@@ -992,7 +1005,7 @@ def open_ours(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opened:
     from invisible_playwright import InvisiblePlaywright
 
     session = InvisiblePlaywright(case["seed"], headless=True, proxy=ours_proxy(case["road"]), humanize=False, show_cursor=False, extra_prefs=_extra_prefs_of(effective_prefs(case)),
-                                  binary_path=os.environ.get("INVPW_BINARY_PATH") or None)
+                                  udp_stun_servers=case["udp_stun"] or None, binary_path=os.environ.get("INVPW_BINARY_PATH") or None)
     browser = stack.enter_context(session)
 
     return Opened(OursTab(browser.new_page(ignore_https_errors=True)), lambda road: context_tab(browser, stack, road))
@@ -1005,7 +1018,7 @@ def open_ours_remote(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opene
     from invisible_playwright._juggler.remote import launch_server
 
     server = launch_server(headless=True, binary_path=os.environ.get("INVPW_BINARY_PATH") or None, seed=case["seed"], proxy=ours_proxy(case["road"]), humanize=False, show_cursor=False,
-                           extra_prefs=_extra_prefs_of(effective_prefs(case)))
+                           extra_prefs=_extra_prefs_of(effective_prefs(case)), udp_stun_servers=case["udp_stun"] or None)
     stack.callback(server.close)
     client = stack.enter_context(importlib.import_module("playwright.sync_api").sync_playwright())
     browser = client.firefox.connect(server.ws_endpoint)

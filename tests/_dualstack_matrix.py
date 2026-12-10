@@ -152,6 +152,8 @@ class Cell:
     sync: bool = False
     #: The product promises to refuse this launch (direct, on an exit with no IPv4): the cell asserts the refusal, nothing is compared.
     refusal: bool = False
+    #: ours is launched with ``udp_stun_servers`` naming the lab's STUN over IPv4 and over IPv6 (an e1 cell), so that the engine observes the IPv6 of the exit; the retail browser is given nothing.
+    exit_stun: bool = False
 
     @property
     def references(self) -> Tuple[Reference, ...]:
@@ -268,6 +270,9 @@ def road_expects_v6(r: Road, family: Reference) -> bool:
 
 #: The first engine whose declaration is ``v4=<address>;v6=<0|1>`` and no more: the engine 74 refuses a third field, the engine 73 reads ``p6`` beside them.
 ENGINE_WITHOUT_P6 = 74
+#: The first engine whose core takes an IPv6 STUN server (``[ip]:port``) in ``udp_stun_servers`` and writes it to ``stealthfox.network.exit_stun_servers``: the cells that ask it launch ours with the lab's STUN over
+#: IPv4 and over IPv6 from this engine on, and as before (no ``udp_stun_servers``) before it, where the core refuses an IPv6 literal.
+ENGINE_WITH_STUN6 = 74
 
 
 def engine_number() -> int:
@@ -355,9 +360,9 @@ def _extra_cells() -> List[Cell]:
         Cell("remote-cli46", "remote", "cli46", side="ours-remote", ref_family=Reference("cli46", "standard"), expect_v6=True, checks=("declaration", "zone")),
         Cell("e4-sym", "e4", "cli46", workload="hint", prefs=HE_PREFS, declaration=declaration_text("cli46", True), ref_family=Reference("cli46", "hint", prefs=HE_PREFS), checks=(), sync=True),
         Cell("e4-v6off", "e4", "cli46", workload="hint", prefs=HE_PREFS, declaration=declaration_text("cli46", False), ref_family=Reference("cli4", "hint", prefs=HE_PREFS), checks=()),
-        Cell("e1-permission", "e1", "cli46", workload="permission", ref_family=Reference("cli46", "permission"), expect_v6=True, checks=("declaration",)),
+        Cell("e1-permission", "e1", "cli46", workload="permission", ref_family=Reference("cli46", "permission"), expect_v6=True, checks=("declaration",), exit_stun=True),
         Cell("e1e-permission-no-udp", "e1", "clipx", road=NO_UDP_V6_ROAD, workload="permission", prefs=_ours_proxy_prefs(), ref_family=Reference("cli46u", "permission"), expect_v6=True,
-             checks=("declaration",)),
+             checks=("declaration",), exit_stun=True),
         Cell("e2-plain-http", "e2", "clipx", road=PLAIN_ROAD, workload="plain", prefs=_ours_proxy_prefs(), ref_family=Reference("cli46", "plain", executor=EXECUTOR_PLAIN),
              executor=EXECUTOR_PLAIN),
         Cell("proxy-socks5-strict-v4", "strict", "clipx", road=STRICT_ROAD, ref_family=road_references(STRICT_ROAD)[0], prefs=_ours_proxy_prefs(), expect_v6=False,
@@ -668,7 +673,7 @@ def _body(name: str, workload: str, ports: Ports, udp: Optional[Reference]) -> D
     return case
 
 
-def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_log: Optional[str] = None) -> Dict[str, Any]:
+def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_log: Optional[str] = None, engine: Optional[int] = None) -> Dict[str, Any]:
     """The case file of ours for ``cell``: the workload, whether UDP reaches the site (``quic_road`` of its UDP reference) and with it the extra visits (``extra_visits``), the road, the contexts, the prefs (the DoH provider of the lab where a proxy is used), the declaration, the authority of the lab and its GeoIP database."""
     case = _body(cell.id, cell.workload, ports, cell.udp_reference)
     case["quic_road"] = quic_road(cell.udp_reference)
@@ -679,6 +684,8 @@ def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_l
         case["prefs"] = dict(cell.prefs)
     if cell.declaration is not None:
         case["declaration"] = cell.declaration
+    if cell.exit_stun and (engine_number() if engine is None else engine) >= ENGINE_WITH_STUN6:
+        case["udp_stun"] = cells.exit_stun_servers(ports.stun)
     case.update({"ca_bundle": ca_bundle, "geoip_mmdb": geoip_mmdb, "seed": SEED})
     if site_log is not None:
         case["site_log"] = site_log

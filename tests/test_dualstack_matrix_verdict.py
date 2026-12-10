@@ -945,6 +945,19 @@ def test_a_declared_difference_that_is_no_longer_seen_is_red():
     assert len(verdict.red) == 1 and "no longer seen" in verdict.red[0] and verdict.rows[0]["status"] == "no longer seen"
 
 
+@pytest.mark.parametrize("cell", m.cells_catalogue(), ids=IDS)
+def test_only_the_e1_cells_launch_ours_with_the_lab_stun_over_ipv4_and_over_ipv6_and_only_from_the_engine_that_takes_it(cell):
+    e1 = cell.id in ("e1-permission", "e1e-permission-no-udp")
+    assert cell.exit_stun is e1
+    wanted = ["%s:%d" % (cells.services.STUN4, STUN_PORT), "[%s]:%d" % (cells.services.STUN6, STUN_PORT)]
+    on_74 = m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb", engine=74)
+    assert on_74.get("udp_stun") == (wanted if e1 else None)
+    assert cells.parse_case(on_74, cell.side)["udp_stun"] == (wanted if e1 else [])
+    assert "udp_stun" not in m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb", engine=73), "the core of the engine 73 refuses an IPv6 literal: nothing changes there"
+    for reference in cell.references:
+        assert "udp_stun" not in m.build_reference_case(reference, fake_ports(), "ca.pem"), "the retail browser is given nothing"
+
+
 def test_an_entry_that_an_engine_closed_declares_nothing_from_that_engine_on():
     closed = entry(until_engine=74)
     on_73 = m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"], engine=73)
