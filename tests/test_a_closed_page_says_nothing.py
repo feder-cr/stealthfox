@@ -54,6 +54,7 @@ def _page(handled):
     page.session = "S1"
     page._close_lock = threading.RLock()
     page._announced_closed = False
+    page._ended = threading.Event()
     page.disposed = False
     page._held = None
     page._held_lock = threading.Lock()

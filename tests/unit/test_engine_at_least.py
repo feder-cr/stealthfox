@@ -126,12 +126,14 @@ def test_every_test_waits_for_the_release_that_carries_its_property():
 
 def test_the_release_being_made_carries_only_its_own_properties():
     """firefox-68 holds the tests of the property it carries (networkidle: the held cut of a committed navigation); firefox-69 has a row only for the
-    tests that wait for it (the engine's word that a navigation moved to another process; generate mode does not start Glean); no later release has a
-    row until a test waits for it."""
+    tests that wait for it (the engine's word that a navigation moved to another process; generate mode does not start Glean); firefox-73 holds the two tests that wait for it (a request a route holds ends with its
+    page; page.request_gc() releases the pages the back-forward cache holds); no other release has a row until a test waits for it."""
     registry = _registry()
-    assert sorted(registry) == ["firefox-68", "firefox-69"]
+    assert sorted(registry) == ["firefox-68", "firefox-69", "firefox-73"]
     assert sorted(registry["firefox-68"]["files"]) == ["tests/test_a_page_that_moves_on_e2e.py", "tests/test_fakeweb_p2_e2e.py"]
     assert sorted(registry["firefox-69"]["files"]) == ["tests/test_a_held_ice_port_blinds_the_loopback_checks_e2e.py", "tests/test_a_navigation_that_moved_is_told_by_the_engine_e2e.py", "tests/test_security_state_engine_e2e.py", "tests/test_the_host_gl_probe_runs_only_on_an_undeclared_engine_linux_e2e.py"]
+    assert sorted(registry["firefox-73"]["files"]) == ["tests/test_a_request_held_by_a_route_ends_when_its_page_closes_e2e.py",
+                                                       "tests/test_request_gc_releases_the_pages_the_cache_holds_e2e.py"]
 
 
 def test_a_test_of_the_accumulated_line_gated_on_the_release_being_made_is_named():

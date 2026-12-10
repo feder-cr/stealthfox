@@ -1,0 +1,13 @@
+{
+  "format": "ab-network-expected/1",
+  "declared": [
+    {
+      "id": "route-keeps-the-cache-on-the-partner-tab",
+      "os": ["linux", "windows"],
+      "steps": ["10"],
+      "published_trailing_headers": [["Pragma", "no-cache"], ["Cache-Control", "no-cache"]],
+      "reason": "The journey routes its context (tests/fakeweb/profile_p4.py, drive: install_route before the first page) and step 10 opens the partner link in a new tab of that context (s10_blank_tab, the #partner link of the journey site, target=_blank). The published wrapper sends Browser.setCacheDisabled with a context route, so the engine loads the requests of that tab with LOAD_BYPASS_CACHE and the server reads Pragma: no-cache and Cache-Control: no-cache as the last two headers of each GET; a Firefox sends those only for a forced reload. The candidate's wrapper sends no cache command with a route (decision wrapper-09), so those two headers, and their two names at the end of the header order, are not there. Every other header, value, order, count and body length of those requests is still compared.",
+      "source": "oss-invisible/playwright#649 (commit bb414027), docs/decisions/wrapper-09-route-stays-in-the-perimeter.md; red run 48257879159, job 148231282064 (gate / wrapper.e2e.ab_network-linux-x86_64): 1150 leaves, step 10 only, seeds 0, 2, 4, 6 and 63"
+    }
+  ]
+}

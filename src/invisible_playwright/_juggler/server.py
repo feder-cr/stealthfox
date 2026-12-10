@@ -3355,6 +3355,9 @@ class PageDispatcher(Dispatcher):
         # and an event whose handling ends the page closes it from inside.
         self._close_lock = threading.RLock()
         self._announced_closed = False
+        #: Set when this page is over: announced closed (`announce_closed`), or its engine's detach arrived while the target was still
+        #: being adopted (`BrowserDispatcher._handle_detach`), or the connection to the engine ended (`op_close`). `op_close` waits on it.
+        self._ended = threading.Event()
         # The id Juggler gave the running screencast, or None. One per page,
         # because the engine holds one capture sink per window.
         self._screencast_id: Optional[str] = None
@@ -3923,16 +3926,24 @@ class PageDispatcher(Dispatcher):
         conn.remove_listener(self._route_juggler_event)
         self.lifecycle.detach()
         self.injected.detach()
-        # A screencast owns a capture thread in the browser, reading a window
-        # that is about to go. The engine stops it when the page is disposed
-        # too; asking first means a page closed from here never leaves a
-        # frame in flight with nobody to acknowledge it.
+        self._stop_screencast()
+
+    def _stop_screencast(self) -> None:
+        """Stop the screencast of this page, if one runs.
+
+        A screencast owns a capture thread in the browser, reading a window
+        that is about to go. The engine stops it when the page is disposed
+        too; asking first means a page closed from here never leaves a
+        frame in flight with nobody to acknowledge it. `op_close` calls it
+        before `Page.close`, and `_detach_listeners` for every other way a
+        page ends.
+        """
         with self._screencast_lock:
             running = self._screencast_id
             self._screencast_id = None
             self._screencast_early = None
         if running:
-            conn.post("Page.stopScreencast", {}, session=self.session)
+            self.conn.post("Page.stopScreencast", {}, session=self.session)
 
     def _on_screencast_frame(self, params: Dict) -> None:
         """One `Page.screencastFrame`: up to the client, and acknowledged.
@@ -4996,16 +5007,41 @@ class PageDispatcher(Dispatcher):
         earlier version did the second thing always, and it looked correct
         because the tests open one page per context.
         """
+        self._stop_screencast()
         try:
             self.conn.send(
                 "Page.close", {"runBeforeUnload": False},
                 session=self.session, timeout=None)
         except Exception:
-            pass
+            # The target or the connection is already gone: nothing is left to wait for.
+            self.announce_closed()
+            return None
+        # ⛔ THE CLOSE ENDS WHEN THE ENGINE DETACHES THE TARGET, not when it answers. The engine answers `Page.close` first and closes
+        # the tab in a later task: the requests a route still holds fail (`Network.requestFailed`) and the target detaches
+        # (`Browser.detachedFromTarget`) after the reply. The page is announced closed by that detach, on the reader thread in wire
+        # order (`BrowserDispatcher._handle_detach`), so what the engine sent before it reaches the page's handlers and `close` and
+        # `__dispose__` go to the client before the reply to the client's `close`, as the driver's `close()` does (it awaits the page's
+        # `closedPromise`, resolved by the detach).
+        #
+        # ⛔ NO LOCK IS HELD HERE and no time is waited: the detach is handled on the reader thread, which takes the page's `_close_lock`
+        # and the browser's lock, and this thread is never the reader (a command is served by a worker). Three things end the wait: the
+        # page announced closed (the detach, its context closing, a failed adoption), the detach of its target while the target's adoption
+        # record still exists, and the end of the connection (a browser that dies sends no detach): `add_close_listener` calls the
+        # function at once when the connection has already ended.
+        ended = self._ended.set
+        self.conn.add_close_listener(ended)
+        try:
+            self._ended.wait()
+        finally:
+            self.conn.remove_close_listener(ended)
         # ⛔ The session, the context's list and the browser's target map are
         # all left inside `announce_closed` (`BrowserDispatcher._page_over`),
         # not here: the engine's detach for this same target ends the page
         # too, and two places doing the bookkeeping is how one of them forgets.
+        # It has run already on the normal path; here it only makes sure (a
+        # connection that ended, a detach seen by the adoption's record), and
+        # when the announcing thread is still inside it this call waits for
+        # its lock, so `close` and `__dispose__` are sent before this returns.
         self.announce_closed()
         return None
 
@@ -5028,6 +5064,8 @@ class PageDispatcher(Dispatcher):
             if self._announced_closed:
                 return
             self._announced_closed = True
+            # `op_close` waits on this; it announces nothing before taking this lock again, so it returns after `close` and `__dispose__`.
+            self._ended.set()
             # ⛔ THE UNSUBSCRIBE AND THE REGISTRIES HANG OFF THE SAME ONCE-GUARD
             # AS THE EVENT, on purpose. Every way a page can end funnels
             # through here, so this is the one place that knows a page is over;
@@ -5510,12 +5548,15 @@ class BrowserContextDispatcher(Dispatcher):
             self.browser.require_interception("context.route()")
         self._browser_send("Browser.setRequestInterception",
                            {"enabled": wanted})
-        # ⛔ THE CACHE GOES OFF WITH THE FIRST ROUTE AND BACK ON WITH THE LAST,
-        # as upstream does: `ffBrowser.ts` `doUpdateRequestInterception` sends
-        # `Browser.setCacheDisabled` with the same flag, for the same context.
-        # Without it a routed session fills the engine's cache2 on disk.
-        self._browser_send("Browser.setCacheDisabled",
-                           {"cacheDisabled": wanted})
+        # ⛔ THE CACHE STAYS ON UNDER A ROUTE. Upstream sends
+        # `Browser.setCacheDisabled` with the same flag (`ffBrowser.ts`
+        # `doUpdateRequestInterception`); this server does not, and that is
+        # deliberate. With the cache off the engine loads every request of the
+        # context's pages with LOAD_BYPASS_CACHE, and a server reads it:
+        # `Pragma: no-cache` and `Cache-Control: no-cache` on the document and
+        # on each of its resources, at every load. A Firefox sends those only
+        # for a forced reload. A routed page asks the network what an
+        # unrouted one asks, and keeps what it would keep.
         self.intercepting = wanted
         return None
 
@@ -6380,6 +6421,9 @@ class BrowserDispatcher(Dispatcher):
                     waiting = adoption.page
             page = self._page_targets.get(target_id)
         if adoption is not None:
+            if adoption.page is not None:
+                # A page the client may already hold (announced, its record not removed yet): a `close()` waiting for this detach is woken.
+                adoption.page._ended.set()
             if waiting is not None:
                 # Built and waiting for its Page.ready: the wait ends now (TargetClosedError) and the adoption announces the page closed.
                 waiting.lifecycle.detach()

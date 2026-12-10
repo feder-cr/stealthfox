@@ -75,5 +75,82 @@
   "fix": "oss-invisible/playwright@c39947acc91623483eb51f5de0d50f74985416f0",
   "pr": "oss-invisible/playwright#653",
   "added": "2026-12-10"
+ },
+ {
+  "test": "tests/test_an_add_on_redirect_to_its_bundled_resource_loads_the_page_e2e.py::test_an_add_on_redirect_of_an_image_to_its_bundled_resource_loads_the_page",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "with uBO Lite installed the engine's parent exited with SIGSEGV (since firefox-69) when the add-on redirected an image to the stub it bundles: Juggler forwarded the moz-extension channel's notifications to nsBaseParentChannel and swallowed its refusal of the start, so the data reached nsBaseParentChannel::OnDataAvailable, a MOZ_CRASH (playwright issue #644)",
+  "fix": "oss-invisible/firefox_antidetect_patch@a051f7f1d6ca39f391770e5fcd7b123d442231b8",
+  "pr": "oss-invisible/firefox_antidetect_patch#116",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_a_context_route_leaves_the_cache_on_e2e.py::test_a_page_under_a_context_route_asks_the_network_what_an_unrouted_page_asks",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "a context route sent Browser.setCacheDisabled, as Playwright does: every request of a page that existed when the route was set reached the server with Pragma: no-cache and Cache-Control: no-cache, the document and each resource, at every load, and nothing came from the cache (measured on the published 0.62.0, 2026-12-08); a Firefox sends those headers only for a forced reload",
+  "fix": "oss-invisible/playwright@bb41402763990dc02c1fff5aca8b6d97fa23b441",
+  "pr": "oss-invisible/playwright#652",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_the_capture_poll_asks_the_stream_for_a_frame.py::test_the_capture_poll_asks_the_stream_for_a_frame_as_firefox_defines_it",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the capture test of test_webgl_noise_active.py asked the track for a frame (requestFrame), which Firefox defines on the stream: the poll threw `window.__track.requestFrame is not a function` whenever its first look found no frame yet (1 run of 5 of the Linux e2e hunt 47889255064)",
+  "fix": "oss-invisible/playwright@cc95b39d2af7bc0d54f13da9c601fa0b5698c135",
+  "pr": "oss-invisible/playwright#650",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_request_gc_releases_the_pages_the_cache_holds_e2e.py::test_a_page_left_before_request_gc_is_built_again_when_the_page_goes_back",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "page.request_gc() only collected the garbage of the scripts: the browser kept what it holds to be fast, so a page left before the call came back from the back-forward cache (pageshow persisted) and its memory stayed; the command now also runs the engine's memory minimization (nsIMemoryReporterManager.minimizeMemoryUsage) and answers when it is done",
+  "fix": "oss-invisible/firefox_antidetect_patch@4c2b9372342746846f4d8600ba1747d505223743",
+  "pr": "oss-invisible/firefox_antidetect_patch#116",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_a_request_held_by_a_route_ends_when_its_page_closes_e2e.py::test_a_held_request_fails_once_when_its_page_closes",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "a request a route held when its page closed never ended: closing the page did not close the page's network, so no requestfailed came for the request and the browser kept it, with its channel and the page's stored response bodies, for as long as it ran; the page's network now ends with the page and the held request fails with NS_BINDING_ABORTED before the close is answered",
+  "fix": "oss-invisible/firefox_antidetect_patch@4170501e453abe0970cd595af9f7ca73248ea206",
+  "pr": "oss-invisible/firefox_antidetect_patch#116",
+  "added": "2026-12-08"
+ },
+ {
+  "test": "tests/test_page_close_ends_at_the_engine_s_detach.py::test_an_event_between_the_reply_and_the_detach_reaches_the_page_and_close_returns_after_the_detach",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "page.close() announced the page closed as soon as the engine answered Page.close, and a closed page drops every event: what the engine sends between that reply and its detach of the target (Network.requestFailed with NS_BINDING_ABORTED for each request a route still holds) was lost, so no requestfailed was heard; close() now returns when the engine's detach of the target has been handled, as the Playwright server's does, and the page's events reach its handlers until then",
+  "fix": "oss-invisible/playwright@30e0e1d48b4797037870b8a6059e9ab28189999c",
+  "pr": "oss-invisible/playwright#652",
+  "added": "2026-12-09"
+ },
+ {
+  "test": "tests/test_the_network_oracle_declares_an_intended_difference.py::test_the_pair_of_the_run_is_green_with_the_declaration_and_is_reported_by_id",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the network A/B oracle had no way to declare a difference a release is known to make: candidate run 48257879159 (job 148231282064) was red on 1150 leaves that were all one intended change, the Pragma: no-cache and Cache-Control: no-cache that the published set sends on the requests of the routed tab of journey step 10 and the candidate no longer sends; the oracle now allows exactly that pair on the listed os and steps in the A/B, and is red on anything else in the request, on another step or os, and on an entry that explains nothing",
+  "fix": "oss-invisible/playwright@31c3fad7e5e304d19f792bfe9ac8003e24580dfa",
+  "pr": "oss-invisible/playwright#652",
+  "added": "2026-12-09"
  }
 ]
