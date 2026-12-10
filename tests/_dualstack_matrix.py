@@ -43,6 +43,7 @@ import _dualstack_lab as lab
 import _dualstack_proxies as proxies
 import _dualstack_services as services
 from _doh_servers import DOH_PROVIDER_PREFS
+from _waits import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN_RELATIVE = "tests/gates/dualstack_known_differences.json"
@@ -58,10 +59,12 @@ FAMILY, UDP = "family", "udp"
 #: The visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time).
 H3_VISITS = 3
 SEED = cells.DEFAULT_SEED
-#: Where a proxy is hosted: ``px`` (the namespace of the proxies, the road of ``clipx``) and ``rt46`` (the router of the dual-stack home, a road a client of that home reaches and whose exit is public).
-WHERE_PX, WHERE_HOME = "px", "rt46"
-#: The executors a case may be run by: the one of the cells, and the two of this module.
-EXECUTOR_CELLS, EXECUTOR_PLAIN, EXECUTOR_CONTEXT = "cells", "plain", "context-session"
+#: Where a proxy is hosted: ``px`` (the namespace of the proxies, the road of ``clipx``) and ``pxa`` (the proxies of context A: reached from the dual-stack home over its extended LAN, leaving by an exit of their own).
+WHERE_PX, WHERE_CTX = "px", lab.CONTEXT_PROXY
+#: The executors a case may be run by: the one of the cells, and the three of this module.
+EXECUTOR_CELLS, EXECUTOR_PLAIN, EXECUTOR_CONTEXT, EXECUTOR_PRECONNECT = "cells", "plain", "context-session", "preconnect"
+#: The visit that ends the preconnect cell (the fence), a number no visit of the cells has: the executor waits for its request in the site's record, an event, never a time.
+FENCE_VISIT = 99
 HAPPY_EYEBALLS = (("network.http.happy_eyeballs_enabled", True),)
 FIRST_COMPARED = ("tcp", "h3")
 
@@ -75,10 +78,12 @@ class Road:
     policy: str
     udp: str = proxies.UDP_NONE
     where: str = WHERE_PX
+    #: An ``https`` proxy that offers HTTP/2 and takes CONNECT inside a stream.
+    h2: bool = False
 
     @property
     def name(self) -> str:
-        parts = ([] if self.where == WHERE_PX else [self.where]) + [self.kind] + ([self.udp] if self.kind == proxies.SOCKS5 else []) + [self.policy]
+        parts = ([] if self.where == WHERE_PX else [self.where]) + [self.kind] + (["h2"] if self.h2 else []) + ([self.udp] if self.kind == proxies.SOCKS5 else []) + [self.policy]
         return "-".join(parts)
 
     @property
@@ -87,8 +92,8 @@ class Road:
         return self.kind != proxies.SOCKS4
 
 
-def road(kind: str, policy: str, udp: Optional[str] = None, where: str = WHERE_PX) -> Road:
-    return Road(kind, policy, (udp or proxies.UDP_BOTH) if kind == proxies.SOCKS5 else proxies.UDP_NONE, where)
+def road(kind: str, policy: str, udp: Optional[str] = None, where: str = WHERE_PX, h2: bool = False) -> Road:
+    return Road(kind, policy, (udp or proxies.UDP_BOTH) if kind == proxies.SOCKS5 else proxies.UDP_NONE, where, h2)
 
 
 @dataclass(frozen=True)
@@ -134,6 +139,8 @@ class Cell:
     #: A Windows config key (``lab.WINDOWS_WHY_OS``) that keeps this cell off Windows, whatever its references.
     windows_key: Optional[str] = None
     sync: bool = False
+    #: The product promises to refuse this launch (direct, on an exit with no IPv4): the cell asserts the refusal, nothing is compared.
+    refusal: bool = False
 
     @property
     def references(self) -> Tuple[Reference, ...]:
@@ -200,6 +207,9 @@ WORKLOADS: Dict[str, Dict[str, Any]] = {
     "permission": {"destinations": ["dual"], "h3_visits": 0, "session": False, "webrtc": {"permission": True, "stun": list(cells.STUN_KINDS)}},
     "hint": {"destinations": [cells.HINT_DESTINATION], "h3_visits": H3_VISITS, "session": False, "webrtc": None},
     "dual-only": {"destinations": ["dual"], "h3_visits": 0, "session": False, "webrtc": None},
+    "lit6": {"destinations": ["lit6"], "h3_visits": 0, "session": False, "webrtc": None},
+    #: The preconnect cell: the executor of this module loads the page and the fence; the cell reads the site's record.
+    "preconnect": {"destinations": [], "reads": [], "h3_visits": 0, "session": False, "webrtc": None},
     #: E2: the visit is made by the executor of this module (plain HTTP at the lab's plain echo), so the case names none and the cell READS the dual name.
     "plain": {"destinations": [], "reads": ["dual"], "h3_visits": 0, "session": False, "webrtc": None},
     #: The contexts A, B and C: the default context visits nothing, each context its own destinations.
@@ -225,7 +235,7 @@ def road_references(r: Road) -> Tuple[Reference, Optional[Reference]]:
         family = Reference("cli4", "standard")
     else:
         family = Reference(FAMILY_NET[r.policy], "standard")
-    if r.kind == proxies.SOCKS5 and r.udp == proxies.UDP_BOTH:
+    if r.kind == proxies.SOCKS5 and r.udp in (proxies.UDP_BOTH, proxies.UDP_STRICT):
         return family, None
     if r.kind == proxies.SOCKS5 and r.udp == proxies.UDP_V4 and r.policy == proxies.V4:
         return family, None
@@ -257,8 +267,11 @@ HE_PREFS = HAPPY_EYEBALLS
 LAUNCH_ROAD = road(proxies.SOCKS5, proxies.V4)
 CONTEXT_ROAD_DUAL = road(proxies.SOCKS5, proxies.V6FIRST)
 CONTEXT_ROAD_V6 = road(proxies.SOCKS5, proxies.V6)
-HOME_SOCKS5_V4 = road(proxies.SOCKS5, proxies.V4, where=WHERE_HOME)
-HOME_HTTP_V4 = road(proxies.HTTP, proxies.V4, where=WHERE_HOME)
+HOME_SOCKS5_V4 = road(proxies.SOCKS5, proxies.V4, where=WHERE_CTX)
+HOME_HTTP_V4 = road(proxies.HTTP, proxies.V4, where=WHERE_CTX)
+#: A SOCKS5 relay that applies RFC 1928 section 7 (the association is bound to the source port of the first datagram), and the HTTPS proxy that takes CONNECT inside HTTP/2.
+STRICT_ROAD = road(proxies.SOCKS5, proxies.V4, proxies.UDP_STRICT)
+H2_ROAD = road(proxies.HTTPS, proxies.V6FIRST, h2=True)
 PLAIN_ROAD = road(proxies.HTTP, proxies.V4FIRST)
 NO_UDP_V6_ROAD = road(proxies.SOCKS5, proxies.V6FIRST, proxies.UDP_NONE)
 
@@ -266,6 +279,9 @@ NO_UDP_V6_ROAD = road(proxies.SOCKS5, proxies.V6FIRST, proxies.UDP_NONE)
 def _direct_cells() -> List[Cell]:
     out = []
     for label in ("cli4", "cli6", "cli46", "cli46u"):
+        if label == "cli6":      # the product promises to refuse a direct launch on an exit with no IPv4: the cell asserts the refusal (retail is still run there: the control that IPv6 works)
+            out.append(Cell("direct-cli6", "direct", label, ref_family=Reference(label, "standard"), checks=("refusal",), refusal=True))
+            continue
         out.append(Cell("direct-" + label, "direct", label, ref_family=Reference(label, "standard"), expect_v6=6 in lab.client(label).families, checks=("declaration", "zone")))
     return out
 
@@ -287,7 +303,7 @@ def _extra_cells() -> List[Cell]:
     return [
         Cell("context-a", "context", "cli46", workload="contexts", prefs=_ours_proxy_prefs(), ref_family=Reference("cli4", "dual-only"), expect_v6=True,
              contexts=(Context("socks5v4", HOME_SOCKS5_V4, ("dual",)), Context("httpv4", HOME_HTTP_V4, ("dual",))), checks=("declaration", "order", "leak"),
-             windows_key="browser with a proxy and no direct road"),
+             windows_key="proxies with an exit of their own, reached from a home"),
         Cell("context-b", "context", "clipx", road=LAUNCH_ROAD, workload="contexts", prefs=_ours_proxy_prefs(), ref_family=cli46_dual, expect_v6=False,
              contexts=(Context("dual", CONTEXT_ROAD_DUAL, ("dual",)),), checks=("declaration",)),
         Cell("context-c", "context", "clipx", road=LAUNCH_ROAD, workload="contexts", prefs=_ours_proxy_prefs(), contexts=(Context("own", CONTEXT_ROAD_V6, ("dual",)),),
@@ -300,7 +316,32 @@ def _extra_cells() -> List[Cell]:
              checks=("declaration",)),
         Cell("e2-plain-http", "e2", "clipx", road=PLAIN_ROAD, workload="plain", prefs=_ours_proxy_prefs(), ref_family=Reference("cli46", "plain", executor=EXECUTOR_PLAIN),
              executor=EXECUTOR_PLAIN),
+        Cell("proxy-socks5-strict-v4", "strict", "clipx", road=STRICT_ROAD, ref_family=road_references(STRICT_ROAD)[0], prefs=_ours_proxy_prefs(), expect_v6=False,
+             checks=("declaration", "atyp", "doh")),
+        Cell("preconnect-http-proxy", "preconnect", "clipx", road=PLAIN_ROAD, workload="preconnect", prefs=_ours_proxy_prefs(),
+             ref_family=Reference("cli46", "preconnect", executor=EXECUTOR_PRECONNECT), checks=("preconnect",), executor=EXECUTOR_PRECONNECT),
     ]
+
+
+@dataclass(frozen=True)
+class ProxyDiagnosis:
+    """Reported, never judged: ours and retail, each through ``road`` in ``net``, visit ``workload``; the report keeps what the proxy recorded of each (``authority_records``)."""
+    id: str
+    net: str
+    road: Road
+    workload: str
+
+    @property
+    def cell(self) -> "Cell":
+        return Cell(self.id, "diagnosis", self.net, road=self.road, workload=self.workload, prefs=_ours_proxy_prefs())
+
+    @property
+    def reference(self) -> "Reference":
+        return Reference(self.net, self.workload, road=self.road)
+
+
+#: D<n>: the HTTPS proxy that takes CONNECT inside HTTP/2 is asked, by ours and by retail, for the IPv6 literal of the site: what is the raw ``:authority`` each sends, and what does the proxy make of it?
+PROXY_DIAGNOSES: Tuple[ProxyDiagnosis, ...] = (ProxyDiagnosis("d-h2-authority-of-an-ipv6-literal", "clipx", H2_ROAD, "lit6"),)
 
 
 #: Reported, never judged: retail with the IPv6 of its resolver off and Happy Eyeballs on, towards the hint site in the dual-stack home (does stock make the same QUIC escape?).
@@ -325,6 +366,9 @@ def all_roads() -> List[Road]:
         for r in ([cell.road] if cell.road is not None else []) + [c.road for c in cell.contexts] + [ref.road for ref in cell.references if ref.road is not None]:
             if r not in found:
                 found.append(r)
+    for diagnosis in PROXY_DIAGNOSES:
+        if diagnosis.road not in found:
+            found.append(diagnosis.road)
     return found
 
 
@@ -428,6 +472,8 @@ def proxy_configs(where: str, host: str, certificate: Optional[Tuple[str, str]])
         item: Dict[str, Any] = {"name": r.name, "type": r.kind, "host": host, "port": 0, "policy": r.policy}
         if r.kind == proxies.SOCKS5:
             item["udp"] = r.udp
+        if r.h2:
+            item["h2"] = True
         if r.kind == proxies.HTTPS:
             if certificate is None:
                 raise ValueError("an https proxy needs a certificate and its key")
@@ -632,10 +678,54 @@ def check_order(proxy_log: Sequence[Dict[str, Any]], site_port: int) -> Optional
 
 
 def check_leak(site_log: Sequence[Dict[str, Any]], home: str) -> Optional[Difference]:
-    """No request of the case arrived at a site over IPv6 from the home's own address: a connection that did not go through the proxy. (The proxies of the home run in its router, so over IPv4 a connection
-    that left the proxy and one that left the home have the same source, the router's exit; the home's IPv6 address is the one only a direct connection has.)"""
-    leaked = [r for r in site_log if r.get("service") in ("site", "hint") and r.get("client") == home and r.get("family") == 6]
+    """No connection or request of the case reached a site from the exit of the home (IPv4 or IPv6): the proxies of context A leave by an exit of their own (``lab.context_proxy_exits``), so a connection
+    from the home's exit did not go through them. The record of the sites names each connection when it is accepted, so a connection that sent nothing is counted too."""
+    leaked = [r for r in site_log if r.get("service") in ("site", "hint") and r.get("client") == home]
     return None if not leaked else Difference("leak.site", "leak.site ours=%d expected=0" % len(leaked))
+
+
+GEO_ERROR = "GeoTimezoneError"
+#: What the message of the refusal must say (the product's own words, ``invisible_core._geo.refusal_of``): why, what to do, and that the IPv4 echoes failed.
+REFUSAL_WORDS = (("ipv6-only host without a proxy is not supported", "that a host with no IPv4 is not supported without a proxy"), ("use a proxy", "to use a proxy"),
+                 ("ipv4 echoes asked of this exit failed", "which IPv4 echoes failed"))
+
+
+def check_refusal(launch: Dict[str, Any], echo_names: Sequence[str]) -> List[Difference]:
+    """A direct launch on an exit with no IPv4 is refused with ``GeoTimezoneError`` (kind ``ipv6_only_no_proxy``): the message says an IPv6-only host is not supported without a proxy, to use one, and which
+    IPv4 echoes failed (it names at least one of ``echo_names``). A launch that succeeded, or failed for another reason, is a difference."""
+    if launch.get("ok"):
+        return [Difference("refusal.launch", "refusal.launch ours=launched expected=%s ipv6_only_no_proxy" % GEO_ERROR)]
+    error = launch.get("error") or {}
+    if error.get("class") != GEO_ERROR:
+        return [Difference("refusal.launch", "refusal.launch ours=%s expected=%s ipv6_only_no_proxy" % (error.get("class") or "unknown", GEO_ERROR))]
+    message = str(error.get("message") or "").lower()
+    out = [Difference("refusal.message", "refusal.message ours=without it expected=%s" % what) for words, what in REFUSAL_WORDS if words not in message]
+    if not any(name.lower() in message for name in echo_names):
+        out.append(Difference("refusal.message", "refusal.message ours=names no echo expected=the failed IPv4 echoes by name"))
+    return out
+
+
+def preconnect_reading(site_log: Sequence[Dict[str, Any]]) -> str:
+    """What the site's record says of the name that only a preconnect names (``pre.test``): ``handshake`` (a connection was made and its TLS handshake ended, no request), ``handshake+request``,
+    ``request`` or ``none``; unmeasured when the fence request (the last visit, made after the page was loaded) is not in the record: the record is not yet complete."""
+    if not any(r.get("event") == "request" and r.get("query") == "?v=%d" % FENCE_VISIT for r in site_log):
+        return UNMEASURED
+    events = {str(r.get("event")) for r in site_log if r.get("host") == services.PRE_HOST}
+    shown = [name for name in ("handshake", "request") if name in events]
+    return "+".join(shown) or "none"
+
+
+def check_preconnect(ours: RunData, retail: RunData) -> Optional[Difference]:
+    """The connection the page's ``<link rel="preconnect">`` asks for arrives, or not, as it does for retail (the same page, retail direct)."""
+    mine, theirs = preconnect_reading(ours.site_log), preconnect_reading(retail.site_log)
+    if mine == UNMEASURED:
+        return _unmeasured("preconnect.pre", theirs)
+    return None if mine == theirs else Difference("preconnect.pre", "preconnect.pre ours=%s retail=%s" % (mine, theirs))
+
+
+def authority_records(run: RunData) -> List[Dict[str, Any]]:
+    """What an HTTP/2 proxy recorded of each CONNECT it was sent: the raw ``:authority`` as it arrived, the outcome and the status it answered (the diagnosis D<n>, reported, never judged)."""
+    return [{"authority": r.get("authority"), "outcome": r.get("outcome"), "status": r.get("status"), "target_kind": r.get("target_kind")} for r in run.proxy_log if r.get("form") == "h2"]
 
 
 def address_seen(label: str, family: int) -> str:
@@ -707,7 +797,8 @@ def zone_reader(mmdb: Path) -> Callable[[str], Optional[str]]:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- one cell
 
-def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports: Ports, zone_of: Callable[[str], Optional[str]], skip: Sequence[str] = ()) -> CellResult:
+def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports: Ports, zone_of: Callable[[str], Optional[str]], skip: Sequence[str] = (),
+               echo_names: Optional[Sequence[str]] = None) -> CellResult:
     """The differences of ``cell`` against its references (``references`` maps a ``Reference.id`` to its run), and what is wrong with the references themselves."""
     result = CellResult(cell.id, [])
     for ref in cell.references:
@@ -715,6 +806,9 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
             if references.get(ref.id) is None:
                 result.reference_problems.append("the retail run %s was not made" % ref.id)
     launch = ours.record.get("launch") or {}
+    if cell.refusal:
+        result.differences += check_refusal(launch, sorted(services.echo_hosts()[0]) if echo_names is None else echo_names)
+        return result
     if not launch.get("ok"):
         error = launch.get("error") or {}
         result.differences.append(Difference("launch", "launch ours=failed:%s retail=ok" % (error.get("class") or "unknown")))
@@ -755,6 +849,8 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
             found = [check_order(ours.proxy_log, ports.site)]
         elif check == "leak":
             found = [check_leak(ours.site_log, cell.net)]
+        elif check == "preconnect" and family_run is not None:
+            found = [check_preconnect(ours, family_run)]
         elif check == "context-zone":
             found = [check_context_zone(ours.extra, zone_of)]
         result.differences += [d for d in found if d is not None]
@@ -778,6 +874,8 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
             continue
         if ref in DIAGNOSTICS:
             continue
+        if ref.executor == EXECUTOR_PRECONNECT and preconnect_reading(data.site_log) == UNMEASURED:
+            problems.append("the retail run %s: the fence request is not in the record of the site, so what its preconnect did was not measured" % ref.id)
         values = readings(data.record, webrtc=True)
         problems += ["the retail run %s: %s was not measured" % (ref.id, column) for column, value in sorted(values.items()) if value == UNMEASURED]
         if ref.workload != "standard" or ref.road is not None:
@@ -854,6 +952,8 @@ def main_known(run: Callable[..., "subprocess.CompletedProcess[str]"] = subproce
 class Verdict:
     rows: List[Dict[str, Any]] = field(default_factory=list)
     red: List[str] = field(default_factory=list)
+    #: One line for each declared difference, whatever else is red: ``seen``, ``not seen``, or ``not judged`` with the reason, so the calibration of the file reads in one look.
+    known: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perimeters: Dict[str, Perimeter], executed: Sequence[str]) -> Verdict:
@@ -862,6 +962,7 @@ def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perime
     verdict = Verdict()
     index = {(e["cell"], e["signature"]): e for e in known}
     used: set = set()
+    seen: set = set()
     not_launched = {r.cell for r in results if any(d.column == "launch" for d in r.differences)}      # nothing else was read there: nothing is "no longer seen"
     for result in results:
         for problem in result.reference_problems:
@@ -871,6 +972,7 @@ def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perime
             if entry is not None:
                 used.add((result.cell, difference.signature))      # seen, or not measured: either way it is not also "no longer seen"
             if entry is not None and not difference.unmeasured:
+                seen.add((result.cell, difference.signature))
                 verdict.rows.append({"cell": result.cell, "column": difference.column, "signature": difference.signature, "status": "declared", "why": entry["why"], "closes": entry["closes"]})
                 continue
             status = "unmeasured" if difference.unmeasured else "differs"
@@ -878,6 +980,22 @@ def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perime
             verdict.red.append("cell %s: %s [%s]. Where: the browser of the cell (tests/_dualstack_matrix.py, cell %s). How: correct the product so that it reads what retail reads; only a difference "
                                "the product cannot close yet is declared, in %s with its why and the line of the list of 74 that closes it (the file may only shorten against main)"
                                % (result.cell, difference.signature, status, result.cell, KNOWN_RELATIVE))
+    for entry in known:
+        cell_id = entry["cell"]
+        column = str(entry["signature"]).split(" ", 1)[0]
+        if (cell_id, entry["signature"]) in seen:
+            state = "seen"
+        elif cell_id not in executed:
+            state = "not judged: the cell did not run in this part or on this system"
+        elif cell_id in not_launched:
+            state = "not judged: the browser of the cell did not launch"
+        elif slot_of(column.split("/")[-1]) in perimeters.get(cell_id, Perimeter()).skip_slots:
+            state = "not judged: the column is of a slot this system cannot read"
+        elif (cell_id, entry["signature"]) in used:
+            state = "not judged: the column was not measured"
+        else:
+            state = "not seen"
+        verdict.known.append({"cell": cell_id, "signature": entry["signature"], "closes": entry["closes"], "status": state})
     for entry in known:
         cell_id = entry["cell"]
         if cell_id not in executed or (cell_id, entry["signature"]) in used or cell_id in not_launched:
@@ -902,6 +1020,9 @@ def render_markdown(report: Dict[str, Any]) -> str:
     for cell_id, item in report["cells"].items():
         differences = "; ".join("%s%s" % (r["signature"], " (declared: %s)" % r["closes"] if r["status"] == "declared" else "") for r in item["rows"]) or "none"
         lines.append("| %s | %s | %s | %s |" % (cell_id, ", ".join(item["references"]), item["status"], differences.replace("|", "\\|")))
+    if report.get("known"):
+        lines += ["", "Declared differences (calibration):", "", "| cell | signature | status |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % (k["cell"], k["signature"].replace("|", "\\|"), k["status"]) for k in report["known"]]
     if report["os_perimeter"]:
         lines += ["", "Not run on this system (why_os):", ""] + ["- %s: %s (%s)" % (cell_id, "; ".join(key for key, _w, _c in why), "; ".join(c for _k, _w, c in why)) for cell_id, why in report["os_perimeter"].items()]
     lines += ["", "Diagnosis (reported, never judged):", "", "```json", json.dumps(report["diagnosis"], indent=2, sort_keys=True), "```", ""]
@@ -943,6 +1064,32 @@ def run_plain(side: str, raw: Dict[str, Any], echo_port: int) -> Dict[str, Any]:
     return record
 
 
+def run_preconnect(side: str, raw: Dict[str, Any], site_log: Path) -> Dict[str, Any]:
+    """The preconnect cell: load the page of the dual name that carries ``<link rel="preconnect">`` for ``pre.test``, then make one more visit (the fence, ``?v=99``) and wait until the site's record holds
+    its request. The record of the site is written in the order of the events, so what the page's preconnect did before the fence is in it by then; the cell reads it (``preconnect_reading``)."""
+    record = cells.new_record(side, str(raw.get("name")))
+    case = cells.parse_case(raw, side)
+    with contextlib.ExitStack() as stack:
+        opened = _launch(side, case, record, stack)
+        if opened is None:
+            return record
+        tab = opened.default
+        netloc = "%s:%d" % (lab.destination_host("dual"), raw["site_port"])
+        problem = tab.goto(urllib.parse.urlunsplit(("https", netloc, services.PRECONNECT_PATH, "v=1", "")))
+        if problem is not None:
+            record["errors"].append("the preconnect page did not load: %s" % cells.redact(problem))
+
+        def fences() -> int:
+            return sum(1 for r in lab.read_jsonl(site_log) if r.get("event") == "request" and r.get("query") == "?v=%d" % FENCE_VISIT)
+
+        before = fences()      # the record is shared by every run of the lab: only a fence request that arrives after this one counts
+        row = cells.read_visit(tab, cells.DEFAULT_CONTEXT, "dual", FENCE_VISIT, urllib.parse.urlunsplit(("https", netloc, services.FAMILY_PATH, "v=%d" % FENCE_VISIT, "")), record["errors"])
+        record["visits"].append(row)
+        if not wait_until(lambda: fences() > before, cells.SETTLE_DEADLINE_S, tab.pause):
+            record["errors"].append("the fence request did not reach the site's record before the deadline")
+    return record
+
+
 def run_context_session(raw: Dict[str, Any]) -> Dict[str, Any]:
     """C: the session (zone, language) a context with a proxy of its own reads, with the family its visit arrived by. ``record["extra"]`` holds them (the cells read the session of the default tab only)."""
     record = cells.new_record("ours", str(raw.get("name")))
@@ -964,23 +1111,32 @@ def run_context_session(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """``plain --side S --case FILE --echo-port N --out FILE`` and ``context-session --case FILE --out FILE``: written whatever happened (a crash is in ``errors``); exit 1 on a crash."""
+    """``plain --side S --case FILE --echo-port N --out FILE``, ``context-session --case FILE --out FILE`` and ``preconnect --side S --case FILE --site-log FILE --out FILE``: written whatever happened (a crash is in
+    ``errors``); exit 1 on a crash."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     plain = sub.add_parser(EXECUTOR_PLAIN)
     plain.add_argument("--side", choices=cells.SIDES, required=True)
     plain.add_argument("--echo-port", type=int, required=True)
     context = sub.add_parser(EXECUTOR_CONTEXT)
-    for command in (plain, context):
+    preconnect = sub.add_parser(EXECUTOR_PRECONNECT)
+    preconnect.add_argument("--side", choices=cells.SIDES, required=True)
+    preconnect.add_argument("--site-log", type=Path, required=True)
+    for command in (plain, context, preconnect):
         command.add_argument("--case", type=Path, required=True)
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     raw = json.loads(args.case.read_text(encoding="utf-8"))
-    side = args.side if args.command == EXECUTOR_PLAIN else "ours"
+    side = args.side if args.command in (EXECUTOR_PLAIN, EXECUTOR_PRECONNECT) else "ours"
     record = cells.new_record(side, str(raw.get("name")))
     code = 0
     try:
-        record = run_plain(side, raw, args.echo_port) if args.command == EXECUTOR_PLAIN else run_context_session(raw)
+        if args.command == EXECUTOR_PLAIN:
+            record = run_plain(side, raw, args.echo_port)
+        elif args.command == EXECUTOR_PRECONNECT:
+            record = run_preconnect(side, raw, args.site_log)
+        else:
+            record = run_context_session(raw)
     except BaseException as failure:      # noqa: BLE001  the record is written whatever happened; the browser was closed by the stack
         record["errors"].append("the measurement crashed: %s: %s" % (type(failure).__name__, cells.redact(str(failure))))
         code = 1

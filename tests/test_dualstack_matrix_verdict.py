@@ -109,7 +109,7 @@ def test_the_v6_a_road_must_declare_is_one_if_and_only_if_the_reference_has_ipv6
 
 
 def test_the_direct_cells_expect_v6_where_the_network_has_it():
-    assert {c.id: c.expect_v6 for c in m.cells_catalogue() if c.group == "direct"} == {"direct-cli4": False, "direct-cli6": True, "direct-cli46": True, "direct-cli46u": True}
+    assert {c.id: c.expect_v6 for c in m.cells_catalogue() if c.group == "direct"} == {"direct-cli4": False, "direct-cli6": None, "direct-cli46": True, "direct-cli46u": True}
 
 
 def test_each_kind_of_proxy_is_under_each_of_the_four_exit_policies():
@@ -145,7 +145,7 @@ def test_the_workloads_that_need_webrtc_ask_for_the_permission_or_not_as_their_n
 
 
 def test_the_configs_make_every_road_of_the_catalogue_once_and_what_each_kind_needs():
-    configs = m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("cert.pem", "key.pem")) + m.proxy_configs(m.WHERE_HOME, FAKE_HOST, ("cert.pem", "key.pem"))
+    configs = m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("cert.pem", "key.pem")) + m.proxy_configs(m.WHERE_CTX, FAKE_HOST, ("cert.pem", "key.pem"))
     assert sorted(c["name"] for c in configs) == sorted(r.name for r in m.all_roads())
     for config in configs:
         parsed = proxies.ProxyConfig.from_dict(config)
@@ -153,7 +153,7 @@ def test_the_configs_make_every_road_of_the_catalogue_once_and_what_each_kind_ne
         assert (parsed.kind == "socks5") == ("udp" in config)
     with pytest.raises(ValueError, match="certificate"):
         m.proxy_configs(m.WHERE_PX, FAKE_HOST, None)
-    assert {r.where for r in m.all_roads()} == {m.WHERE_PX, m.WHERE_HOME}
+    assert {r.where for r in m.all_roads()} == {m.WHERE_PX, m.WHERE_CTX}
 
 
 def test_the_declaration_a_case_forces_is_the_one_the_engine_reads():
@@ -200,7 +200,7 @@ def test_linux_runs_everything_and_windows_says_why_for_what_it_does_not():
     ("proxy-http-v6first", True, (m.UDP,), ("dual-stack network that filters UDP",)),
     ("proxy-http-v4", False, (), ("home with NAT44",)),
     ("proxy-socks4-v6", True, (), ()),
-    ("context-a", False, (), ("browser with a proxy and no direct road", "home with NAT44")),
+    ("context-a", False, (), ("proxies with an exit of their own, reached from a home", "home with NAT44")),
     ("e1e-permission-no-udp", False, (), ("dual-stack network that filters UDP",)),
     ("e4-v6off", False, (), ("home with NAT44",)),
 ])
@@ -331,11 +331,18 @@ def test_the_proxy_refuses_the_v6_literal_first_and_grants_the_v4_literal_after(
     assert m.check_order([], site).unmeasured
 
 
-def test_a_connection_over_ipv6_from_the_address_of_the_home_is_a_leak():
-    quiet = [{"service": "site", "client": "unknown", "family": 6}, {"service": "echo", "client": "cli46", "family": 6}, {"service": "site", "client": "cli46", "family": 4}]
-    assert m.check_leak(quiet, "cli46") is None, "over IPv4 the proxy of the home and the home have one source, the router's exit"
-    loud = [{"service": "site", "client": "cli46", "family": 6}, {"service": "hint", "client": "cli46", "family": 6}]
-    assert m.check_leak(loud, "cli46").signature == "leak.site ours=2 expected=0"
+def test_a_connection_from_the_exit_of_the_home_over_either_family_is_a_leak():
+    quiet = [{"service": "site", "client": "unknown", "family": 6, "event": "accept"}, {"service": "echo", "client": "cli46", "family": 6}, {"service": "doh", "client": "cli46", "family": 4}]
+    assert m.check_leak(quiet, "cli46") is None, "only what reaches a site counts, and only from the home's own exit"
+    for family in (4, 6):
+        loud = [{"service": "site", "client": "cli46", "family": family, "event": "accept"}, {"service": "hint", "client": "cli46", "family": family, "event": "handshake"}]
+        assert m.check_leak(loud, "cli46").signature == "leak.site ours=2 expected=0"
+
+
+def test_the_proxies_of_context_a_leave_by_an_exit_the_home_does_not_have():
+    assert m.WHERE_CTX == lab.CONTEXT_PROXY and {r.where for r in (m.HOME_SOCKS5_V4, m.HOME_HTTP_V4)} == {lab.CONTEXT_PROXY}
+    assert not set(lab.context_proxy_exits()) & set(lab.client("cli46").seen), "a connection from the exit of the home must be told from one that left a proxy"
+    assert all(lab.client_of_source(a) == "unknown" for a in lab.context_proxy_exits())
 
 
 def test_the_address_the_lab_sees_of_a_client_is_the_exit_of_its_router_or_its_own_ipv6_address():
@@ -413,9 +420,40 @@ def test_a_cell_that_reads_ipv4_where_retail_reads_ipv6_differs_in_the_columns_a
 
 
 def test_a_launch_that_fails_is_one_difference_that_names_the_error_and_nothing_else():
-    cell = m.cell_by_id("direct-cli6")
+    cell = m.cell_by_id("direct-cli46")
     result = m.judge_cell(cell, run(record(launch_ok=False)), refs_for(cell, standard_record()), fake_ports(), lambda a: None)
     assert [d.signature for d in result.differences] == ["launch ours=failed:GeoTimezoneError retail=ok"]
+
+
+ECHOES = ("api.ipify.org", "icanhazip.com")
+REFUSAL = ("an IPv6-only host without a proxy is not supported: the machine a session declares always has an IPv4 adapter. Use a proxy, or run on a network that has IPv4\n"
+           "the IPv4 echoes asked of this exit failed (3):\n  https://api.ipify.org 0.1s connect_failed: x")
+
+
+def refused(message: str = REFUSAL, cls: str = "GeoTimezoneError") -> m.RunData:
+    rec = record()
+    rec["launch"] = {"ok": False, "error": {"class": cls, "message": message}}
+    return run(rec)
+
+
+def test_a_direct_launch_on_an_exit_with_no_ipv4_must_be_refused_and_say_why_and_what_to_do():
+    cell = m.cell_by_id("direct-cli6")
+    assert cell.refusal and cell.checks == ("refusal",) and cell.expect_v6 is None
+    judge = lambda data: [d.signature for d in m.judge_cell(cell, data, refs_for(cell, standard_record()), fake_ports(), lambda a: None, echo_names=ECHOES).differences]      # noqa: E731
+    assert judge(refused()) == []
+    assert judge(run(record())) == ["refusal.launch ours=launched expected=GeoTimezoneError ipv6_only_no_proxy"]
+    assert judge(refused(cls="RuntimeError")) == ["refusal.launch ours=RuntimeError expected=GeoTimezoneError ipv6_only_no_proxy"]
+    no_advice = judge(refused(REFUSAL.replace("Use a proxy, or ", "")))
+    assert no_advice == ["refusal.message ours=without it expected=to use a proxy"]
+    assert judge(refused(REFUSAL.replace("https://api.ipify.org", "<address>"))) == ["refusal.message ours=names no echo expected=the failed IPv4 echoes by name"]
+    assert len(judge(refused("the geo database is missing"))) == 4
+
+
+def test_with_a_proxy_that_has_only_ipv6_the_launch_is_not_refused():
+    cell = m.cell_by_id("proxy-socks5-both-v6")
+    assert not cell.refusal and cell.checks[0] == "declaration"
+    result = m.judge_cell(cell, refused(), refs_for(cell, standard_record()), fake_ports(), lambda a: None)
+    assert [d.signature for d in result.differences] == ["launch ours=failed:GeoTimezoneError retail=ok"], "a refusal behind a proxy is a difference nobody declares"
 
 
 def test_a_reference_that_was_not_made_is_a_broken_control_and_not_a_pass():
@@ -670,3 +708,87 @@ def test_a_cell_that_did_not_launch_is_one_difference_and_its_declared_ones_are_
     cell = "proxy-http-v4first"
     verdict = m.judge([result(cell, "launch ours=failed:GeoTimezoneError retail=ok")], [entry()], {}, [cell])
     assert len(verdict.red) == 1 and "launch" in verdict.red[0]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the strict relay, the preconnect, the HTTP/2 proxy, the calibration
+
+def test_the_strict_socks5_relay_is_read_like_socks5_both_and_its_ice_must_succeed_on_the_published_engine():
+    cell = m.cell_by_id("proxy-socks5-strict-v4")
+    assert cell.road.udp == proxies.UDP_STRICT and cell.road.name == "socks5-strict-v4" and cell.expect_v6 is False
+    assert (cell.ref_family, cell.ref_udp) == (m.Reference("cli4", "standard"), None) and cell.workload == "standard"
+    assert m.road_references(m.road("socks5", "v6first", "strict")) == (m.Reference("cli46", "standard"), None)
+    config = [c for c in m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("c", "k")) if c["name"] == "socks5-strict-v4"]
+    assert len(config) == 1 and config[0]["udp"] == "strict" and proxies.ProxyConfig.from_dict(config[0]).udp == proxies.UDP_STRICT
+    # a srflx born through the relay is the column that says the ICE succeeded: its loss is a difference against retail on cli4
+    retail = record(rtc=webrtc([candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
+    ours = record(rtc=webrtc([candidate("host", None, "mdns")]))
+    differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
+    assert [d.column for d in differences] == ["webrtc.reflexive"]
+
+
+def fenced(*pre: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [{"service": "site", "event": "request", "host": "dual.test", "query": "?v=%d" % m.FENCE_VISIT, "seq": 99}, *pre]
+
+
+def test_the_preconnect_is_what_the_record_of_the_site_says_of_the_name_only_a_preconnect_names():
+    name = m.services.PRE_HOST
+    assert m.preconnect_reading(fenced()) == "none"
+    assert m.preconnect_reading(fenced({"service": "site", "event": "handshake", "host": name, "conn": 3})) == "handshake"
+    assert m.preconnect_reading(fenced({"event": "handshake", "host": name}, {"event": "request", "host": name, "query": ""})) == "handshake+request"
+    assert m.preconnect_reading(fenced({"event": "accept", "conn": 2})) == "none", "an accepted connection has no name yet: only its handshake does"
+    assert m.preconnect_reading([{"event": "handshake", "host": name}]) == m.UNMEASURED, "no fence request in the record: it is not complete"
+
+
+def test_the_preconnect_cell_is_judged_against_retail_with_the_same_page_and_the_same_presence():
+    cell = m.cell_by_id("preconnect-http-proxy")
+    assert cell.executor == m.EXECUTOR_PRECONNECT and cell.ref_family == m.Reference("cli46", "preconnect", executor=m.EXECUTOR_PRECONNECT) and m.reads_of("preconnect") == []
+    arrived = fenced({"event": "handshake", "host": m.services.PRE_HOST})
+    ref = {cell.ref_family.id: m.RunData(record(), site_log=arrived)}
+    judge = lambda log: [d.signature for d in m.judge_cell(cell, m.RunData(record(), site_log=log), ref, fake_ports(), lambda a: None).differences]      # noqa: E731
+    assert judge(arrived) == [] and judge(fenced()) == ["preconnect.pre ours=none retail=handshake"]
+    assert m.judge_cell(cell, m.RunData(record(), site_log=[]), ref, fake_ports(), lambda a: None).differences[0].unmeasured
+    trusted = record([visit("dual")])
+    trusted["tls"] = cells.TLS_RETAIL_CA
+    broken = m.control_problems({cell.ref_family.id: m.RunData(trusted, site_log=[])}, [cell.ref_family])
+    assert any("fence request" in p for p in broken)
+
+
+def test_the_case_of_the_preconnect_and_of_the_diagnosis_are_ones_the_executor_reads():
+    cell = m.cell_by_id("preconnect-http-proxy")
+    parsed = cells.parse_case(m.build_case(cell, fake_ports(), "ca.pem", "g.mmdb"), "ours")
+    assert parsed["destinations"] == [] and parsed["road"]["kind"] == "http" and "site_port" not in parsed
+    assert m.build_case(cell, fake_ports(), "ca.pem", "g.mmdb")["site_port"] == SITE_PORT, "the executor of this module reads the port from the file"
+    for diagnosis in m.PROXY_DIAGNOSES:
+        ours = cells.parse_case(m.build_case(diagnosis.cell, fake_ports(), "ca.pem", "g.mmdb"), "ours")
+        assert ours["destinations"] == ["lit6"] and ours["road"]["kind"] == "https"
+        assert cells.parse_case(m.build_reference_case(diagnosis.reference, fake_ports(), "ca.pem"), "retail")["destinations"] == ["lit6"]
+        assert diagnosis.cell.id not in IDS, "a diagnosis is reported, never judged"
+
+
+def test_the_https_proxy_of_the_diagnosis_offers_http2_and_its_raw_authority_is_reported_as_the_proxy_recorded_it():
+    road_h2 = m.H2_ROAD
+    assert road_h2.h2 and road_h2.name == "https-h2-v6first" and road_h2 in m.all_roads()
+    config = [c for c in m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("c", "k")) if c["name"] == road_h2.name]
+    assert len(config) == 1 and config[0]["h2"] is True and proxies.ProxyConfig.from_dict(config[0]).h2
+    assert all("h2" not in c for c in m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("c", "k")) if c["name"] != road_h2.name)
+    data = m.RunData(record(), proxy_log=[{"form": "h2", "authority": "[2001:db8::1]:443", "outcome": "ok", "status": 200, "target_kind": "lit6"},
+                                          {"form": "h2", "authority": "2001:db8::1:443", "outcome": "bad_authority", "status": 400, "target_kind": None},
+                                          {"form": "connect", "authority": None, "outcome": "ok"}])
+    assert [(r["authority"], r["outcome"], r["status"]) for r in m.authority_records(data)] == [("[2001:db8::1]:443", "ok", 200), ("2001:db8::1:443", "bad_authority", 400)]
+
+
+def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_rest_is_red():
+    other = entry(cell="proxy-https-v4first")
+    third = entry(cell="proxy-http-v6first", signature="h3.dual ours=no-h3 retail=h3/6")
+    fourth = entry(cell="context-b", signature="ctx:dual/tcp.dual ours=ok/4/h2 retail=ok/6/h2")
+    fifth = entry(cell="e4-v6off", signature="h3.h3hint ours=h3/6 retail=h3/4")
+    results = [result("proxy-http-v4first", SIG, "tcp.lit6 ours=error retail=ok/6/h2"), result("proxy-https-v4first"), result("proxy-http-v6first"),
+               result("e4-v6off", "launch ours=failed:GeoTimezoneError retail=ok")]
+    skipped = {"proxy-http-v6first": m.Perimeter(True, (m.UDP,), ())}
+    verdict = m.judge(results, [entry(), other, third, fourth, fifth], skipped, ["proxy-http-v4first", "proxy-https-v4first", "proxy-http-v6first", "e4-v6off"])
+    states = {(k["cell"]): k["status"] for k in verdict.known}
+    assert states == {"proxy-http-v4first": "seen", "proxy-https-v4first": "not seen", "proxy-http-v6first": "not judged: the column is of a slot this system cannot read",
+                      "context-b": "not judged: the cell did not run in this part or on this system", "e4-v6off": "not judged: the browser of the cell did not launch"}
+    assert verdict.red, "the rest is red and the calibration is there all the same"
+    text = m.render_markdown({"part": "1/1", "platform": "linux", "red": verdict.red, "diagnosis": {}, "os_perimeter": {}, "cells": {}, "known": verdict.known})
+    assert "Declared differences (calibration)" in text and "| proxy-http-v4first |" in text and "| not seen |" in text

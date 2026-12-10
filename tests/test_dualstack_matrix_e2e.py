@@ -88,10 +88,9 @@ def _read_ports(path: Path) -> Dict[str, Any]:
 def _proxy_places(platform: str) -> List[Tuple[str, str, List[str], str]]:
     """``(name of the process, namespace or "", the proxies' ``where`` values, the address it listens on)`` for each process of proxies: one per namespace on Linux, one in all on Windows."""
     if platform == WINDOWS:
-        return [("proxies", "", [matrix.WHERE_PX, matrix.WHERE_HOME], lab.SITE4)]
-    home = lab.client(lab.DUAL_STACK)
-    assert home.v4 is not None
-    return [("proxies-px", lab.router("px").ns, [matrix.WHERE_PX], lab.PROXY_LAN4), ("proxies-home", lab.router(str(home.router)).ns, [matrix.WHERE_HOME], home.v4.gateway)]
+        return [("proxies", "", [matrix.WHERE_PX, matrix.WHERE_CTX], lab.SITE4)]
+    return [("proxies-px", lab.router("px").ns, [matrix.WHERE_PX], lab.PROXY_LAN4),
+            ("proxies-pxa", lab.router(lab.CONTEXT_PROXY).ns, [matrix.WHERE_CTX], lab.context_proxy_host(4))]
 
 
 def _trust_of_the_lab(work: Path, *bundles: Path) -> Path:
@@ -216,6 +215,8 @@ def _command(executor: str, side: str, case: Path, out: Path, world: World) -> L
         return [sys.executable, str(CELLS_SCRIPT), "run", "--side", side, "--case", str(case), "--out", str(out)]
     if executor == matrix.EXECUTOR_PLAIN:
         return [sys.executable, str(MATRIX_SCRIPT), matrix.EXECUTOR_PLAIN, "--side", side, "--echo-port", str(world.ports.echo), "--case", str(case), "--out", str(out)]
+    if executor == matrix.EXECUTOR_PRECONNECT:
+        return [sys.executable, str(MATRIX_SCRIPT), matrix.EXECUTOR_PRECONNECT, "--side", side, "--site-log", str(world.services_log), "--case", str(case), "--out", str(out)]
     return [sys.executable, str(MATRIX_SCRIPT), matrix.EXECUTOR_CONTEXT, "--case", str(case), "--out", str(out)]
 
 
@@ -274,6 +275,8 @@ class Measured:
     reference_list: List[matrix.Reference]
     ours: Dict[str, matrix.RunData]
     world: World
+    #: D<n>: for each proxy diagnosis, the run of ours and the run of retail (reported, never judged).
+    diagnoses: Dict[str, Tuple[matrix.RunData, matrix.RunData]]
 
 
 def _needed(cell: matrix.Cell, perimeter: matrix.Perimeter) -> List[matrix.Reference]:
@@ -302,7 +305,14 @@ def run_matrix(world: World, part: Tuple[int, int]) -> Measured:
         roads = ([cell.road] if cell.road is not None else []) + [c.road for c in cell.contexts]
         case = matrix.build_case(cell, world.ports, str(world.ca_bundle), str(world.geoip))
         ours[cell.id] = execute(world, _run_name("ours-" + cell.id), cell.executor, cell.side, case, _net(world, cell.net), roads, watch=True)
-    return Measured(selected, perimeters, references, wanted, ours, world)
+    diagnoses: Dict[str, Tuple[matrix.RunData, matrix.RunData]] = {}
+    for diagnosis in matrix.PROXY_DIAGNOSES if part[0] == 1 else ():      # made once, by the first part
+        theirs = execute(world, _run_name("retail-" + diagnosis.id), matrix.EXECUTOR_CELLS, "retail", matrix.build_reference_case(diagnosis.reference, world.ports, str(world.ca_bundle)),
+                         _net(world, diagnosis.net), [diagnosis.road], watch=False)
+        mine = execute(world, _run_name("ours-" + diagnosis.id), matrix.EXECUTOR_CELLS, "ours", matrix.build_case(diagnosis.cell, world.ports, str(world.ca_bundle), str(world.geoip)),
+                       _net(world, diagnosis.net), [diagnosis.road], watch=False)
+        diagnoses[diagnosis.id] = (mine, theirs)
+    return Measured(selected, perimeters, references, wanted, ours, world, diagnoses)
 
 
 def _report_folder() -> Path:
@@ -347,6 +357,8 @@ def write_records(measured: Measured, folder: Path) -> None:
     """The whole record of the executor for each cell (``ours-<cell>.json``) and each reference (``ref-<reference>.json``), as the executor wrote it: the artifact of the run keeps what the report summarises."""
     folder.mkdir(parents=True, exist_ok=True)
     runs = [("ours-" + cell_id, data) for cell_id, data in measured.ours.items()] + [("ref-" + ref_id, data) for ref_id, data in measured.references.items()]
+    for name, (mine, theirs) in measured.diagnoses.items():
+        runs += [("ours-" + name, mine), ("ref-" + name, theirs)]
     for name, data in runs:
         (folder / (_file_name(name) + ".json")).write_text(json.dumps(data.record, indent=2, sort_keys=True, default=list) + "\n", encoding="utf-8")
 
@@ -368,10 +380,14 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
         data = measured.references[ref.id]
         item = {"readings": matrix.readings(data.record, sync=True), "prefs_that_differ": data.record.get("prefs_that_differ"), "launch": data.record.get("launch"), "errors": data.record.get("errors")}
         (diagnosis["diagnostic_runs"] if ref in matrix.DIAGNOSTICS else diagnosis["references"])[ref.id] = item
+    diagnosis["proxy_diagnoses"] = {name: {"ours": matrix.authority_records(mine), "retail": matrix.authority_records(theirs),
+                                           "launch": {"ours": mine.record.get("launch"), "retail": theirs.record.get("launch")},
+                                           "visits": {"ours": mine.record.get("visits"), "retail": theirs.record.get("visits")}}
+                                    for name, (mine, theirs) in measured.diagnoses.items()}
     if measured.world.trap_log is not None:
         diagnosis["queries_at_the_dns_trap"] = len(lab.read_jsonl(measured.world.trap_log))
     perimeter = {cell_id: [list(item) for item in p.why_os] for cell_id, p in measured.perimeters.items() if p.why_os}
-    report = {"part": "%d/%d" % part, "platform": measured.world.platform, "known_file": matrix.KNOWN_RELATIVE, "red": outcome.red, "cells": report_cells, "os_perimeter": perimeter,
+    report = {"part": "%d/%d" % part, "platform": measured.world.platform, "known_file": matrix.KNOWN_RELATIVE, "red": outcome.red, "known": outcome.verdict.known, "cells": report_cells, "os_perimeter": perimeter,
               "diagnosis": diagnosis}
     folder = _report_folder()
     folder.mkdir(parents=True, exist_ok=True)
