@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- `page.screencast.stop()` called on another thread while `start()` is handing up the frame that arrived with its reply no longer
+  lets that frame reach `on_frame`, or its acknowledgement go to the engine, after `stop()` has returned.
+
 ## [0.63.1] - 2026-12-10
 
 ### Changed
