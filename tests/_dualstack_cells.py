@@ -83,6 +83,10 @@ WEBRTC_VISIT = 0
 
 #: The prefs that give a page the microphone without a prompt and make the devices fake ones: the same in both browsers when the case asks for the permission.
 MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+#: The prefs both browsers always get. Firefox 159 turns HTTP/3 off, and closes the QUIC connection, when the certificate chain of a connection does not end on a built-in root
+#: (``Http3Session::Authenticated``, netwerk/protocol/http/Http3Session.cpp:2791-2808, with ``network.http.http3.disable_when_third_party_roots_found`` true, its default): the root of the lab cannot be a
+#: built-in one, so with the default no browser would ever reach HTTP/3 here and the server would never see a QUIC handshake. A user whose site has a certificate of a built-in root has HTTP/3.
+HTTP3_PREFS = {"network.http.http3.disable_when_third_party_roots_found": False}
 
 #: The environment variables of the core's process that a case puts in (names from the core, ``REQUESTS_CA_BUNDLE`` is the one of ``requests``).
 CA_BUNDLE_VARIABLE = "REQUESTS_CA_BUNDLE"
@@ -230,8 +234,10 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
 
 
 def effective_prefs(case: Dict[str, Any]) -> Dict[str, Any]:
-    """The prefs both browsers get: the case's own, and the media prefs when the case asks WebRTC with the permission (a pref of the case wins)."""
+    """The prefs both browsers get: the case's own, the HTTP/3 pref (the lab's root is a third-party root, ``HTTP3_PREFS``) and the media prefs when the case asks WebRTC with the permission (a pref of the case wins)."""
     prefs = dict(case["prefs"])
+    for name, value in HTTP3_PREFS.items():
+        prefs.setdefault(name, value)
     if case["webrtc"] is not None and case["webrtc"]["permission"]:
         for name, value in MEDIA_PREFS.items():
             prefs.setdefault(name, value)

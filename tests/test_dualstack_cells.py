@@ -35,6 +35,7 @@ def no_settling_deadline(monkeypatch):
 
 HERE = Path(__file__).resolve().parent
 QUIC_DEADLINE_DEFAULT = cells.QUIC_DEADLINE_S
+HTTP3_PREF = "network.http.http3.disable_when_third_party_roots_found"
 SITE_PORT = 40001
 HINT_PORT = 443
 STUN_PORT = 40002
@@ -108,12 +109,13 @@ def test_declaration_and_contexts_are_for_ours_only():
 
 
 def test_the_prefs_both_browsers_get():
-    assert cells.effective_prefs(parsed(prefs={"network.http.happy_eyeballs_enabled": True})) == {"network.http.happy_eyeballs_enabled": True}
+    assert cells.effective_prefs(parsed(prefs={"network.http.happy_eyeballs_enabled": True})) == {"network.http.happy_eyeballs_enabled": True, HTTP3_PREF: False}
     with_permission = parsed(webrtc={"permission": True, "stun": [], "stun_port": None}, prefs={"media.navigator.streams.fake": False, "a.b": 1})
     prefs = cells.effective_prefs(with_permission)
     assert prefs["media.navigator.permission.disabled"] is True, "the permission is given without a prompt"
     assert prefs["media.navigator.streams.fake"] is False, "a pref of the case wins over the media prefs"
-    assert prefs["a.b"] == 1
+    assert prefs["a.b"] == 1 and prefs[HTTP3_PREF] is False
+    assert cells.effective_prefs(parsed(prefs={HTTP3_PREF: True}))[HTTP3_PREF] is True, "a pref of the case wins"
     assert "media.navigator.permission.disabled" not in cells.effective_prefs(parsed(webrtc={"permission": False}))
 
 
@@ -522,7 +524,7 @@ def test_a_launch_of_ours_that_fails_is_a_record_and_not_an_exception(monkeypatc
     cells.run_side("ours", case, record)
     assert record["launch"] == {"ok": False, "error": {"class": "RuntimeError", "message": "the core refuses a proxy whose exit is <address>"}}
     assert record["visits"] == [] and record["webrtc"] is None
-    assert record["prefs_that_differ"] == {"a.b": True} and record["road"] == {"kind": "socks5", "host": "px.test", "port": 7}
+    assert record["prefs_that_differ"] == {"a.b": True, HTTP3_PREF: False} and record["road"] == {"kind": "socks5", "host": "px.test", "port": 7}
 
 
 def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of_the_case(monkeypatch):
@@ -559,7 +561,8 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
     assert record["launch"]["ok"] is True and seen["measured"] and seen["closed"]
     assert seen["args"] == (7,) and seen["kwargs"]["headless"] is True
     assert seen["kwargs"]["proxy"] == {"server": "http://px.test:8", "username": "u", "password": "p"}
-    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, "media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+    assert record["prefs_that_differ"][HTTP3_PREF] is False, "the record lists it among the prefs that differ from the retail default"
     assert seen["page_options"] == {"ignore_https_errors": True}
     assert seen["environment"] == {"REQUESTS_CA_BUNDLE": "ca.pem", "STEALTHFOX_GEOIP_MMDB": "geo.mmdb", "STEALTHFOX_WEBRTC_NETWORK": "v4=a;v6=0;p6="}
     assert record["declaration"] == "v4=a;v6=0;p6=" and "password" not in json.dumps(record) and record["road"] == {"kind": "http", "host": "px.test", "port": 8}
@@ -600,6 +603,36 @@ def test_the_retail_session_is_given_the_certificate_capability_and_the_prefs_of
     cells.run_side("retail", case, record)
     assert made["capabilities"] == {"acceptInsecureCerts": True} and made["executable"] == "firefox" and made["tab"] == "RetailTab" and made["closed"] is True
     assert made["prefs"]["network.http.happy_eyeballs_enabled"] is True and made["prefs"]["network.proxy.socks"] == "px.test"
+    assert made["prefs"][HTTP3_PREF] is False and record["prefs_that_differ"][HTTP3_PREF] is False
+
+
+def test_both_browsers_are_given_the_pref_that_keeps_http3_on_with_the_root_of_the_lab(monkeypatch):
+    """The root of the lab is a third-party root: Firefox 159 would turn HTTP/3 off for it (Http3Session.cpp:2791-2808), in retail and in ours alike. Red if either side loses the pref."""
+    import invisible_playwright
+
+    seen: Dict[str, Any] = {}
+
+    class Recording:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen["ours"] = kwargs["extra_prefs"]
+
+        def __enter__(self) -> Any:
+            raise RuntimeError("stop here: the prefs are what is read")
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    class Fake(cells.CellRetailSession):
+        def __enter__(self) -> "Fake":
+            seen["retail"] = self.prefs
+            raise RuntimeError("stop here: the prefs are what is read")
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Recording)
+    monkeypatch.setattr(cells, "CellRetailSession", Fake)
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    for side in ("ours", "retail"):
+        cells.run_side(side, parsed(side), cells.new_record(side, "unit"))
+    assert seen["ours"][HTTP3_PREF] is False and seen["retail"][HTTP3_PREF] is False
 
 
 def test_the_command_line_writes_the_record_whatever_the_launch_did(monkeypatch, tmp_path):
