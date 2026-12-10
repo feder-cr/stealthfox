@@ -39,7 +39,11 @@ pytest wrote and fails on every one of them.
         without --main-has-no-list -> RED, "it is not known what main has".
         The same for main's folder of fragments: the caller passes --main-has-no-fragments only when git says the ref main's list was read from
         (e.g. the previous wrapper release, for the core's proof on a tag) has no ci/required-suites.d; main is then its base list, with no
-        fragment and nothing consumed, and the run says so. The flag while the folder exists is red; no flag and no folder is red too.
+        fragment, and the run says so. That base list may already have the retirements applied (a release cut after the seed of consumed.json
+        and before the folder reached it), so the judged consumed.json is not compared with an empty set: each of its nodeids must be a nodeid
+        entry of main's retired-tests.json and no longer collected by the judged leg, else it is red. Those nodeids give the minimum check no
+        allowance: a retirement the base list had not applied stays red through "the minimum went down". The flag while the folder exists is red;
+        no flag and no folder is red too.
         The commit is --commit SHA or `git rev-parse HEAD` in the current directory (the checkout of the wrapper),
         NEVER GITHUB_SHA (in a called workflow it is the commit of the engine's repository). --seal reads the seal of
         the gate: the seal that `python -m invisible_core seal` writes, and the release seal, carry NO sha256 of the
@@ -250,10 +254,12 @@ FRAGMENT_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*\.json$")
 
 class Required:
     """A required list read with its fragments. `rows` are the EFFECTIVE rows (`min_tests` = the base + the sum of the fragments), `base` the
-    rows as the list has them, `fragments` {slug: {"values": {row id: int}, "consumes": [nodeid]}}, `consumed` the list of consumed.json."""
+    rows as the list has them, `fragments` {slug: {"values": {row id: int}, "consumes": [nodeid]}}, `consumed` the list of consumed.json.
+    `no_folder` is true only for the list of a ref that has no folder (see `read_main_required`): there is no fragment and no consumed.json to read."""
 
-    def __init__(self, base, rows, fragments, consumed):
+    def __init__(self, base, rows, fragments, consumed, no_folder=False):
         self.base, self.rows, self.fragments, self.consumed = base, rows, fragments, consumed
+        self.no_folder = no_folder
 
 
 def fragments_dir(required_path):
@@ -365,8 +371,9 @@ def effective_rows(required_path):
 def read_main_required(path, no_fragments=False):
     """The list of main and its fragments, leniently (main may be older than the format): -> (Required or None, problems). Main's list without
     its folder is a problem ("main's fragments are not known"), never an empty folder. `no_fragments` is the declaration of the caller that git
-    says the ref the list was read from has no folder (a release older than the format): main's rows are then its base rows, no fragment, nothing
-    consumed. The declaration while the folder is there is a problem."""
+    says the ref the list was read from has no folder (a release older than the format): main's rows are then its base rows, no fragment, and the
+    Required carries `no_folder`, so that `against_main` judges the consumed.json of the branch by the retired list of main instead of comparing it
+    with main's (there is none to read). The declaration while the folder is there is a problem."""
     base = _read_json_list(path)
     if not isinstance(base, list):
         return None, ["the list of main is not a JSON list: it cannot be compared"]
@@ -375,8 +382,8 @@ def read_main_required(path, no_fragments=False):
         if folder.exists():
             return None, ["the folder %s of main exists, but --main-has-no-fragments says the ref of main has none" % folder]
         print("NOTE: --main-has-no-fragments: the ref main's list was read from has no %s; main is compared on its base list, with no fragment "
-              "and nothing consumed" % FRAGMENTS_DIR)
-        return Required(base, _effective(base, {}), {}, []), []
+              "(its consumed.json is judged by main's retired list)" % FRAGMENTS_DIR)
+        return Required(base, _effective(base, {}), {}, [], no_folder=True), []
     if not folder.is_dir():
         return None, ["main's fragments are not known: the list of main %s has no folder %s next to it" % (path, FRAGMENTS_DIR)]
     ids = {r.get("id") for r in base if isinstance(r, dict)}
@@ -589,6 +596,28 @@ def retired_of_main(main_required):
     return data, []
 
 
+def _still_collected(nid, suite, collected, judged):
+    """True when the judged leg is the suite `suite` and its junit (`collected`, when it is given) still has the node id `nid`."""
+    return collected is not None and judged == suite and any(n == nid or _base(n) == nid for n in collected)
+
+
+def _consumed_without_a_folder(current, retired, collected, judged):
+    """The consumed.json of the branch when main's list was read from a ref with no folder: that release may have applied retirements to its base
+    list before the folder existed (the seed of consumed.json), and there is nothing of main's to compare with. Every nodeid of it must be a nodeid
+    entry of main's retired list and no longer collected by the judged leg. It gives NO allowance to the minimum check: a retirement the base list
+    had not applied stays red through "the minimum went down"."""
+    problems = []
+    entries = [e for e in retired if isinstance(e, dict) and isinstance(e.get("nodeid"), str)]
+    for nid in sorted(set(current.consumed)):
+        mine = [e for e in entries if e["nodeid"] == nid]
+        if not mine:
+            problems.append("%s names %s, which is not a retired test of main's %s: main has no folder, so only a retirement of main may be there"
+                            % (CONSUMED_NAME, nid, RETIRED_NAME))
+        elif any(_still_collected(nid, e.get("suite"), collected, judged) for e in mine):
+            problems.append("%s names %s, but the judged suite still collects it: it did not leave" % (CONSUMED_NAME, nid))
+    return problems
+
+
 def _retirement_allowance(current, main, retired, collected, judged):
     """-> ({row id: how many tests the rows may lose by single-test retirements}, problems). Only the fragments the branch ADDS count (a fragment of
     main is already in main's effective rows). A fragment may carry a negative value for a row only with `consumes`, and only if: each consumed nodeid
@@ -621,7 +650,7 @@ def _retirement_allowance(current, main, retired, collected, judged):
                 listed = row.get("tests", []) if isinstance(row, dict) else []
                 if nid not in listed and nid.split("::", 1)[0] not in listed:
                     continue  # a nodeid the row of main does not run is not a test the row loses
-                if collected is not None and judged == e["suite"] and any(n == nid or _base(n) == nid for n in collected):
+                if _still_collected(nid, e["suite"], collected, judged):
                     problems.append("the test %s is declared retired for %s, but the suite still collects it: it did not leave" % (nid, e["suite"]))
                     continue
                 usable[e["suite"]] += _int(e.get("count"))
@@ -660,7 +689,8 @@ def against_main(current, main, retired=(), exists=os.path.exists, collected=Non
     exact turned off, no lost test or OS and the same marker. `current` and `main` are `Required`; main is read leniently (it may be older than the
     current format).
 
-    A fragment of main is never edited. It may leave (be missing here) only in a fold (`_fold_problems`); outside a fold consumed.json is main's.
+    A fragment of main is never edited. It may leave (be missing here) only in a fold (`_fold_problems`); outside a fold consumed.json is main's,
+    except against a main with no folder (`Required.no_folder`), where it is judged by `_consumed_without_a_folder`.
 
     The one way a test leaves a row is `retired` (the list of MAIN, never of the branch): a file that main retired and that no longer exists
     (`exists`, in the checkout judged) is not a lost test, and the minimum of the row may go down by exactly the tests main counted for that file
@@ -677,6 +707,8 @@ def against_main(current, main, retired=(), exists=os.path.exists, collected=Non
         problems.append("the fragment %s of main was changed here: a fragment is never edited" % name)
     if removed:
         problems += _fold_problems(current, main, removed)
+    elif main.no_folder:
+        problems += _consumed_without_a_folder(current, retired, collected, judged)
     elif set(current.consumed) != set(main.consumed):
         problems.append("%s differs from main's outside a fold (a retirement is consumed by a fragment, and only a fold moves it)" % CONSUMED_NAME)
     gone = {e["file"]: e["tests"] for e in retired if isinstance(e, dict) and isinstance(e.get("file"), str)
