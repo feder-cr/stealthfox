@@ -82,8 +82,12 @@ PAUSE_MS = 200
 #: The query of the document the WebRTC read runs on: the visit number 0, never a visit of the output.
 WEBRTC_VISIT = 0
 
-#: The prefs that give a page the microphone without a prompt and make the devices fake ones: the same in both browsers when the case asks for the permission.
-MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+#: The prefs that give a page the microphone without a prompt and make the devices fake ones: the same in both browsers when the case asks for the permission. Firefox 159 hides the host addresses
+#: behind mDNS names unless the window is actively capturing or has a persistent permission (``PeerConnectionImpl::GetPrefObfuscateHostAddresses``, PeerConnectionImpl.cpp:4607-4620, through
+#: ``MediaManager::IsActivelyCapturingOrHasAPermission``, MediaManager.cpp:4339-4363); a fake device counts as capturing only with ``media.navigator.permission.fake``
+#: (``DeviceListener::CapturingAudio``, MediaManager.cpp:4952-4957), so without it the stream is granted and every host stays an mDNS name. The page keeps the stream alive (``window.__cellStream``)
+#: from before the connection is made until the gathering ends.
+MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.permission.fake": True, "media.navigator.streams.fake": True}
 #: The prefs both browsers always get. Firefox 159 turns HTTP/3 off, and closes the QUIC connection, when the certificate chain of a connection does not end on a built-in root
 #: (``Http3Session::Authenticated``, netwerk/protocol/http/Http3Session.cpp:2791-2808, with ``network.http.http3.disable_when_third_party_roots_found`` true, its default): the root of the lab cannot be a
 #: built-in one, so with the default no browser would ever reach HTTP/3 here and the server would never see a QUIC handshake. A user whose site has a certificate of a built-in root has HTTP/3.

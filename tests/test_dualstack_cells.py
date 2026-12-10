@@ -114,6 +114,7 @@ def test_the_prefs_both_browsers_get():
     with_permission = parsed(webrtc={"permission": True, "stun": [], "stun_port": None}, prefs={"media.navigator.streams.fake": False, "a.b": 1})
     prefs = cells.effective_prefs(with_permission)
     assert prefs["media.navigator.permission.disabled"] is True, "the permission is given without a prompt"
+    assert prefs["media.navigator.permission.fake"] is True, "a fake device counts as capturing (DeviceListener::CapturingAudio), the condition that stops the host addresses being hidden"
     assert prefs["media.navigator.streams.fake"] is False, "a pref of the case wins over the media prefs"
     assert prefs["a.b"] == 1 and prefs[HTTP3_PREF] is False
     assert cells.effective_prefs(parsed(prefs={HTTP3_PREF: True}))[HTTP3_PREF] is True, "a pref of the case wins"
@@ -374,6 +375,15 @@ def test_the_script_of_the_page_is_one_text_for_every_side():
         cells.unwrap(json.dumps({"ok": False, "error": "ReferenceError: x is not defined"}))
 
 
+def test_the_page_is_capturing_while_the_ice_gathers():
+    """Firefox 159 shows the host addresses only while the window actively captures (or has a persistent permission): the stream is taken before the connection, kept, and never stopped by the script."""
+    script = cells.webrtc_start_js([], True)
+    assert len(re.findall(r"\bgather\b", script)) == 2 and script.index("getUserMedia") < script.index("begin.then(gather)"), "the connection is made only by gather, which runs after the stream is granted"
+    assert "window.__cellStream = stream" in script, "the page keeps the stream"
+    assert not re.search(r"\.stop\(|getTracks|removeTrack|\.close\(", script), "nothing in the script ends the capture"
+    assert cells.MEDIA_PREFS["media.navigator.permission.fake"] is True and cells.MEDIA_PREFS["media.navigator.streams.fake"] is True
+
+
 def test_the_webrtc_script_ends_at_an_event_and_uses_no_timer():
     for permission in (True, False):
         script = cells.webrtc_start_js(cells.stun_servers({"permission": permission, "stun": ["name", "lit6"], "stun_port": STUN_PORT}), permission)
@@ -590,7 +600,8 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
     assert record["launch"]["ok"] is True and seen["measured"] and seen["closed"]
     assert seen["args"] == (7,) and seen["kwargs"]["headless"] is True
     assert seen["kwargs"]["proxy"] == {"server": "http://px.test:8", "username": "u", "password": "p"}
-    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+    assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.permission.fake": True,
+                                         "media.navigator.streams.fake": True}
     assert record["prefs_that_differ"][HTTP3_PREF] is False, "the record lists it among the prefs that differ from the retail default"
     assert seen["page_options"] == {"ignore_https_errors": True}
     assert seen["environment"] == {"REQUESTS_CA_BUNDLE": "ca.pem", "STEALTHFOX_GEOIP_MMDB": "geo.mmdb", "STEALTHFOX_WEBRTC_NETWORK": "v4=a;v6=0;p6="}
