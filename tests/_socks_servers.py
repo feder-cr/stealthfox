@@ -94,16 +94,28 @@ _MAGIC = b"\x21\x12\xa4\x42"
 
 
 # ----------------------------------------------------------------------------------------------------------------
-#  The exit of a proxy that relays CONNECTs. The question "where do I leave from" is HTTPS (api.ipify.org:443), and no gateway
+#  The exit of a proxy that relays CONNECTs. The question "where do I leave from" is HTTPS (api64.ipify.org:443), and no gateway
 #  of the tests can answer a TLS request as the service. A gateway of this module is hermetic (a CONNECT outside the lab is refused, see
 #  ``LabGuard``), so the question could not reach the internet through it anyway; but the product would then be told no exit at all. So such a
 #  proxy DECLARES its exit (``declare_exit``) and ``tests/_lab_egress.DeclaredExit`` answers the question with it; and as a backstop each of
 #  them refuses the question itself (``asks_the_world``), which records it and makes the test fail (``nobody_asked_the_world``), so that a
 #  proxy that forgot to declare is a red with its name and not a flaky green.
 # ----------------------------------------------------------------------------------------------------------------
-#: The hosts of the services of the core that tell a caller its address (``invisible_core._geo._IP_ECHO_ENDPOINTS`` and
-#: ``_IPV6_ECHO_ENDPOINTS``; ``tests/test_a_launch_asks_nobody_on_the_internet_where_it_leaves_from.py`` checks that this list covers them).
-EXIT_SERVICES = ("api.ipify.org", "api6.ipify.org", "icanhazip.com", "ipv6.icanhazip.com", "checkip.amazonaws.com", "ifconfig.me")
+#: The NAMES of the services of the core that tell a caller its address (``invisible_core._geo._NAME_ECHOES``), written here:
+#: ``tests/test_a_launch_asks_nobody_on_the_internet_where_it_leaves_from.py`` checks that :func:`exit_services` covers every host the core asks.
+EXIT_SERVICE_NAMES = ("api64.ipify.org", "api.ipify.org", "api6.ipify.org", "icanhazip.com", "ipv4.icanhazip.com", "ipv6.icanhazip.com",
+                      "checkip.amazonaws.com", "ifconfig.me")
+
+
+def exit_services() -> Tuple[str, ...]:
+    """The hosts of the services of the core that tell a caller its address: :data:`EXIT_SERVICE_NAMES` and the addresses of the echoes the core asks BY
+    ADDRESS (``invisible_core._geo._LITERAL_ECHOES``), read from the core when a host is compared, so the tests keep no copy of an address of a service and
+    this module imports nothing of the core when it is loaded (the e2e of the post-publication files run where the runner has no invisible package)."""
+    from urllib.parse import urlsplit
+
+    from invisible_core import _geo
+
+    return EXIT_SERVICE_NAMES + tuple(urlsplit(url).hostname for urls in _geo._LITERAL_ECHOES.values() for url in urls)
 
 #: ``host:port`` of a proxy of the tests that relays CONNECTs -> the exit it declares. Filled by the proxies themselves.
 _DECLARED_EXITS: Dict[str, str] = {}
@@ -132,7 +144,7 @@ def declared_exit_of(server: Optional[str]) -> Optional[str]:
 
 def asks_the_world(server: str, host: str, port: int) -> bool:
     """True, and the question is recorded, when a CONNECT to ``host:port`` is the question of the exit: the proxy must refuse it (the lab answers it with the declared exit)."""
-    if host.lower() not in EXIT_SERVICES:
+    if host.lower() not in exit_services():
         return False
     _WORLD_QUESTIONS.append("%s was asked %s:%d: the question of the exit reached a proxy of the lab, which refuses it (its exit is declared, not asked of the internet)" % (
         server, host, port))

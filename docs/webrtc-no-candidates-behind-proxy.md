@@ -134,10 +134,10 @@ What happens in each case:
   address the STUN server saw with the proxy's TCP exit. Only if a reply comes back and
   the two addresses are equal does the browser send WebRTC's UDP through the relay. The
   STUN datagram goes through the proxy's relay and the `srflx` carries the proxy's exit
-  address. The measurement fits in about three seconds and runs in parallel with the
-  exit discovery.
+  address, per address family. The measurement fits in about three seconds and runs in
+  parallel with the measurement of the exit.
 - **A proxy that cannot carry UDP.** Anything else (ASSOCIATE refused, no reply, a
-  different address, an IPv6 TCP exit, SOCKS4, HTTP or HTTPS) makes the browser treat
+  different address, an IPv6 exit whose relay carries only IPv4, SOCKS4, HTTP or HTTPS) makes the browser treat
   the proxy as a router that drops UDP. No datagram leaves, neither through the proxy
   nor from the machine. The `srflx` is absent. The host candidates are present, as mDNS
   names, for UDP and TCP, and one `icecandidateerror` 701 for the STUN request arrives
@@ -153,7 +153,8 @@ What is true in every case:
 - Host candidates are mDNS names, never an address of the machine.
 - With a proxy set, a datagram never leaves directly from the machine. There is no
   fallback to direct.
-- No IPv6 candidate is produced, with or without a proxy.
+- IPv6 follows the exit of the session: an IPv6 candidate appears only when the exit has
+  IPv6, and it is never an address of the machine.
 - With a proxy, the names of STUN and TURN servers in `iceServers` are resolved by the
   browser over DNS-over-HTTPS through the proxy of that context, never by the machine's
   resolver. Without a proxy the system resolver is used, as in retail Firefox.
@@ -162,8 +163,8 @@ What is true in every case:
 
 The result cannot be overridden by the caller: there is no option that forces UDP on,
 declares a public IP, edits a candidate or disables WebRTC. The STUN servers used for
-the measurement can be chosen with `udp_stun_servers=["192.0.2.10:3478"]` (IPv4 literals
-only; two public ones are used by default); they are used by the Python process only.
+the measurement can be chosen with `udp_stun_servers=["192.0.2.10:3478"]` (IP literals
+only, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6; the ones the core ships are used by default); they are used by the Python process only.
 None of this changes the behaviour without a proxy, where the real gather runs normally.
 
 ## Reproduce it and read the candidates yourself

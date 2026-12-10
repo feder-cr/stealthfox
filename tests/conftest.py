@@ -175,9 +175,12 @@ def _offline_session_geo(request, monkeypatch):
         from invisible_playwright import _session
         from invisible_core import decide_session_locale
         from invisible_core._geo import SessionGeo
+        from invisible_core._exit import Exit
     except Exception:  # the package is absent: the tests that need it say so
         return
-    geo = SessionGeo("America/New_York", None, locale=decide_session_locale("en-US"))
+    # An exit with an IPv4 address of the documentation range and no IPv6: the exit of the lab, as a measurement would have made it.
+    geo = SessionGeo("America/New_York", Exit("203.0.113.7", "203.0.113.7", None, None, None),
+                     locale=decide_session_locale("en-US"))
     monkeypatch.setattr(_session, "session_geo", lambda *_a, **_k: geo)
 
 
@@ -242,7 +245,7 @@ def _a_unit_test_does_not_depend_on_the_seal_of_whoever_runs_it(request, monkeyp
 def _the_lab_declares_the_exit(request, tmp_path_factory):
     """Where an e2e launch leaves from is DECLARED, not asked of three services of the internet.
 
-    A launch with no proxy asks the core's ``discover_egress_ip`` for its exit, which asks api.ipify.org, icanhazip.com and checkip.amazonaws.com: a
+    A launch with no proxy asks the core's ``measure_exit`` for its exit, which asks api64.ipify.org, icanhazip.com and the echoes of one family: a
     third party in every one of the 222 launches that name neither ``timezone=`` nor ``proxy=``. For a session in which an e2e test is selected, the
     question with no proxy is answered the exit of the lab (``tests/_lab_egress.py``), and the GeoIP database is the lab's when no leg set one. SESSION
     scope, because the module-scoped browsers of several files launch before any function-scoped fixture; a test that replaces the question (an exit
@@ -324,7 +327,7 @@ def _the_os_cursor_is_outside_the_browser_window(request):
 def lab_exit(monkeypatch, tmp_path):
     """The exit of the lab and its GeoIP database, declared for one test that is not e2e (``tests/_lab_egress.py``, as the e2e have it).
 
-    With no proxy the core asks where this machine leaves from once per composition (``prepare_session_geo``: zone, language and position
+    With no proxy the core measures where this machine leaves from once per composition (``prepare_session_geo``: zone, language and position
     come from the exit, even when the zone is given), and a test that is not e2e never leaves the machine (``tests/_no_network.py``). A test
     that composes prefs or a session through the core takes this fixture."""
     import _lab_egress
@@ -352,16 +355,19 @@ def declared_engine(monkeypatch, tmp_path):
 
 @pytest.fixture
 def local_egress_echo(monkeypatch):
-    """The REAL discovery of the exit, for the test that must prove it, against an echo service of its own on loopback: the three services of the
-    product are replaced by one that answers :data:`_lab_egress.LAB_EGRESS_IP` and counts its questions. Nothing goes to the internet."""
+    """The REAL measurement of the exit, for the test that must prove it, against an echo service of its own on loopback: the echoes of the
+    IPv4 are replaced by one that answers :data:`_lab_egress.LAB_EGRESS_IP` and counts its questions, and the echoes of IPv6 and of the address a
+    site sees are taken away: a session with no proxy asks the echo of IPv4 and the echo of IPv6 and derives the address a site sees from them (the
+    dual-stack echo is asked only behind an HTTP or HTTPS proxy), so the lab exit has IPv4 only and the measurement asks one question. Nothing goes
+    to the internet."""
     from invisible_core import _geo
 
     import _lab_egress
 
-    current = _geo.discover_egress_ip
-    monkeypatch.setattr(_geo, "discover_egress_ip", getattr(current, "original", current))
+    current = _geo._http_get
+    monkeypatch.setattr(_geo, "_http_get", getattr(current, "original", current))
     echo = _lab_egress.EchoService()
-    monkeypatch.setattr(_geo, "_IP_ECHO_ENDPOINTS", (echo.url,))
+    monkeypatch.setattr(_geo, "_NAME_ECHOES", {"seen": (), "v4": (echo.url,), "v6": ()})
     yield echo
     echo.close()
 

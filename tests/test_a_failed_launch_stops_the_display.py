@@ -13,6 +13,8 @@ import asyncio
 import types
 
 import pytest
+
+from _lab_egress import an_exit
 from invisible_core import SessionLocale
 from invisible_core.launch import FontManifestMismatch
 
@@ -39,7 +41,7 @@ def display(monkeypatch):
     vd = RecordingDisplay()
     geo = types.SimpleNamespace(timezone="Europe/Rome",
                                 locale=SessionLocale.of("it-IT"),
-                                egress_ip=None, udp_exit=None,
+                                exit=an_exit(),
                                 geolocation_override=lambda: None)
 
     def refuse(**_kw):
