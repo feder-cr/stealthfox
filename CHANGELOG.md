@@ -4,9 +4,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.63.2] - 2026-12-10
 
 ### Changed
+- Pins invisible-core 73.88.0 on the engine firefox-73 (Firefox 159.0).
 - The declared network follows the exit of the session. When the exit has IPv6, measured on the road the session uses, the browser has IPv6
   too, with the /64 of the exit. Before, every session declared that it had no IPv6 (#651).
 - On a dual-stack network the time zone, the language and the position come from the IPv6 address of the exit. The language build is chosen
