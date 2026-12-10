@@ -265,6 +265,6 @@ answering honestly.
 
 ---
 
-*I maintain `invisible_playwright`, an MIT-licensed Firefox patched at the C++
+*I maintain `invisible_playwright`, a source-available Firefox patched at the C++
 level and driven by stock Playwright. It is on PyPI. I am not neutral about the
 third approach, and the tradeoffs above are the ones I actually live with.*
