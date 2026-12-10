@@ -1,7 +1,7 @@
 """The check that a proxy's exit holds (decision wrapper-08) measures the exit as the core does and compares it with the exit of the launch (no browser).
 
 At launch the core measures the exit of the session once (``invisible_core.measure_exit``: the address a site sees, the IPv4 exit, the IPv6 exit). A
-session behind a proxy asks again, at most every 120 s, on the road of the session and with the STUN list of the session, and refuses when the exit it
+session behind a proxy asks again, at most every 120 s, on the road of the session and with no STUN server (the UDP of the relay is measured at launch only), and refuses when the exit it
 left from is not the exit it leaves from now: the timezone, the language, the position and the declared network were decided from the first one.
 What is compared is what a page can tell apart (``_session.exit_changes``):
 
@@ -19,6 +19,7 @@ Addresses are of the documentation ranges (IPv4 203.0.113.0/24 and 198.51.100.0/
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 import pytest
 
@@ -172,16 +173,35 @@ def test_a_measurement_that_raises_is_not_measurable(monkeypatch):
     assert _session.egress_ancora_valido(PROXY, _dual()) == (NON_MISURABILE, None)
 
 
-def test_the_remeasurement_is_made_on_the_road_of_the_session_with_the_stun_list_of_the_session(monkeypatch):
+def test_the_remeasurement_is_made_on_the_road_of_the_session_and_asks_no_stun_server(monkeypatch):
+    """The check compares addresses: the UDP of the relay is measured at launch only, so the core is asked with no STUN server (and then it opens no exchange)."""
     calls = []
     _measuring(monkeypatch, _dual(), calls)
-    listed = ["198.51.100.5:19302", "203.0.113.9:3478"]
-    assert _session.egress_ancora_valido(PROXY, _dual(), listed)[0] == REGGE
     assert _session.egress_ancora_valido(PROXY, _dual())[0] == REGGE
-    (proxy, stun, _kw), (_proxy2, default_stun, _kw2) = calls
-    assert proxy == PROXY
-    assert stun == _udp_exit.stun_servers(listed), "the same servers the launch measured from"
-    assert default_stun == _udp_exit.stun_servers(None), "a launch that named none measures from the defaults, and so does the check"
+    (proxy, stun, _kw), = calls
+    assert proxy == PROXY, "the check measured through %r and not on the road of the session" % (proxy,)
+    assert len(stun) == 0, "the check asked the core to measure the UDP from %r: no STUN server, no exchange" % (stun,)
+    assert "stun_servers" not in inspect.signature(_session.egress_ancora_valido).parameters, "the check still takes a STUN list it must not use"
+
+
+def test_the_check_opens_no_udp_association_at_the_proxy_and_the_launch_still_does(monkeypatch):
+    """Behind the fake SOCKS5 proxy of the tests, which counts the UDP ASSOCIATE requests it receives: the measurement of the launch sends one and reads
+    ``coherent``; the periodic check that follows compares the addresses and sends none (no traffic of its own, no wait for the end of the schedule)."""
+    from _socks_servers import coherent
+    from _udp_line import egress_by_proxy, measure_servers
+    from invisible_core import _geo
+
+    with coherent() as gateway:
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
+        launched = _geo.measure_exit(gateway.proxy, _udp_exit.stun_servers(measure_servers(gateway)), timeout=3, budget=6)
+        assert gateway.associates >= 1 and launched.udp_verdict == "coherent", (
+            "the measurement of the launch sent %d UDP ASSOCIATE and read %r: the control of this test, that the relay is measured at launch"
+            % (gateway.associates, launched.udp_verdict))
+        at_launch = gateway.associates
+        outcome, current = _session.egress_ancora_valido(gateway.proxy, launched)
+        assert outcome == REGGE, "the exit did not change and the check said %r (%r)" % (outcome, current)
+        assert current.udp is None, "the check measured the relay: it read %r" % (current.udp,)
+        assert gateway.associates == at_launch, "the periodic check sent %d UDP ASSOCIATE to the proxy" % (gateway.associates - at_launch)
 
 
 def test_with_no_proxy_or_no_launched_address_there_is_nothing_to_betray(monkeypatch):
@@ -215,7 +235,7 @@ def _drift(cls, launched, now, monkeypatch):
     session = _session_with(cls, launched)
     with pytest.raises(_session.ProxyEgressDrifted) as raised:
         _run(session)
-    assert calls and calls[0][1] == _udp_exit.stun_servers(["198.51.100.5:19302"]), "the session's own STUN list"
+    assert calls and len(calls[0][1]) == 0, "the check of the session asked for a UDP measurement from %r" % (calls[0][1],)
     return str(raised.value)
 
 

@@ -198,8 +198,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
         self._ultimo_controllo_uscita = now
         # Discovery is synchronous and hits the network: must not block the loop.
         outcome, current = await asyncio.get_running_loop().run_in_executor(
-            None, _session.egress_ancora_valido, self._proxy,
-            self._exit, self._udp_stun_servers)
+            None, _session.egress_ancora_valido, self._proxy, self._exit)
         if outcome == _session.USCITA_DERIVATA:
             raise _session.ProxyEgressDrifted(
                 "the proxy's exit changed during the session: %s. The "

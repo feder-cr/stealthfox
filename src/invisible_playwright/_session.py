@@ -379,7 +379,6 @@ def exit_gaps(atteso: Exit, attuale: Exit) -> "list[str]":
 
 def egress_ancora_valido(proxy: Optional[Dict[str, str]],
                          atteso: Optional[Exit],
-                         stun_servers: Any = None,
                          *, timeout: float = 20) -> "tuple[str, Optional[Exit]]":
     """(outcome, the exit measured now), with outcome among the three `USCITA_*`.
 
@@ -410,8 +409,8 @@ def egress_ancora_valido(proxy: Optional[Dict[str, str]],
     is different from the other two: there is nothing to betray there, no
     measurement was missed.
 
-    WHAT IS COMPARED is the exit as the core measures it (`invisible_core.measure_exit`, the same function as the launch, with
-    the same STUN list), field by field against the `Exit` of the launch (`exit_changes`): the IPv4 exit, the /64 of the IPv6 exit
+    WHAT IS COMPARED is the exit as the core measures it (`invisible_core.measure_exit`, the same function as the launch, on the
+    same road), field by field against the `Exit` of the launch (`exit_changes`): the IPv4 exit, the /64 of the IPv6 exit
     and the stable identity of the address a site sees. A difference that was measured (`exit_changes`: two values that are there and
     are not the same, or a family the exit gained) is `USCITA_DERIVATA`, and it wins over a family that is missing. A family the
     launch had and this measurement did not see (`exit_gaps`), and a measurement with no `seen`, are `USCITA_NON_MISURABILE`
@@ -420,9 +419,10 @@ def egress_ancora_valido(proxy: Optional[Dict[str, str]],
     if not proxy or atteso is None or not atteso.seen:
         return USCITA_REGGE, None
     from invisible_core import measure_exit
-    from invisible_core._udp_exit import stun_servers as _stun_servers
     try:
-        attuale = measure_exit(proxy, _stun_servers(stun_servers), timeout=timeout)
+        # NO STUN SERVER, NO UDP EXCHANGE: the check compares addresses (`v4`, `prefix6`, `seen`) and nothing about the relay, which is measured
+        # once, at launch. Asking again would open an ASSOCIATE of its own at the proxy of the user every 120 s, and wait up to the end of the schedule.
+        attuale = measure_exit(proxy, (), timeout=timeout)
     except Exception:
         return USCITA_NON_MISURABILE, None
     if attuale.seen is None:

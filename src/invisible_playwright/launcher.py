@@ -426,8 +426,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
         if now - self._ultimo_controllo_uscita < self._INTERVALLO_CONTROLLO_USCITA_S:
             return
         self._ultimo_controllo_uscita = now
-        outcome, current = _session.egress_ancora_valido(
-            self._proxy, self._exit, self._udp_stun_servers)
+        outcome, current = _session.egress_ancora_valido(self._proxy, self._exit)
         if outcome == _session.USCITA_DERIVATA:
             raise _session.ProxyEgressDrifted(
                 "the proxy's exit changed during the session: %s. The "
