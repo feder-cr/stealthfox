@@ -62,8 +62,14 @@
     },
     {
       "cell": "d-h2-authority-of-an-ipv6-literal",
-      "signature": "h2.authority ours=unbracketed expected=bracketed",
+      "signature": "h2.authority.lit6 ours=unbracketed expected=bracketed",
       "why": "Inside HTTP/2 the engine 73 builds the :authority of a CONNECT for an IPv6 literal without brackets (Http2StreamTunnel.cpp:309-312 of Firefox 159: GetOrigin() + \":\" + port), where RFC 3986 section 3.2.2 writes an IPv6 literal as [address]:port; a proxy that parses the authority answers 400.",
+      "closes": "74: E2"
+    },
+    {
+      "cell": "d-h2-authority-of-an-ipv6-literal",
+      "signature": "h2.authority.v6only ours=name expected=bracketed",
+      "why": "Through an HTTPS proxy that takes CONNECT inside HTTP/2 the engine 73 puts the name of a destination that resolves only to IPv6 in the :authority (the name goes to the proxy, which resolves it); the browser must resolve the name itself and send [address]:port, as RFC 3986 section 3.2.2 writes an IPv6 literal.",
       "closes": "74: E2"
     },
     {

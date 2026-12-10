@@ -953,8 +953,10 @@ def test_the_case_of_the_preconnect_and_of_the_diagnosis_are_ones_the_executor_r
     assert m.build_case(cell, fake_ports(), "ca.pem", "g.mmdb")["site_port"] == SITE_PORT, "the executor of this module reads the port from the file"
     for diagnosis in m.PROXY_DIAGNOSES:
         ours = cells.parse_case(m.build_case(diagnosis.cell, fake_ports(), "ca.pem", "g.mmdb"), "ours")
-        assert ours["destinations"] == ["lit6"] and ours["road"]["kind"] == "https"
-        assert cells.parse_case(m.build_reference_case(diagnosis.reference, fake_ports(), "ca.pem"), "retail")["destinations"] == ["lit6"]
+        assert ours["destinations"] == ["lit6", "v6only"] and ours["road"]["kind"] == "https" and ours["h3_visits"] == 0
+        retail_case = cells.parse_case(m.build_reference_case(diagnosis.reference, fake_ports(), "ca.pem"), "retail")
+        assert retail_case["destinations"] == ["lit6", "v6only"] and retail_case["h3_visits"] == 0
+        assert m.run_visits(diagnosis.workload, diagnosis.cell.udp_reference) == 2, "one visit for each destination"
         assert diagnosis.cell.id not in IDS, "a diagnosis is reported, never judged"
 
 
@@ -975,33 +977,63 @@ def h2_record(authority: Optional[str], outcome: str = "ok", status: int = 200) 
 
 
 LIT6 = str(lab.SITE6)
-H2_SIGNATURE = "h2.authority ours=unbracketed expected=bracketed"
+V6ONLY = lab.NAMES["v6only"]
+LIT6_UNBRACKETED = "h2.authority.lit6 ours=unbracketed expected=bracketed"
+V6ONLY_NAME = "h2.authority.v6only ours=name expected=bracketed"
+H2_SIGNATURE = LIT6_UNBRACKETED
+UNMEASURED_LIT6, UNMEASURED_V6ONLY = "h2.authority.lit6 ours=unmeasured expected=bracketed", "h2.authority.v6only ours=unmeasured expected=bracketed"
 
 
-@pytest.mark.parametrize("log, signature", [
-    ([h2_record("[%s]:%d" % (LIT6, SITE_PORT))], None),
-    ([h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400)], H2_SIGNATURE),
-    ([h2_record("dual.test:%d" % SITE_PORT)], "h2.authority ours=other expected=bracketed"),
-    ([h2_record("[%s]:%d" % (LIT6, SITE_PORT + 1))], "h2.authority ours=unmeasured expected=bracketed"),
-    ([h2_record(None, "refused_outside_lab", 403)], "h2.authority ours=unmeasured expected=bracketed"),
-    ([{"form": "connect", "target_kind": "lit6", "port": SITE_PORT}], "h2.authority ours=unmeasured expected=bracketed"),
-    ([], "h2.authority ours=unmeasured expected=bracketed"),
-], ids=["bracketed", "unbracketed", "a name", "another port", "no authority", "no h2 record", "no record"])
-def test_the_raw_authority_of_ours_for_the_ipv6_literal_is_the_bracketed_form_and_an_absent_value_is_red(log, signature):
+def bracketed(address: str = LIT6, port: int = SITE_PORT) -> Dict[str, Any]:
+    return h2_record("[%s]:%d" % (address, port))
+
+
+def bare(address: str = LIT6, port: int = SITE_PORT) -> Dict[str, Any]:
+    return h2_record("%s:%d" % (address, port), "bad_authority", 400)
+
+
+def named(port: int = SITE_PORT) -> Dict[str, Any]:
+    return h2_record("%s:%d" % (V6ONLY, port))
+
+
+@pytest.mark.parametrize("log, signatures", [
+    ([bracketed(), bracketed()], []),
+    ([bare(), named()], [LIT6_UNBRACKETED, V6ONLY_NAME]),
+    ([bracketed(), named()], [V6ONLY_NAME]),
+    ([bare(), bracketed()], [LIT6_UNBRACKETED]),
+    ([bare(), bare()], [LIT6_UNBRACKETED, "h2.authority.v6only ours=unbracketed expected=bracketed"]),
+    ([bracketed(), h2_record("dual.test:%d" % SITE_PORT)], ["h2.authority.v6only ours=other expected=bracketed"]),
+    ([h2_record("dual.test:%d" % SITE_PORT)], ["h2.authority.lit6 ours=other expected=bracketed", "h2.authority.v6only ours=other expected=bracketed"]),
+    ([bracketed()], [UNMEASURED_V6ONLY]),
+    ([named()], [UNMEASURED_LIT6, V6ONLY_NAME]),
+    ([bracketed(port=SITE_PORT + 1), bracketed(port=443)], [UNMEASURED_LIT6, UNMEASURED_V6ONLY]),
+    ([h2_record(None, "refused_outside_lab", 403)], [UNMEASURED_LIT6, UNMEASURED_V6ONLY]),
+    ([{"form": "connect", "target_kind": "lit6", "port": SITE_PORT}], [UNMEASURED_LIT6, UNMEASURED_V6ONLY]),
+    ([], [UNMEASURED_LIT6, UNMEASURED_V6ONLY]),
+], ids=["both bracketed", "73: unbracketed literal and a name", "the literal bracketed and the name not resolved", "the name not visited", "both unbracketed", "another name", "only another name",
+        "no record of the name", "no record of the literal", "other ports", "no authority", "no h2 record", "no record"])
+def test_the_raw_authority_of_ours_is_the_bracketed_form_for_the_literal_and_for_the_name_and_an_absent_value_is_red(log, signatures):
     found = m.check_h2_authority(log, SITE_PORT)
-    assert (found.signature if found else None) == signature
-    assert found is None or found.unmeasured == signature.endswith("ours=unmeasured expected=bracketed")
-    verdict = m.judge([m.CellResult("d-h2-authority-of-an-ipv6-literal", [found] if found else [])], [], {}, ["d-h2-authority-of-an-ipv6-literal"])
-    assert bool(verdict.red) == (signature is not None)
+    assert [d.signature for d in found] == signatures
+    assert [d.unmeasured for d in found] == [sig.endswith("ours=unmeasured expected=bracketed") for sig in signatures]
+    diagnosis = "d-h2-authority-of-an-ipv6-literal"
+    verdict = m.judge([m.CellResult(diagnosis, list(found))], [], {}, [diagnosis])
+    assert len(verdict.red) == len(signatures)
+    assert all("ours=unmeasured" not in sig or any(sig in line and "unmeasured" in line for line in verdict.red) for sig in signatures)
+    declared = [entry(cell=diagnosis, signature=sig) for sig in signatures if "unmeasured" not in sig]
+    assert len(m.judge([m.CellResult(diagnosis, list(found))], declared, {}, [diagnosis]).red) == sum("unmeasured" in sig for sig in signatures)
 
 
-def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_first_record_of_the_literal_decides():
+def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_destinations_are_told_apart_by_the_order_of_the_records():
     expanded = "2001:0db8:0651:0000:0000:0000:0000:0065"
-    assert m.h2_authority_reading([h2_record("[%s]:%d" % (expanded, SITE_PORT))], SITE_PORT) == "bracketed"
-    assert m.h2_authority_reading([h2_record("%s:%d" % (expanded, SITE_PORT))], SITE_PORT) == "unbracketed"
-    both = [h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400), h2_record("[%s]:%d" % (LIT6, SITE_PORT))]
-    assert m.h2_authority_reading(both, SITE_PORT) == "unbracketed" and m.h2_authority_reading(both[::-1], SITE_PORT) == "bracketed"
-    assert m.h2_authority_reading([h2_record("[%s]:%d" % (lab.SITE6, 443))], SITE_PORT) == m.UNMEASURED, "the core's own requests (another port) are not the site's"
+    assert m.h2_authority_readings([bracketed(expanded), bracketed(expanded)], SITE_PORT) == {"lit6": "bracketed", "v6only": "bracketed"}
+    assert m.h2_authority_readings([bare(expanded), named()], SITE_PORT) == {"lit6": "unbracketed", "v6only": "name"}
+    assert m.h2_authority_readings([bare(), bracketed()], SITE_PORT) == {"lit6": "unbracketed", "v6only": "bracketed"}
+    assert m.h2_authority_readings([bracketed(), bare()], SITE_PORT) == {"lit6": "bracketed", "v6only": "unbracketed"}
+    assert m.h2_authority_readings([named(), bare()], SITE_PORT) == {"lit6": "unbracketed", "v6only": "name"}, "the name is told by its own text, wherever it is"
+    assert m.h2_authority_readings([bracketed(lab.SITE6, 443)], SITE_PORT) == {"lit6": m.UNMEASURED, "v6only": m.UNMEASURED}, "the core's own requests (another port) are not the site's"
+    assert m.h2_resolved_address("lit6") == lab.SITE6 == m.h2_resolved_address("v6only"), "the name has only the AAAA record of the lab's zone, the site's address"
+    assert "A" not in lab.ZONE_RECORDS[V6ONLY] and m.WORKLOADS["h2-authority"]["destinations"] == list(m.H2_DESTINATIONS) == ["lit6", "v6only"]
 
 
 def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_verdict():
@@ -1009,15 +1041,18 @@ def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_v
 
     diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
     assert list(inspect.signature(m.judge_diagnosis).parameters) == ["diagnosis", "ours", "ports"], "no retail argument: the retail run is reported and never judged"
-    unbracketed, bracketed = h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400), h2_record("[%s]:%d" % (LIT6, SITE_PORT))
-    ours_bad, ours_good = m.RunData(record(), proxy_log=[unbracketed]), m.RunData(record(), proxy_log=[bracketed])
-    assert [d.signature for d in m.judge_diagnosis(diagnosis, ours_bad, fake_ports()).differences] == [H2_SIGNATURE]
+    unbracketed = bare()
+    ours_bad, ours_good = m.RunData(record(), proxy_log=[unbracketed, named()]), m.RunData(record(), proxy_log=[bracketed(), bracketed()])
+    judged = m.judge_diagnosis(diagnosis, ours_bad, fake_ports())
+    assert [d.signature for d in judged.differences] == [LIT6_UNBRACKETED, V6ONLY_NAME] and judged.readings_ours == {"h2.authority.lit6": "unbracketed", "h2.authority.v6only": "name"}
     assert m.judge_diagnosis(diagnosis, ours_good, fake_ports()).differences == []
     # the report keeps retail's records (``authority_records``); the verdict is made of ours alone: undeclared is red, declared is not
-    assert m.authority_records(m.RunData(record(), proxy_log=[unbracketed, bracketed])) == [{"authority": "%s:%d" % (LIT6, SITE_PORT), "outcome": "bad_authority", "status": 400, "target_kind": None},
+    assert m.authority_records(m.RunData(record(), proxy_log=[unbracketed, bracketed()])) == [{"authority": "%s:%d" % (LIT6, SITE_PORT), "outcome": "bad_authority", "status": 400, "target_kind": None},
                                                                                          {"authority": "[%s]:%d" % (LIT6, SITE_PORT), "outcome": "ok", "status": 200, "target_kind": None}]
     bad = m.judge_diagnosis(diagnosis, ours_bad, fake_ports())
-    assert len(m.judge([bad], [], {}, [diagnosis.id]).red) == 1 and m.judge([bad], [entry(cell=diagnosis.id, signature=H2_SIGNATURE)], {}, [diagnosis.id]).red == []
+    assert len(m.judge([bad], [], {}, [diagnosis.id]).red) == 2
+    assert m.judge([bad], [entry(cell=diagnosis.id, signature=LIT6_UNBRACKETED), entry(cell=diagnosis.id, signature=V6ONLY_NAME)], {}, [diagnosis.id]).red == []
+    assert len(m.judge([bad], [entry(cell=diagnosis.id, signature=LIT6_UNBRACKETED)], {}, [diagnosis.id]).red) == 1, "one entry for each signature"
     assert m.judge([m.judge_diagnosis(diagnosis, ours_good, fake_ports())], [], {}, [diagnosis.id]).red == []
     assert m.control_problems({}, [diagnosis.reference]) != [] and diagnosis.reference not in m.references_of(list(m.cells_catalogue())), "the retail run of the diagnosis is no reference of a cell"
     launched_not = m.judge_diagnosis(diagnosis, m.RunData(record(launch_ok=False)), fake_ports())
@@ -1053,13 +1088,15 @@ def test_the_target_of_the_connect_of_the_preconnect_is_an_address_and_an_absent
     assert [d.signature for d in differences] == ([signature] if signature else [])
 
 
-def test_the_two_signatures_of_the_known_file_are_the_ones_the_two_checks_write_and_the_file_names_the_line_of_74():
+def test_the_signatures_of_the_known_file_are_the_ones_the_checks_write_and_the_file_names_the_line_of_74():
     entries = {(e["cell"], e["signature"]): e for e in m.read_known()["differences"]}
-    for cell_id, signature, found in (("d-h2-authority-of-an-ipv6-literal", H2_SIGNATURE, m.check_h2_authority([h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400)], SITE_PORT)),
-                                      ("preconnect-http-proxy", "connect.target ours=name expected=literal", m.check_connect_target([http_connect("name")], SITE_PORT))):
-        assert found.signature == signature and not any(ch.isdigit() for ch in signature.split("=", 1)[1].split()[0]), "a signature carries no port"
-        assert entries[(cell_id, signature)]["closes"] == "74: E2" and entries[(cell_id, signature)]["why"].strip()
-    assert "Http2StreamTunnel.cpp:309-312" in entries[("d-h2-authority-of-an-ipv6-literal", H2_SIGNATURE)]["why"]
+    h2 = "d-h2-authority-of-an-ipv6-literal"
+    written = [(h2, d.signature) for d in m.check_h2_authority([bare(), named()], SITE_PORT)] + [("preconnect-http-proxy", m.check_connect_target([http_connect("name")], SITE_PORT).signature)]
+    assert written == [(h2, LIT6_UNBRACKETED), (h2, V6ONLY_NAME), ("preconnect-http-proxy", "connect.target ours=name expected=literal")]
+    for key in written:
+        assert not any(ch.isdigit() for ch in key[1].split("=", 1)[1].split()[0]), "a signature carries no port"
+        assert entries[key]["closes"] == "74: E2" and entries[key]["why"].strip(), key
+    assert "Http2StreamTunnel.cpp:309-312" in entries[(h2, LIT6_UNBRACKETED)]["why"] and "name" in entries[(h2, V6ONLY_NAME)]["why"]
 
 
 def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_rest_is_red():

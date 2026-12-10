@@ -15,7 +15,7 @@ THE CASES (``cells_catalogue``). Each cell is run by OURS in a network of the la
 
 WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
 and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the role is what a page can tell: ``mdns``, ``private``, ``public``), and the checks beside them: ``declaration.v6``, ``atyp.family``, ``doh.types``,
-``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``, ``connect.target`` (the preconnect cell: the target of the CONNECT is an address, not a name), ``h2.authority`` (the diagnosis: the raw ``:authority`` is ``[address]:port``). An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
+``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``, ``connect.target`` (the preconnect cell: the target of the CONNECT is an address, not a name), ``h2.authority.<dest>`` (the diagnosis: the raw ``:authority`` is ``[address]:port`` for the IPv6 literal and for a name that resolves only to IPv6). An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
 address, a page cannot tell and neither does this). A value that was not measured is a failure, never an agreement.
 
 THE VISITS. A destination gets the extra visits that look for HTTP/3 (``H3_VISITS``, and one QUIC wait after the first visit) only where UDP reaches the site (``quic_road``: the network of the UDP reference carries UDP and has
@@ -70,6 +70,8 @@ WHERE_PX, WHERE_CTX = "px", lab.CONTEXT_PROXY
 EXECUTOR_CELLS, EXECUTOR_PLAIN, EXECUTOR_CONTEXT, EXECUTOR_PRECONNECT = "cells", "plain", "context-session", "preconnect"
 #: The visit that ends the preconnect cell (the fence), a number no visit of the cells has: the executor waits for its request in the site's record, an event, never a time.
 FENCE_VISIT = 99
+#: The destinations the HTTP/2 proxy diagnosis visits, in this order: the IPv6 literal of the site, and the name that only has an AAAA record.
+H2_DESTINATIONS = ("lit6", "v6only")
 HAPPY_EYEBALLS = (("network.http.happy_eyeballs_enabled", True),)
 FIRST_COMPARED = ("tcp", "h3")
 
@@ -215,6 +217,8 @@ WORKLOADS: Dict[str, Dict[str, Any]] = {
     "hint": {"destinations": [cells.HINT_DESTINATION], "h3_visits": H3_VISITS, "session": False, "webrtc": None},
     "dual-only": {"destinations": ["dual"], "h3_visits": 0, "session": False, "webrtc": None},
     "lit6": {"destinations": ["lit6"], "h3_visits": 0, "session": False, "webrtc": None},
+    #: The diagnosis of the HTTP/2 proxy: the IPv6 literal of the site first, then the name that resolves only to IPv6, one visit each (the order is the one the proxy's record is read in, ``h2_authority_readings``).
+    "h2-authority": {"destinations": list(H2_DESTINATIONS), "h3_visits": 0, "session": False, "webrtc": None},
     #: The preconnect cell: the executor of this module loads the page and the fence; the cell reads the site's record.
     "preconnect": {"destinations": [], "reads": [], "h3_visits": 0, "session": False, "webrtc": None},
     #: E2: the visit is made by the executor of this module (plain HTTP at the lab's plain echo), so the case names none and the cell READS the dual name.
@@ -364,9 +368,9 @@ class ProxyDiagnosis:
         return Reference(self.net, self.workload, road=self.road)
 
 
-#: D<n>: the HTTPS proxy that takes CONNECT inside HTTP/2 is asked, by ours and by retail, for the IPv6 literal of the site. The raw ``:authority`` of ours must be ``[address]:port`` (RFC 3986 section 3.2.2;
-#: ``check_h2_authority``); the one of retail is reported, never judged (it is the case of a defect of Mozilla's).
-PROXY_DIAGNOSES: Tuple[ProxyDiagnosis, ...] = (ProxyDiagnosis("d-h2-authority-of-an-ipv6-literal", "clipx", H2_ROAD, "lit6"),)
+#: D<n>: the HTTPS proxy that takes CONNECT inside HTTP/2 is asked, by ours and by retail, for the IPv6 literal of the site and for a name that resolves only to IPv6. The raw ``:authority`` of ours must be
+#: ``[address]:port`` for both (RFC 3986 section 3.2.2; ``check_h2_authority``: the address is the one the browser resolved); the one of retail is reported, never judged (it is the case of a defect of Mozilla's).
+PROXY_DIAGNOSES: Tuple[ProxyDiagnosis, ...] = (ProxyDiagnosis("d-h2-authority-of-an-ipv6-literal", "clipx", H2_ROAD, "h2-authority"),)
 
 
 #: Reported, never judged: retail with the IPv6 of its resolver off and Happy Eyeballs on, towards the hint site in the dual-stack home (does stock make the same QUIC escape?).
@@ -996,7 +1000,7 @@ def authority_records(run: RunData) -> List[Dict[str, Any]]:
 
 
 H2_COLUMN = "h2.authority"
-BRACKETED, UNBRACKETED, OTHER_FORM = "bracketed", "unbracketed", "other"
+BRACKETED, UNBRACKETED, NAME_FORM, OTHER_FORM = "bracketed", "unbracketed", "name", "other"
 
 
 def _authority_form(raw: Any, address: str, port: int) -> Optional[str]:
@@ -1013,38 +1017,53 @@ def _authority_form(raw: Any, address: str, port: int) -> Optional[str]:
     return (BRACKETED if bracketed else UNBRACKETED) if found == ipaddress.ip_address(address) else None
 
 
-def h2_authority_reading(proxy_log: Sequence[Dict[str, Any]], site_port: int, address: str = lab.SITE6) -> str:
-    """The form of the raw ``:authority`` the HTTP/2 proxy recorded for the first CONNECT to the site's port: ``bracketed``, ``unbracketed``, ``other`` (an authority at that port that is not ``address`` in
-    either form), or unmeasured when the proxy recorded no CONNECT at that port."""
-    at_port = [r.get("authority") for r in proxy_log if r.get("form") == "h2" and isinstance(r.get("authority"), str) and r["authority"].endswith(":%d" % site_port)]
-    for raw in at_port:
-        form = _authority_form(raw, address, site_port)
-        if form is not None:
-            return form
-    return OTHER_FORM if at_port else UNMEASURED
+def h2_resolved_address(destination: str) -> str:
+    """The IPv6 address the browser reaches ``destination`` at: the literal itself, or the AAAA record of the lab's zone for the name."""
+    if destination == "lit6":
+        return lab.SITE6
+    return lab.ZONE_RECORDS[lab.NAMES[destination]]["AAAA"][0]
 
 
-def check_h2_authority(proxy_log: Sequence[Dict[str, Any]], site_port: int, address: str = lab.SITE6) -> Optional[Difference]:
-    """The raw ``:authority`` of the CONNECT inside HTTP/2 that ours sent for the IPv6 literal of the site is in the IP-literal form with brackets, ``[address]:port`` (RFC 3986 section 3.2.2). The proxy
-    records the value as it arrived and never corrects it. A value that was not recorded is unmeasured (red), never an agreement. Only the run of ours is read: retail's is reported, never judged."""
-    reading = h2_authority_reading(proxy_log, site_port, address)
-    if reading == BRACKETED:
-        return None
-    if reading == UNMEASURED:
-        return _unmeasured(H2_COLUMN, BRACKETED)
-    return Difference(H2_COLUMN, "%s ours=%s expected=%s" % (H2_COLUMN, reading, BRACKETED))
+def h2_authority_readings(proxy_log: Sequence[Dict[str, Any]], site_port: int) -> Dict[str, str]:
+    """The form of the raw ``:authority`` the HTTP/2 proxy recorded for each destination of ``H2_DESTINATIONS``, read from its CONNECTs to the site's port in the order they arrived (the visits are made in the
+    order of ``H2_DESTINATIONS``): ``bracketed``, ``unbracketed``, ``name`` (the name of the destination instead of an address), ``other`` (an authority at that port that is neither), or unmeasured.
+    The literal takes the first record that holds an address; the name takes a record that holds its own name, or else the second record that holds an address."""
+    name = lab.NAMES["v6only"]
+    forms: List[str] = []
+    for raw in (r.get("authority") for r in proxy_log if r.get("form") == "h2"):
+        if not isinstance(raw, str) or not raw.endswith(":%d" % site_port):
+            continue
+        forms.append(_authority_form(raw, h2_resolved_address("lit6"), site_port) or (NAME_FORM if raw == "%s:%d" % (name, site_port) else OTHER_FORM))
+    addresses = [f for f in forms if f in (BRACKETED, UNBRACKETED)]
+    others = OTHER_FORM if OTHER_FORM in forms else UNMEASURED
+    lit6 = addresses[0] if addresses else others
+    v6only = NAME_FORM if NAME_FORM in forms else addresses[1] if len(addresses) > 1 else others
+    return {"lit6": lit6, "v6only": v6only}
+
+
+def check_h2_authority(proxy_log: Sequence[Dict[str, Any]], site_port: int) -> List[Difference]:
+    """For each destination of ``H2_DESTINATIONS`` the raw ``:authority`` of the CONNECT inside HTTP/2 that ours sent is in the IP-literal form with brackets, ``[address]:port`` (RFC 3986 section 3.2.2), the
+    address being the one the browser resolved. The proxy records the value as it arrived and never corrects it. A value that was not recorded is unmeasured (red), never an agreement. Only the run of
+    ours is read: retail's is reported, never judged."""
+    out: List[Difference] = []
+    for destination, reading in h2_authority_readings(proxy_log, site_port).items():
+        column = "%s.%s" % (H2_COLUMN, destination)
+        if reading == UNMEASURED:
+            out.append(_unmeasured(column, BRACKETED))
+        elif reading != BRACKETED:
+            out.append(Difference(column, "%s ours=%s expected=%s" % (column, reading, BRACKETED)))
+    return out
 
 
 def judge_diagnosis(diagnosis: ProxyDiagnosis, ours: RunData, ports: Ports) -> CellResult:
-    """The difference of ours in a proxy diagnosis against what the RFC says (``check_h2_authority``). There is no retail argument: the run of retail is reported by the report and never reaches the verdict."""
+    """The differences of ours in a proxy diagnosis against what the RFC says (``check_h2_authority``). There is no retail argument: the run of retail is reported by the report and never reaches the verdict."""
     result = CellResult(diagnosis.id, [])
     launch = ours.record.get("launch") or {}
     if not launch.get("ok"):
         result.differences.append(Difference("launch", "launch ours=failed:%s expected=ok" % ((launch.get("error") or {}).get("class") or "unknown")))
         return result
-    found = check_h2_authority(ours.proxy_log, ports.site)
-    result.differences += [found] if found is not None else []
-    result.readings_ours = {H2_COLUMN: h2_authority_reading(ours.proxy_log, ports.site)}
+    result.differences += check_h2_authority(ours.proxy_log, ports.site)
+    result.readings_ours = {"%s.%s" % (H2_COLUMN, d): reading for d, reading in h2_authority_readings(ours.proxy_log, ports.site).items()}
     return result
 
 
