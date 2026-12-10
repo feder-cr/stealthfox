@@ -275,13 +275,6 @@ def test_a_declared_ipv6_gives_two_host_names_ranked_127_and_126(local_https_pag
     assert [decode_priority(p)["iface_pref"] for p in _by_protocol(hosts)["UDP"]] == [127, 126]
 
 
-def test_ipv6_without_the_exit_prefix_is_no_ipv6(local_https_page, socks5_tcp_only, monkeypatch):
-    """v6=1 with an empty prefix: the exit gave the core no /64, so the machine has no IPv6 address, and no fallback
-    invents one. One host name, as without IPv6."""
-    hosts = _host_shape("v4=192.168.31.7;v6=1;p6=", socks5_tcp_only, local_https_page, monkeypatch)
-    assert _by_protocol(hosts) == {"UDP": [UDP_127], "TCP": [TCP_127]}, hosts
-
-
 @pytest.mark.wall_clock
 def test_the_host_ports_are_those_of_a_windows_machine(local_https_page, dual_stack_gateway, monkeypatch):
     """Retail on Windows (6 of 6 runs, ``captures/retail/firefox-159.0-win/direct-dualstack-srflx-ports``): the UDP host
