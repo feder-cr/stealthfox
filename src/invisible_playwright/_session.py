@@ -49,7 +49,7 @@ TRUE_HEADLESS_ENV = "INVPW_TRUE_HEADLESS"
 
 def udp_stun_list(servers: Optional[Any]) -> Optional[list]:
     """The `udp_stun_servers=` of a launch, validated by the core ("ip:port" for an IPv4 literal, "[ipv6]:port" for an IPv6 one; a name or a bad port
-    raises ValueError naming the parameter) and normalised to "ip:port" strings; None for the two public defaults."""
+    raises ValueError naming the parameter) and normalised to "ip:port" or "[ipv6]:port" strings; None for the defaults of the core (DEFAULT_STUN_SERVERS)."""
     if servers is None:
         return None
     from invisible_core._udp_exit import server_text, stun_servers
@@ -469,7 +469,7 @@ class CommonLaunch:
     _geolocation: Optional[Dict[str, float]] = None
 
     #: Where this session measures a SOCKS5 proxy's UDP exit from: the ``udp_stun_servers=`` of the launch, as
-    #: "ip:port" strings (validated by the core), or None for the two public defaults. Kept on the session so the
+    #: "ip:port" or "[ipv6]:port" strings (validated by the core), or None for the defaults of the core (DEFAULT_STUN_SERVERS). Kept on the session so the
     #: launch geo step and the browser's later context proxies use the same list.
     _udp_stun_servers: Optional[list] = None
 

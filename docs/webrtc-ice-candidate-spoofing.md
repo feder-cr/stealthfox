@@ -189,7 +189,7 @@ drops UDP.
 
 There is no option that forces UDP on, declares a public IP, rewrites a candidate or
 disables WebRTC; the result of the measurement cannot be overridden. The only knob is
-which STUN servers the measurement uses, as IP literals, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6 (two public ones by default):
+which STUN servers the measurement uses, as IP literals, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6 (the core ships its own defaults):
 
 ```python
 from invisible_playwright import InvisiblePlaywright

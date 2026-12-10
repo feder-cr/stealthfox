@@ -1005,7 +1005,7 @@ _EXPECTED_SIGNATURE = [
     # before the first window is built, so it has to be said at construction.
     ("show_cursor", inspect.Parameter.KEYWORD_ONLY),
     # Added 2026-11-11 on the owner's order, by name: where a SOCKS5 proxy's UDP exit is measured from ("ip:port"
-    # for IPv4, "[ipv6]:port" for IPv6; None = the two public defaults). A parameter of the Python launch, kept on the session so the
+    # for IPv4, "[ipv6]:port" for IPv6; None = the defaults of the core, DEFAULT_STUN_SERVERS). A parameter of the Python launch, kept on the session so the
     # launch and every later context proxy use the same list; it is not a browser declaration and reaches neither
     # its environment, argv, prefs nor pipe. Both entry points get it.
     ("udp_stun_servers", inspect.Parameter.KEYWORD_ONLY),

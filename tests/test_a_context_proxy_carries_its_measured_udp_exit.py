@@ -11,7 +11,7 @@ candidate. The caller never declares it: a ``udp`` key in the dict of a proxy is
 gateway is the fake of ``_socks_servers`` (a SOCKS5 server with a UDP relay and a STUN server only the relay reaches).
 
 THE STUN SERVERS ARE A PARAMETER OF THE LAUNCH: ``InvisiblePlaywright(..., udp_stun_servers=[...])`` and
-``launch_server(..., udp_stun_servers=[...])`` ("ip:port" for IPv4, "[ipv6]:port" for IPv6; None = the two public defaults). The session
+``launch_server(..., udp_stun_servers=[...])`` ("ip:port" for IPv4, "[ipv6]:port" for IPv6; None = the defaults of the core, DEFAULT_STUN_SERVERS). The session
 keeps the list, the launch's geo step and every later context proxy use it, and none of it reaches the browser: not its
 environment, argv, prefs or pipe.
 """

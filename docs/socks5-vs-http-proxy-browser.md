@@ -189,8 +189,8 @@ own SOCKS5 proxy gets its own server-reflexive candidate.
 
 HTTP/3 follows the same road: over the relay when the proxy carries coherent UDP,
 otherwise the browser falls back to HTTP/2. The only knob is which STUN servers the
-measurement uses (IP literals, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6, used by the Python process only; two public ones by
-default):
+measurement uses (IP literals, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6, used by the Python process only; the core ships its
+own defaults):
 
 ```python
 from invisible_playwright import InvisiblePlaywright

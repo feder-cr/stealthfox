@@ -182,7 +182,7 @@ that brings its own SOCKS5 proxy, it opens a SOCKS5 UDP ASSOCIATE, sends a STUN 
 request through the relay and compares the address the STUN server saw with the proxy's
 TCP exit. Only if a reply comes back and the two addresses are equal does the browser
 send WebRTC's UDP through the relay; anything else is treated as a router that drops
-UDP. No option forces UDP on. The measurement uses two public STUN servers by default;
+UDP. No option forces UDP on. The measurement uses the STUN servers that the core ships as its defaults;
 to choose them, pass IP literals (`"ip:port"` for IPv4, `"[ipv6]:port"` for IPv6), for example
 `udp_stun_servers=["192.0.2.10:3478"]`, to `InvisiblePlaywright`. Each context uses its own proxy for WebRTC, so a context with
 its own SOCKS5 proxy gets its own `srflx`.

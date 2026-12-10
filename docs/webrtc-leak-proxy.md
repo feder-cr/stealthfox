@@ -261,7 +261,7 @@ A few more details that hold in every proxied session:
   `browser.new_context(proxy=...)` and its own SOCKS5 proxy gets its own `srflx`.
 - The STUN servers used for the measurement can be chosen with
   `udp_stun_servers=["192.0.2.10:3478"]` on the constructor (IP literals only: `"ip:port"` for IPv4, `"[ipv6]:port"` for IPv6); by
-  default two public ones are used. They are used by the Python process only.
+  default the ones the core ships are used. They are used by the Python process only.
 - The names of STUN/TURN servers in `iceServers` are resolved by the browser over
   DNS-over-HTTPS through the proxy of that context, never by the machine's resolver.
   Without a proxy the system resolver is used, as in retail Firefox.

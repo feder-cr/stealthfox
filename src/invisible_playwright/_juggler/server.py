@@ -5822,7 +5822,7 @@ class BrowserDispatcher(Dispatcher):
             except Exception:
                 pass
         #: Where this session measures a proxy's UDP exit from (the launch's `udp_stun_servers`, "ip:port" or "[ipv6]:port"
-        #: strings; None = the two public defaults): the launch and every context proxy use the same list.
+        #: strings; None = the defaults of the core, DEFAULT_STUN_SERVERS): the launch and every context proxy use the same list.
         self.udp_stun_servers = udp_stun_servers
         #: The final UDP verdicts this served browser has measured, per proxy endpoint (the core's `UdpExitCache`, kept the way
         #: the core's own `Browser` keeps one): the first context given an endpoint waits for its measurement, the later ones
