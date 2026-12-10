@@ -26,13 +26,13 @@
     },
     {
       "cell": "e1-permission",
-      "signature": "webrtc.relation +host6=other -host6=public",
+      "signature": "webrtc.relation.host +host6=other -host6=public",
       "why": "With the microphone permission on the dual-stack home, ours builds the IPv6 host candidate from the declared prefix and a random identifier, so it is not the public IPv6 address of the machine; retail shows its public IPv6 address as the host candidate, the address a page compares with the one a STUN server reports (and no IPv6 server-reflexive candidate, because nICEr prunes it).",
       "closes": "74: E1"
     },
     {
       "cell": "e1e-permission-no-udp",
-      "signature": "webrtc.relation +host6=none -host6=public",
+      "signature": "webrtc.relation.host +host6=none -host6=public",
       "why": "With the permission, on an exit that has IPv6 and carries no UDP, retail still shows its public IPv6 address as a host candidate (a host candidate needs no packet); ours shows none.",
       "closes": "74: E1"
     },

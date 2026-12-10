@@ -414,6 +414,7 @@ def test_the_family_of_tcp_and_of_quic_are_read_apart_and_together():
     assert m.readings(record([visit("h3hint", 6, "h2"), visit("h3hint", 6, "h3", n=2)]), sync=True)["h3.sync.h3hint"] == "same"
     assert m.readings(record([visit("h3hint", 6, "h2")]), sync=True)["h3.sync.h3hint"] == "no-h3"
     assert m.slot_of("h3.sync.h3hint") == m.UDP and m.slot_of("webrtc.reflexive") == m.UDP and m.slot_of("tcp.dual") == m.FAMILY and m.slot_of("webrtc.host") == m.FAMILY
+    assert m.slot_of("webrtc.relation.srflx") == m.UDP and m.slot_of("webrtc.relation.host") == m.FAMILY, "the server-reflexive relation travels over UDP, the host relation is the machine's"
 
 
 def test_what_a_page_can_tell_of_a_candidate_is_its_type_family_and_the_kind_of_address():
@@ -421,8 +422,8 @@ def test_what_a_page_can_tell_of_a_candidate_is_its_type_family_and_the_kind_of_
     got = m.webrtc_columns(webrtc([candidate("host", None, "mdns"), candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")],
                                   [{"family": 4, "protocol": "udp", "matches_host": False}], consecutive=True))
     assert got == {"webrtc.host": "host/udp/-/mdns|host/udp/-/mdns|rel:ports_consecutive=True", "webrtc.reflexive": "rel:srflx/4/udp/matches_host=False|srflx/udp/4/public",
-                   "webrtc.relation": "host4=none|host6=none|srflx4=yes|srflx6=no"}
-    assert m.webrtc_columns(None) == {} and m.webrtc_columns(webrtc(gathering="gathering")) == {"webrtc.host": m.UNMEASURED, "webrtc.reflexive": m.UNMEASURED, "webrtc.relation": m.UNMEASURED}
+                   "webrtc.relation.host": "host4=none|host6=none", "webrtc.relation.srflx": "srflx4=yes|srflx6=no"}
+    assert m.webrtc_columns(None) == {} and m.webrtc_columns(webrtc(gathering="gathering")) == {"webrtc.host": m.UNMEASURED, "webrtc.reflexive": m.UNMEASURED, "webrtc.relation.host": m.UNMEASURED, "webrtc.relation.srflx": m.UNMEASURED}
     assert m.webrtc_columns(webrtc())["webrtc.reflexive"] == "none"
 
 
@@ -465,7 +466,7 @@ def test_e1_with_the_permission_is_one_extra_reflexive_candidate_over_ipv6():
     ours = record(rtc=webrtc([candidate("host", 4, "private"), candidate("host", 6, "other"), candidate("srflx", 4, "rt46.wan4"), candidate("srflx", 6, "cli46.lan6")],
                              [{"family": 4, "protocol": "udp", "matches_host": False}, {"family": 6, "protocol": "udp", "matches_host": False}]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
-    assert [d.signature for d in differences] == ["webrtc.reflexive +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public", "webrtc.relation +host6=other -host6=public -srflx6=no +srflx6=yes"]
+    assert [d.signature for d in differences] == ["webrtc.reflexive +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public", "webrtc.relation.host +host6=other -host6=public", "webrtc.relation.srflx -srflx6=no +srflx6=yes"]
 
 
 def test_a_host_candidate_at_another_address_is_seen_by_the_relation_when_the_shape_is_the_same():
@@ -474,25 +475,28 @@ def test_a_host_candidate_at_another_address_is_seen_by_the_relation_when_the_sh
     ours = record(rtc=webrtc([candidate("host", 4, "private"), candidate("host", 6, "other"), candidate("srflx", 4, "rt46.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
     got_ours, got_retail = m.readings(ours, dests=[]), m.readings(retail, dests=[])
     assert got_ours["webrtc.host"] == got_retail["webrtc.host"] and got_ours["webrtc.reflexive"] == got_retail["webrtc.reflexive"], "the shape of the candidates agrees"
-    assert got_retail["webrtc.relation"] == "host4=other|host6=public|srflx4=yes|srflx6=no" and got_ours["webrtc.relation"] == "host4=other|host6=other|srflx4=yes|srflx6=no"
+    assert (got_retail["webrtc.relation.host"], got_retail["webrtc.relation.srflx"]) == ("host4=other|host6=public", "srflx4=yes|srflx6=no")
+    assert (got_ours["webrtc.relation.host"], got_ours["webrtc.relation.srflx"]) == ("host4=other|host6=other", "srflx4=yes|srflx6=no")
     differences, _ = m.compare(got_ours, got_retail, got_retail)
-    assert [d.signature for d in differences] == ["webrtc.relation +host6=other -host6=public"]
+    assert [d.signature for d in differences] == ["webrtc.relation.host +host6=other -host6=public"]
     assert m.compare(got_retail, got_retail, got_retail) == ([], []), "the public host and no IPv6 server-reflexive candidate agree with retail"
 
 
 def test_the_relation_has_no_port_and_no_address_and_a_record_without_it_is_unmeasured():
-    got = m.webrtc_columns(webrtc([candidate("host", 6, "cli46.lan6"), candidate("srflx", 6, "cli46.lan6")]))["webrtc.relation"]
+    columns = m.webrtc_columns(webrtc([candidate("host", 6, "cli46.lan6"), candidate("srflx", 6, "cli46.lan6")]))
+    got = columns["webrtc.relation.host"] + "|" + columns["webrtc.relation.srflx"]
     assert got == "host4=none|host6=public|srflx4=no|srflx6=yes" and not any(ch.isdigit() for ch in got.replace("host4", "").replace("host6", "").replace("srflx4", "").replace("srflx6", ""))
     old = webrtc([candidate("host", 6, "cli46.lan6")])
     old["relations"] = {"srflx_matches_host": [], "host_udp_ports_consecutive": None}
-    assert m.webrtc_columns(old)["webrtc.relation"] == m.UNMEASURED, "a record that does not carry the relations is not an agreement"
+    unmeasured = m.webrtc_columns(old)
+    assert unmeasured["webrtc.relation.host"] == unmeasured["webrtc.relation.srflx"] == m.UNMEASURED, "a record that does not carry the relations is not an agreement"
 
 
 def test_e1e_with_no_udp_is_the_missing_ipv6_host_candidate():
     retail = record(rtc=webrtc([candidate("host", 4, "cli46u.lan4"), candidate("host", 6, "cli46u.lan6")]))
     ours = record(rtc=webrtc([candidate("host", 4, "private")]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
-    assert [d.signature for d in differences] == ["webrtc.host -host/udp/6/public", "webrtc.relation +host6=none -host6=public"]
+    assert [d.signature for d in differences] == ["webrtc.host -host/udp/6/public", "webrtc.relation.host +host6=none -host6=public"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the checks beside the columns
@@ -1026,7 +1030,7 @@ def test_the_strict_socks5_relay_is_read_like_socks5_both_and_its_ice_must_succe
     retail = record(rtc=webrtc([candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
     ours = record(rtc=webrtc([candidate("host", None, "mdns")]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))
-    assert [d.column for d in differences] == ["webrtc.reflexive", "webrtc.relation"]
+    assert [d.column for d in differences] == ["webrtc.reflexive", "webrtc.relation.srflx"]
 
 
 def fenced(*pre: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1217,7 +1221,7 @@ def test_the_signatures_of_the_known_file_are_the_ones_the_checks_write_and_the_
 
 
 def test_the_declared_differences_of_e1_are_the_ones_the_relation_writes_and_say_the_fact():
-    entries = {e["cell"]: e for e in m.read_known()["differences"] if e["signature"].startswith("webrtc.relation")}
+    entries = {e["cell"]: e for e in m.read_known()["differences"] if e["signature"].startswith("webrtc.relation.host")}
     retail = webrtc([candidate("host", 4, "cli46.lan4"), candidate("host", 6, "cli46.lan6")])
     with_host = webrtc([candidate("host", 4, "private"), candidate("host", 6, "other")])
     no_host_6 = webrtc([candidate("host", 4, "private")])
@@ -1227,7 +1231,7 @@ def test_the_declared_differences_of_e1_are_the_ones_the_relation_writes_and_say
         assert entries[cell_id]["signature"] in [d.signature for d in differences], cell_id
         assert entries[cell_id]["closes"] == "74: E1" and entries[cell_id]["why"].strip()
     assert set(entries) == {"e1-permission", "e1e-permission-no-udp"}
-    assert entries["e1-permission"]["signature"] == "webrtc.relation +host6=other -host6=public" and entries["e1e-permission-no-udp"]["signature"] == "webrtc.relation +host6=none -host6=public"
+    assert entries["e1-permission"]["signature"] == "webrtc.relation.host +host6=other -host6=public" and entries["e1e-permission-no-udp"]["signature"] == "webrtc.relation.host +host6=none -host6=public"
 
 
 def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_rest_is_red():
@@ -1336,3 +1340,23 @@ def test_the_dns_names_are_in_the_readings_of_ours_and_the_report_and_never_in_t
                               "cells": {"direct-cli46": {"references": [], "status": "same", "rows": [], "readings_ours": loud.readings_ours, "readings_retail": {}, "declared_v6": 1}}})
     assert "Names our browser asked the lab's DNS (reported, never judged)" in text and "| direct-cli46 | dual.test:A+AAAA+HTTPS | PTR:1 |" in text
     assert m.RunData(standard_record()).dns_log == [], "a run that has no record of the DNS has no query"
+
+
+def test_a_road_with_no_udp_is_not_judged_on_the_srflx_relation_against_a_reference_that_has_udp():
+    """The relation of the server-reflexive candidates is read against the reference of the UDP: on a road with no UDP (the reference of the UDP is cli46u) ours and retail both have no server-reflexive
+    candidate, while the reference of the families (cli4, which carries UDP) has one. Read against that one, the column said ``+srflx4=no -srflx4=yes`` for a road that is its own reference."""
+    udp_less = record(rtc=webrtc([candidate("host", None, "mdns")]))
+    with_udp = record(rtc=webrtc([candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
+    ours, family_ref, udp_ref = (m.readings(r, dests=[]) for r in (udp_less, with_udp, udp_less))
+    assert m.compare(ours, family_ref, udp_ref) == ([], []), "the road agrees with the reference that carries what the road carries"
+    assert [d.signature for d in m.compare(ours, family_ref, family_ref)[0]] == ["webrtc.reflexive +none -rel:srflx/4/udp/matches_host=False -srflx/udp/4/public", "webrtc.relation.srflx +srflx4=no -srflx4=yes"]
+
+
+def test_the_host_relation_is_read_against_the_reference_of_the_families_and_the_srflx_one_against_the_udp_one():
+    host_other, host_public = record(rtc=webrtc([candidate("host", 6, "other")])), record(rtc=webrtc([candidate("host", 6, "cli46.lan6")]))
+    ours, same, different = (m.readings(r, dests=[]) for r in (host_other, host_other, host_public))
+    assert [d.signature for d in m.compare(ours, same, different)[0]] == [], "the reference of the UDP does not judge the host candidates"
+    assert [d.signature for d in m.compare(ours, different, same)[0]] == ["webrtc.relation.host +host6=other -host6=public"], "the reference of the families does"
+    no_srflx, srflx = (m.readings(record(rtc=webrtc([candidate("host", 6, "other")] + extra)), dests=[]) for extra in ([], [candidate("srflx", 6, "px.wan6")]))
+    assert [d.column for d in m.compare(no_srflx, no_srflx, srflx)[0]] == ["webrtc.reflexive", "webrtc.relation.srflx"], "the reference of the UDP judges the server-reflexive candidates"
+    assert m.compare(no_srflx, srflx, no_srflx)[0] == [], "the reference of the families does not"
