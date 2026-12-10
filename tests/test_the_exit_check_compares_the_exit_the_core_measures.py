@@ -193,7 +193,7 @@ def test_the_check_opens_no_udp_association_at_the_proxy_and_the_launch_still_do
 
     with coherent() as gateway:
         monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
-        launched = _geo.measure_exit(gateway.proxy, _udp_exit.stun_servers(measure_servers(gateway)), timeout=3, budget=6)
+        launched = _geo.measure_exit(gateway.proxy, _udp_exit.stun_servers(measure_servers(gateway)))
         assert gateway.associates >= 1 and launched.udp_verdict == "coherent", (
             "the measurement of the launch sent %d UDP ASSOCIATE and read %r: the control of this test, that the relay is measured at launch"
             % (gateway.associates, launched.udp_verdict))
