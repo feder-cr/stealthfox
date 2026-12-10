@@ -209,8 +209,8 @@ def test_op_launch_reads_the_list_before_the_prefs_are_cleaned_and_writes_a_prof
     source = inspect.getsource(server.BrowserTypeDispatcher.op_launch)
     assert source.index("session_udp_stun_servers(launch_prefs)") < source.index("take_session_motion(launch_prefs)")
     assert source.index("take_session_motion(launch_prefs)") < source.index("write_user_js(")
-    assert source.index("session_udp_exit(launch_prefs)") < source.index("take_session_motion(launch_prefs)")
-    assert "launch_proxy_command(params[\"proxy\"], udp_exit=udp_exit)" in source
+    assert source.index("session_exit(launch_prefs)") < source.index("take_session_motion(launch_prefs)")
+    assert "udp_exit=launch_exit.udp_verdict if launch_exit is not None else None" in source
     assert "parse_proxy(params[\"proxy\"]).as_engine_command()" not in source
 
 
@@ -268,11 +268,11 @@ def test_a_hand_made_launch_proxy_cannot_claim_a_coherent_udp():
     assert command["udp"] == "no", "the verdict handed over is what is declared, not what the proxy dict claims"
 
 
-# the verdict travels in the prefs: the core keeps none ---------------------------------------------------------
+# the exit travels in the prefs, whole: the core keeps none ---------------------------------------------------------
 def test_the_verdict_of_the_geo_step_reaches_the_server_in_the_prefs_and_is_declared_at_launch():
     from invisible_core import decide_session_locale
     from invisible_playwright import InvisiblePlaywright
-    from invisible_playwright._juggler.server import UDP_EXIT_PREF, session_udp_exit
+    from invisible_playwright._juggler.server import EXIT_PREF, session_exit
     proxy = {"server": "socks5://10.0.0.1:1080"}
     for verdict in ("coherent", "no", "unmeasured"):
         session = InvisiblePlaywright(seed=7, binary_path="firefox")
@@ -280,39 +280,43 @@ def test_the_verdict_of_the_geo_step_reaches_the_server_in_the_prefs_and_is_decl
         session._exit = _lab_egress.an_exit(verdict=verdict)
         assert session._exit.udp_verdict == verdict
         prefs = session._build_prefs()
-        assert prefs[UDP_EXIT_PREF] == verdict
-        assert session_udp_exit(prefs) == verdict
-        assert _udp_exit.launch_proxy_command(proxy, udp_exit=session_udp_exit(prefs))["udp"] == verdict
+        carried = session_exit(prefs)
+        assert carried == session._exit and carried.udp_verdict == verdict
+        assert _udp_exit.launch_proxy_command(proxy, udp_exit=carried.udp_verdict)["udp"] == verdict
         rest, _seed, _budget = take_session_motion(prefs)
-        assert UDP_EXIT_PREF not in rest, "the verdict must not be written into the profile"
+        assert EXIT_PREF not in rest, "the exit must not be written into the profile"
 
 
 def test_a_session_that_measured_nothing_writes_no_verdict_and_the_proxy_is_unmeasured():
     from invisible_core import decide_session_locale
     from invisible_playwright import InvisiblePlaywright
-    from invisible_playwright._juggler.server import UDP_EXIT_PREF, session_udp_exit
+    from invisible_playwright._juggler.server import EXIT_PREF, session_exit
     session = InvisiblePlaywright(seed=7, binary_path="firefox")
     session._timezone, session._locale = "Asia/Tokyo", decide_session_locale("en-US")
     prefs = session._build_prefs()
-    assert UDP_EXIT_PREF not in prefs and session_udp_exit(prefs) is None
-    assert _udp_exit.launch_proxy_command({"server": "socks5://10.0.0.1:1080"}, udp_exit=session_udp_exit(prefs))["udp"] == "unmeasured"
+    assert EXIT_PREF not in prefs and session_exit(prefs) is None
+    assert _udp_exit.launch_proxy_command({"server": "socks5://10.0.0.1:1080"}, udp_exit=None)["udp"] == "unmeasured"
 
 
 def test_a_caller_cannot_claim_a_verdict_among_its_own_prefs():
     from invisible_core import decide_session_locale
     from invisible_playwright import InvisiblePlaywright
-    from invisible_playwright._juggler.server import UDP_EXIT_PREF, session_udp_exit
-    session = InvisiblePlaywright(seed=7, binary_path="firefox", extra_prefs={UDP_EXIT_PREF: "coherent"})
+    import json
+
+    from invisible_playwright._juggler.server import EXIT_PREF, session_exit
+    claimed = json.dumps(_lab_egress.an_exit(verdict="coherent").to_wire())
+    session = InvisiblePlaywright(seed=7, binary_path="firefox", extra_prefs={EXIT_PREF: claimed})
     session._timezone, session._locale = "Asia/Tokyo", decide_session_locale("en-US")
-    assert UDP_EXIT_PREF not in session._build_prefs(), "a verdict nobody measured travelled to the server"
+    assert EXIT_PREF not in session._build_prefs(), "an exit nobody measured travelled to the server"
     session._exit = _lab_egress.an_exit(verdict="no")
-    assert session._build_prefs()[UDP_EXIT_PREF] == "no"
-    assert session_udp_exit({UDP_EXIT_PREF: "yes"}) is None, "a value the core does not declare is not read"
+    assert session_exit(session._build_prefs()).udp_verdict == "no"
+    for junk in ("yes", "{}", json.dumps({"seen": None}), "[1]", 5):
+        assert session_exit({EXIT_PREF: junk}) is None, "a form the core does not read is not read: %r" % (junk,)
 
 
 def test_every_entry_point_keeps_the_verdict_of_its_geo_step():
     """The four places that compose a session from a `SessionGeo` hand it to the one helper that keeps the exit (`_session.apply_session_geo`); the
-    verdict that travels to the server is the one the exit derives (`_exit.udp_verdict`)."""
+    exit that travels to the server is the exit of the session, whole, and the verdict is the one it derives (`Exit.udp_verdict`)."""
     import importlib
     import inspect
     for module in ("launcher", "async_api", "_juggler.remote"):
@@ -320,4 +324,4 @@ def test_every_entry_point_keeps_the_verdict_of_its_geo_step():
         assert "_session.apply_session_geo(" in source, module
     session_source = inspect.getsource(importlib.import_module("invisible_playwright._session"))
     assert "apply_session_geo(session, geo)" in session_source, "default_session"
-    assert "session._exit = geo.exit" in session_source and "self._exit.udp_verdict" in session_source
+    assert "session._exit = geo.exit" in session_source and "exit=self._exit," in session_source

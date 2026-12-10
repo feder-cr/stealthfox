@@ -21,12 +21,13 @@ the two classes is `await`, and nothing else belongs in this file.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from ._cursor import (ENGINE_PYTHON,
                       enable_for as _enable_cursor_engine,
                       max_seconds_for as _cursor_max_seconds)
 from ._engine import resolve_executable
-from ._juggler.server import (COMPOSED_PREF, GEO_SEED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF,
+from ._juggler.server import (COMPOSED_PREF, GEO_SEED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, EXIT_PREF, UDP_STUN_PREF,
                               declared_viewport, merged_context_kwargs)
 from typing import Any, Dict, Optional
 
@@ -210,7 +211,7 @@ def build_prefs(
     show_cursor: Optional[bool] = None,
     session_seed: Optional[int] = None,
     udp_stun_servers: Optional[Any] = None,
-    udp_exit: Optional[str] = None,
+    exit: Optional[Exit] = None,
     preload_newtab: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Fingerprint prefs plus the humanize toggle, which is always set explicitly.
@@ -299,12 +300,13 @@ def build_prefs(
     # takes the key out before the profile is written, as it does the seed. Not written when the launch named none.
     if udp_stun_servers:
         prefs[UDP_STUN_PREF] = ",".join(udp_stun_servers)
-    # ⛔ AND THE VERDICT OF THAT MEASUREMENT (`SessionGeo.exit.udp_verdict`) rides with it (`UDP_EXIT_PREF`): the core keeps no verdict
-    # in memory, so the server is told it here, and `op_launch` takes the key out as it does the list. Not written when nothing
+    # ⛔ AND THE EXIT OF THE LAUNCH (`SessionGeo.exit`) rides with it, whole, as the JSON of `Exit.to_wire()` (`EXIT_PREF`): the ONE place
+    # that writes it (the server reads it in `session_exit`, and derives from it the verdict of the proxy of the launch and what its
+    # browser keeps for a context given the same proxy). `op_launch` takes the key out as it does the list. Not written when nothing
     # was measured.
-    prefs.pop(UDP_EXIT_PREF, None)        # never what a caller wrote among its own prefs: only the measurement
-    if udp_exit:
-        prefs[UDP_EXIT_PREF] = udp_exit
+    prefs.pop(EXIT_PREF, None)            # never what a caller wrote among its own prefs: only the measurement
+    if exit is not None:
+        prefs[EXIT_PREF] = json.dumps(exit.to_wire())
     # ⛔ AND THE SEED THE POSITION IS DRAWN FROM (`GEO_SEED_PREF`), humanising or not: the position of a context behind a proxy of its own
     # is drawn from the exit of that proxy by this same seed, as the launch drew its own.
     prefs.pop(GEO_SEED_PREF, None)
@@ -486,7 +488,7 @@ class CommonLaunch:
     #: site sees, the IPv4 and IPv6 exits, what the UDP relay of a SOCKS5 proxy carried), or None before the geo step. Set by
     #: `apply_session_geo`, and every fact the session derives from the exit reads it here: the declared network
     #: (`declared_network`, which has no answer without it), the UDP verdict that travels to the server in the prefs
-    #: (`UDP_EXIT_PREF`, `_exit.udp_verdict`) and the check that the exit holds (`egress_ancora_valido`).
+    #: (`EXIT_PREF`, the whole `_exit`) and the check that the exit holds (`egress_ancora_valido`).
     _exit: Optional[Exit] = None
 
     def _resolve_headless(self) -> bool:
@@ -645,7 +647,7 @@ class CommonLaunch:
             show_cursor=self._show_cursor,
             session_seed=self.seed,
             udp_stun_servers=self._udp_stun_servers,
-            udp_exit=self._exit.udp_verdict if self._exit is not None else None,
+            exit=self._exit,
             preload_newtab=self._preload_newtab,
         )
 

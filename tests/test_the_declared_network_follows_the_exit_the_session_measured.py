@@ -27,7 +27,6 @@ from _lab_egress import an_exit
 from invisible_core import SessionGeo, decide_session_locale
 from invisible_playwright import _session
 from invisible_playwright._juggler import remote
-from invisible_playwright._juggler.server import UDP_EXIT_PREF
 from invisible_playwright.async_api import InvisiblePlaywright as AsyncInvisiblePlaywright
 from invisible_playwright.launcher import InvisiblePlaywright
 
@@ -36,6 +35,13 @@ pytestmark = pytest.mark.unit
 NETWORK = "STEALTHFOX_WEBRTC_NETWORK"
 SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "invisible_playwright"
 SESSIONS = [InvisiblePlaywright, AsyncInvisiblePlaywright]
+
+
+def _exit_in(prefs):
+    """The exit that travels to the server in the prefs (the one carrier, `EXIT_PREF`), as the server reads it. The names of the change are imported here, where
+    they are used."""
+    from invisible_playwright._juggler.server import session_exit
+    return session_exit(prefs)
 
 
 def _geo(**exit_kwargs):
@@ -140,7 +146,8 @@ def test_the_udp_verdict_in_the_prefs_is_the_one_the_exit_derives(cls, verdict, 
     session = cls(seed=7)
     _session.apply_session_geo(session, _geo(verdict=verdict, v6=v6))
     assert session._exit.udp_verdict == verdict
-    assert session._build_prefs()[UDP_EXIT_PREF] == session._exit.udp_verdict
+    carried = _exit_in(session._build_prefs())
+    assert carried.udp_verdict == session._exit.udp_verdict and carried == session._exit, "the exit that travels is not the exit of the session"
 
 
 @pytest.mark.parametrize("cls", SESSIONS)
@@ -153,7 +160,7 @@ def test_a_relay_that_carries_one_family_of_a_dual_stack_exit_is_not_coherent_an
     exit_ = Exit(V6_EXIT, "203.0.113.7", V6_EXIT, UdpProbe("mapped", "203.0.113.7", None), None)
     _session.apply_session_geo(session, SessionGeo("America/New_York", exit_, locale=decide_session_locale("en-US")))
     assert session._exit.udp_verdict == "no"
-    assert session._build_prefs()[UDP_EXIT_PREF] == "no"
+    assert _exit_in(session._build_prefs()).udp_verdict == "no"
 
 
 @pytest.mark.parametrize("cls", SESSIONS)
@@ -161,14 +168,14 @@ def test_a_session_whose_road_has_no_relay_writes_no_verdict(cls):
     session = cls(seed=7)
     _session.apply_session_geo(session, _geo())
     assert session._exit.udp_verdict is None
-    assert UDP_EXIT_PREF not in session._build_prefs()
+    assert _exit_in(session._build_prefs()).udp_verdict is None
 
 
 def test_default_session_carries_the_verdict_of_the_exit_to_the_server(monkeypatch):
     geo = _geo(verdict="coherent", v6=V6_EXIT)
     monkeypatch.setattr(_session, "session_geo", lambda *_a, **_k: geo)
     prefs, _env = _session.default_session(None, {"server": "socks5://127.0.0.1:1"})
-    assert prefs[UDP_EXIT_PREF] == geo.exit.udp_verdict == "coherent"
+    assert _exit_in(prefs) == geo.exit and _exit_in(prefs).udp_verdict == "coherent"
 
 
 # -- (d) the names that are gone are gone, and nothing replaces them ----------------------------------------------------------------------------

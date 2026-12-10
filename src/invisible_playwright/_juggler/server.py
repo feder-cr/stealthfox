@@ -76,7 +76,7 @@ from ._marshal import (_js_number, _as_script, _button, _caller_timeout,
 # here for the length of one fix. Two readings of what a proxy is would be
 # the same duplication that produced the defect, one layer down.
 from invisible_core import GeoTimezoneError, SessionLocale, parse_proxy
-from invisible_core._proxy import UDP_EXIT_VALUES
+from invisible_core._exit import Exit
 from invisible_core._udp_exit import ExitCache, launch_proxy_command, own_proxy_context, server_text, stun_servers
 
 from invisible_core import write_user_js
@@ -262,15 +262,22 @@ COMPOSED_PREF = "invisible.server.composed"
 #: `stealthfox.network.exit_stun_servers` it observes the IPv6 address of the exit from (`build_prefs` hands the core this list): that
 #: one stays in the profile, this key does not.
 UDP_STUN_PREF = "invisible.server.udp_stun_servers"
-#: THE VERDICT OF THAT MEASUREMENT (`SessionGeo.exit.udp_verdict`: `coherent`, `no`, `unmeasured`), made by the launcher's geo step
-#: and handed to this server the same way as the list above: in the prefs, taken out in `op_launch` before the profile is
-#: written. The core keeps no verdict in memory, so this is the only road it travels: `launch_proxy_command` declares what
-#: it is given, and `unmeasured` when it is given none. Not written when nothing was measured (no proxy, or not SOCKS5).
-UDP_EXIT_PREF = "invisible.server.udp_exit"
+#: THE EXIT OF THE LAUNCH (`SessionGeo.exit`, the core's `Exit`: the address a site sees, the IPv4 and IPv6 exits, what the UDP relay
+#: carried), made by the launcher's geo step and handed to this server the same way as the list above: in the prefs, as the JSON of
+#: `Exit.to_wire()`, taken out in `op_launch` before the profile is written. ONE fact, written in `build_prefs` and read in
+#: `session_exit`: the verdict `launch_proxy_command` declares is `exit.udp_verdict` (`unmeasured` when there is no exit), and the
+#: served browser keeps the whole exit as the exit of the launch's proxy (`ExitCache.remember`), so a context given the same proxy
+#: shows the same exit without measuring it again.
+EXIT_PREF = "invisible.server.exit"
 #: THE SEED OF THE SESSION, as the position it declares is drawn from it (`position_to_declare(seed, ...)`): the same seed the launch
 #: drew its own position with, so a context with a proxy of its own draws the position of ITS exit from the same hand. It travels
-#: whether or not the session humanises (`SESSION_SEED_PREF` does not: the server draws a path only when it has that one), and like
-#: every key of this block it is taken out in `op_launch` before the profile is written.
+#: whether or not the session humanises. It is NOT `SESSION_SEED_PREF`, which is the same number: `session_seed is None` is how the server
+#: reads "the caller turned humanising off" in three places that have no signal of their own (the typing rhythm of `Actions`, built from
+#: `self.session_seed` at `BrowserDispatcher` (the `session_seed=self.session_seed` of the page's acts); the reader's pause of a dialog,
+#: `dialogs.plan_answer_ms(self.browser.session_seed, ...)`, where None is "no pause"; and the walk of the pointer, which also has `draws`
+#: and the budget), and a seed that always travelled would humanise typing and dialogs of a session that asked for a machine
+#: (`test_session_transport.py` and `test_cursor_wiring.py` pin that `SESSION_SEED_PREF` is absent with humanising off). Like every key of this
+#: block it is taken out in `op_launch` before the profile is written.
 GEO_SEED_PREF = "invisible.server.geo_seed"
 #: The persona's keyboards, as Windows writes its input profiles (LANGID:KLID
 #: joined by semicolons, the language's first), decided by the core from the
@@ -300,7 +307,7 @@ def take_session_motion(prefs: Dict) -> tuple:
     rest.pop(POINTER_PREF, None)
     rest.pop(COMPOSED_PREF, None)
     rest.pop(UDP_STUN_PREF, None)
-    rest.pop(UDP_EXIT_PREF, None)
+    rest.pop(EXIT_PREF, None)
     rest.pop(GEO_SEED_PREF, None)
     return (rest,
             (None if seed is None else int(seed)),
@@ -323,11 +330,17 @@ def session_geo_seed(prefs: Dict) -> Optional[int]:
     return None if value is None else int(value)
 
 
-def session_udp_exit(prefs: Dict) -> Optional[str]:
-    """The verdict the launcher measured (`UDP_EXIT_PREF`), or None when it named none or a value the core does not
-    declare: such a proxy is declared `unmeasured`, never `coherent`. Read BEFORE `take_session_motion` takes the key out."""
-    value = prefs.get(UDP_EXIT_PREF)
-    return value if value in UDP_EXIT_VALUES else None
+def session_exit(prefs: Dict) -> Optional[Exit]:
+    """The exit the launcher measured (`EXIT_PREF`, the JSON of `Exit.to_wire()`), or None when it named none or a form the core does
+    not read (`Exit.from_wire` refuses any other): such a proxy is declared `unmeasured`, never `coherent`. Read BEFORE
+    `take_session_motion` takes the key out."""
+    value = prefs.get(EXIT_PREF)
+    if not isinstance(value, str):
+        return None
+    try:
+        return Exit.from_wire(json.loads(value))
+    except ValueError:
+        return None
 
 
 def session_for_launch(prefs: Dict, executable: str, proxy: Optional[Dict] = None) -> tuple:
@@ -363,8 +376,8 @@ def session_for_launch(prefs: Dict, executable: str, proxy: Optional[Dict] = Non
         return dict(prefs), {}
     from invisible_playwright._session import default_session
     session_prefs, session_env = default_session(executable, proxy)
-    # The verdict of the UDP measurement is the one `default_session` made, never one the caller wrote.
-    return dict(session_prefs, **{k: v for k, v in prefs.items() if k != UDP_EXIT_PREF}), dict(session_env)
+    # The exit is the one `default_session` measured, never one the caller wrote.
+    return dict(session_prefs, **{k: v for k, v in prefs.items() if k != EXIT_PREF}), dict(session_env)
 
 
 def session_draws_pointer(prefs: Dict) -> bool:
@@ -6996,7 +7009,7 @@ class BrowserTypeDispatcher(Dispatcher):
             params.get("firefoxUserPrefs") or {}, executable, params.get("proxy"))
         # Read BEFORE `take_session_motion` takes it out: it never reaches the profile.
         udp_stun_servers = session_udp_stun_servers(launch_prefs)
-        udp_exit = session_udp_exit(launch_prefs)
+        launch_exit = session_exit(launch_prefs)
         geo_seed = session_geo_seed(launch_prefs)
         environment = _launch_environment(params.get("env"))
         named = {e["name"] for e in params.get("env") or []}
@@ -7060,7 +7073,8 @@ class BrowserTypeDispatcher(Dispatcher):
                 # The measure is the one the launch's geo step made for this proxy, handed here in the prefs (nothing is
                 # asked of the network here, and nothing is remembered): `unmeasured` when there is none, never a claimed
                 # `coherent`.
-                proxy = launch_proxy_command(params["proxy"], udp_exit=udp_exit)
+                proxy = launch_proxy_command(
+                    params["proxy"], udp_exit=launch_exit.udp_verdict if launch_exit is not None else None)
             except ValueError as exc:
                 raise ProtocolException("launch(proxy=...) cannot be applied: "
                                         "%s" % exc)
@@ -7094,9 +7108,10 @@ class BrowserTypeDispatcher(Dispatcher):
         except BaseException:
             conn.close()
             raise
-        # PENDING (the core hands the browser the exit of the launch's proxy through `launch(exit=)`, and its `Exit` has no form
-        # that travels in the prefs yet): the launch's exit does not reach `browser.exit_cache` from here, so a context given the
-        # same proxy as the launch measures it once, in this browser, instead of reusing the launch's.
+        # The exit the launch's geo step measured for the session's proxy is the browser's first one, as the core's `launch` keeps it
+        # (`launch(exit=)`): a context given the same endpoint does not measure it again and shows the same exit.
+        if params.get("proxy") and launch_exit is not None:
+            browser.exit_cache.remember(params["proxy"], launch_exit)
         browser.engine_dir = os.path.dirname(str(executable))
         return {"browser": browser.channel}
 

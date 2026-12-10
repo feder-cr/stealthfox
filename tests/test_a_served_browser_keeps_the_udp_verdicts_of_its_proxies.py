@@ -131,10 +131,17 @@ def test_an_exit_that_saw_an_address_is_kept_whatever_its_udp_verdict(monkeypatc
 
 
 def test_the_launch_hands_its_verdict_to_the_cache_of_the_browser_it_serves():
-    """`op_launch` builds the served browser with an `ExitCache` of its own (the core's `launch` keeps the exit of the session's proxy there, through
-    `launch(exit=)`): the cache keeps an exit that saw an address and only that, and the launch's exit reaching it is PENDING on the form of the core's
-    `Exit` that travels in the prefs (see `op_launch`)."""
+    """`op_launch` builds the served browser, then gives its cache the exit the launch's geo step measured for the session's proxy (as the core's
+    `launch(exit=)` does for its `Browser`): the first context given that endpoint measures nothing. The cache keeps an exit that saw an address and
+    only that."""
+    import inspect
+
     from invisible_core._udp_exit import ExitCache
+    from invisible_playwright._juggler import server
+    source = inspect.getsource(server.BrowserTypeDispatcher.op_launch)
+    assert 'browser.exit_cache.remember(params["proxy"], launch_exit)' in source
+    assert source.index("browser = (self.browser_class or BrowserDispatcher)(") < source.index("exit_cache.remember(")
+    assert source.index("exit_cache.remember(") < source.index('return {"browser": browser.channel}')
     cache = ExitCache()
     cache.remember(PROXY, an_exit(verdict="coherent"))
     cache.remember(OTHER, an_exit(verdict="unmeasured", v4=None))
@@ -307,3 +314,34 @@ def test_a_proxied_context_whose_wait_fails_is_answered_with_the_error_and_leave
     reply, conn = asyncio.run(scenario())
     assert "result" not in reply and "the measurement broke" in reply["error"]["error"]["message"]
     assert [m for m, _ in conn.sent if m == "Browser.removeBrowserContext"], "the context made before the failure was left"
+
+
+def test_the_exit_of_the_launch_reaches_the_cache_of_the_served_browser_whole_and_its_verdict_is_declared(monkeypatch):
+    """The exit the launcher measured travels in the prefs as ONE fact (`EXIT_PREF`): the proxy of the launch is declared with the verdict that exit
+    derives, and a context given the SAME proxy shows that same exit with no measurement (the cache of the served browser has it)."""
+    import json
+
+    from invisible_playwright._juggler import server as module
+    from invisible_playwright._juggler.server import COMPOSED_PREF, EXIT_PREF, BrowserTypeDispatcher, JugglerServer
+    exit = an_exit(verdict="no", v6="3fff:0:1:2::abcd")
+    monkeypatch.setattr(_geo, "measure_exit", lambda *a, **k: pytest.fail("the launch's exit was measured again"))
+    engine = _Connection()
+    seen = {}
+
+    def fake_launch(executable, profile_dir, **kwargs):
+        seen.update(kwargs)
+        return engine
+
+    monkeypatch.setattr(module.juggler, "launch", fake_launch)
+    server = JugglerServer()
+    server.attach(type("R", (), {"emit_message": lambda self, m: None})())
+    try:
+        channel = BrowserTypeDispatcher(server).op_launch({
+            "executablePath": "x", "proxy": dict(PROXY),
+            "firefoxUserPrefs": {COMPOSED_PREF: True, EXIT_PREF: json.dumps(exit.to_wire())}})
+        browser = server.object(channel["browser"]["guid"])
+        assert seen["proxy"]["udp"] == "no", "the proxy of the launch is not declared with the verdict of the exit that travelled"
+        command, = _context_proxy_commands(browser, PROXY)
+        assert command["udp"] == "no" and command["v6"] is True
+    finally:
+        server.shutdown()
