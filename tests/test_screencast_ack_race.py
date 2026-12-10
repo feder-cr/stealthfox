@@ -32,9 +32,9 @@ hand the frame held during a start up AFTER the lock is let go in
 
 No test here waits a fixed time for an outcome: each waits for the event the
 product promises (a frame reached the client, a reply was delivered, a barrier
-command came back through the engine and the reader). The few `_wait_for`
-calls have a generous ceiling that only turns a hang into a failure naming
-what was awaited.
+command came back through the engine and the reader). The `_wait_for`
+and `wait()` calls have a generous ceiling that only turns a hang into a failure
+naming what was awaited.
 """
 from __future__ import annotations
 
@@ -84,6 +84,7 @@ class FakeEngine(EventListeners):
         self.posts = []
         self.snapshot = lambda: None
         self.stop_mark = None
+        self.frames_delivered = 0
         self._stop_ids = set()
         self.errors = []
         self._closing = False
@@ -112,7 +113,13 @@ class FakeEngine(EventListeners):
             self._next_id += 1
             msg_id = self._next_id
             self.posts.append((method, params))
+            if method == "Page.stopScreencast":
+                self._stop_ids.add(msg_id)
         self.commands.put((msg_id, method, params or {}))
+
+    def acks_posted(self):
+        return sum(1 for method, _ in list(self.posts)
+                   if method == "Page.screencastFrameAck")
 
     def barrier(self):
         """A no-op command that goes through the engine's command queue and
@@ -132,13 +139,17 @@ class FakeEngine(EventListeners):
                 if kind == "reply":
                     with self._lock:
                         entry = self._pending.pop(a, None)
+                    if a in self._stop_ids:
+                        self.stop_mark = (len(self.posts), self.snapshot())
                     if entry is not None:
-                        if a in self._stop_ids:
-                            self.stop_mark = (len(self.posts), self.snapshot())
                         entry[1].append(b)
                         entry[0].set()
                 else:
                     self.page._on_juggler_event(a, b)
+                    if a == "Page.screencastFrame":
+                        # Counted when the page's handler has RETURNED: a frame
+                        # it took and acknowledged has its ack in `posts` by now.
+                        self.frames_delivered += 1
             except Exception as failure:  # the real reader records and carries on
                 self.errors.append(repr(failure))
 
@@ -214,6 +225,11 @@ def _frames(up):
 
 
 def _wait_for(predicate, seconds):
+    """Wait for something that is going to happen. EVERY CEILING IN THIS FILE
+    (30 s, 10 s) is only a guard against a hang: when it runs out the test
+    fails saying what it was waiting for, and it never decides an outcome by
+    speed. What decides an outcome is the engine's state, read behind the
+    barriers."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if predicate():
@@ -271,9 +287,13 @@ def test_a_frame_right_behind_the_start_reply_is_acknowledged_not_dropped():
 def test_start_with_the_frame_behind_the_reply_never_stalls_200_times():
     """Many cycles, several threads, random gaps between reply and frame.
 
-    A stall is "fewer than three frames in a quarter of a second after start
-    returned" - with the engine's own flow control, a single lost ack is
-    enough, and nothing wakes the stream again.
+    A stall is a state, not a speed: a frame the page RECEIVED and never
+    ACKNOWLEDGED, which with the engine's own flow control keeps its single
+    in-flight slot taken for ever. After `start` returned and two barriers
+    (everything the engine wrote has been handled by the reader), every frame
+    the page's handler took has its ack posted, or has not been delivered yet.
+    Only once that holds does the cycle wait for three frames, an event that
+    has to come, with a guard ceiling.
     """
     cycles_per_thread, threads = 50, 4  # 200 cycles
     stalls = []
@@ -288,12 +308,25 @@ def test_start_with_the_frame_behind_the_reply_never_stalls_200_times():
             for cycle in range(cycles_per_thread):
                 engine.frame_delay = rng.choice((0.0, 0.0, 0.0002, 0.001, 0.004))
                 before = len(_frames(up))
+                delivered_before = engine.frames_delivered
+                acks_before = engine.acks_posted()
                 page.op_screencast_start(START)
-                got = _wait_for(lambda: len(_frames(up)) - before >= 3, 0.25)
-                if not got:
+                engine.barrier()
+                engine.barrier()
+                # Read in this order: the frames handled first, the acks after
+                # (acks only grow), so a handled frame without its ack cannot
+                # be mistaken for one still on its way.
+                handled = engine.frames_delivered - delivered_before
+                acked = engine.acks_posted() - acks_before
+                if handled > acked:
                     with lock:
-                        stalls.append((seed, cycle, engine.frame_delay,
-                                       len(_frames(up)) - before))
+                        stalls.append((seed, cycle, engine.frame_delay, handled, acked))
+                else:
+                    got = _wait_for(lambda: len(_frames(up)) - before >= 3, 10)
+                    if not got:
+                        with lock:
+                            stalls.append((seed, cycle, engine.frame_delay,
+                                           "no third frame", len(_frames(up)) - before))
                 page.op_screencast_stop({})
             with lock:
                 errors.extend(engine.errors)
@@ -308,8 +341,9 @@ def test_start_with_the_frame_behind_the_reply_never_stalls_200_times():
     assert not any(t.is_alive() for t in pool)
     assert not errors, errors
     assert not stalls, (
-        "%d of %d start cycles delivered fewer than 3 frames in 0.25 s (a lost "
-        "ack ends the stream): %r" % (len(stalls), cycles_per_thread * threads,
+        "%d of %d start cycles stalled: (seed, cycle, frame delay, frames the "
+        "page handled, acks it posted) - a frame received and never "
+        "acknowledged ends the stream: %r" % (len(stalls), cycles_per_thread * threads,
                                       stalls[:5]))
 
 
@@ -411,6 +445,9 @@ def test_a_stop_while_the_early_frame_is_handed_up_returns_after_its_ack():
         with log_lock:
             log.append(what)
 
+    # Every ceiling below (30 s) is only a guard against a hang: if it runs out
+    # the test fails saying what it waited for, and it never decides an outcome
+    # by speed (see `_wait_for`).
     in_the_gate = threading.Event()
     open_gate = threading.Event()
     stop_is_over_or_waiting = threading.Event()
@@ -510,21 +547,30 @@ def test_a_failed_start_does_not_leave_the_page_waiting_for_a_start():
 
 
 def test_closing_a_page_with_a_running_screencast_stops_it_once():
-    """`_detach_listeners` asks the engine to stop a running screencast, and a
-    frame that comes after is neither delivered nor acknowledged."""
+    """`_detach_listeners` asks the engine to stop a running screencast, once,
+    and nothing comes after: no frame reaches the client and no ack goes out
+    once the reader has delivered the engine's reply to that stop (the engine
+    marks the moment). The barriers drain the pipe both ways instead of a
+    pause."""
     engine = FakeEngine()
     page, up = _page(engine)
+    engine.snapshot = lambda: len(_frames(up))
     try:
         page.lifecycle = SimpleNamespace(detach=lambda: None)
         page.injected = SimpleNamespace(detach=lambda: None)
         page.op_screencast_start(START)
-        assert _wait_for(lambda: len(_frames(up)) >= 1, 1.0)
+        assert _wait_for(lambda: len(_frames(up)) >= 1, 30), "no frame ever arrived"
         page._detach_listeners()
         assert page._screencast_id is None
-        assert _wait_for(lambda: engine.active is None, 1.0), "the engine was not asked to stop"
-        settled = len(_frames(up))
-        time.sleep(0.01)
-        assert len(_frames(up)) == settled
+        engine.barrier()
+        engine.barrier()
+        assert engine.active is None, "the engine was not asked to stop"
+        stops = [m for m, _ in engine.posts if m == "Page.stopScreencast"]
+        assert len(stops) == 1, "the stop was asked %d times" % len(stops)
+        assert engine.stop_mark is not None, "the reader never delivered the reply to the stop"
+        posts_then, frames_then = engine.stop_mark
+        assert len(engine.posts) == posts_then, "an ack went out after the stop"
+        assert len(_frames(up)) == frames_then, "a frame reached the client after the stop"
         assert not engine.errors, engine.errors
     finally:
         engine.close()
