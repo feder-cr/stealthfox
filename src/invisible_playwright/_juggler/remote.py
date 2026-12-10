@@ -828,8 +828,8 @@ def launch_server(host: str = DEFAULT_HOST, port: int = 0, *,
                         `context_options_override=True`.
     on_engine_closed    called, from another thread, when the engine dies
                         (not when `close()` ends it).
-    udp_stun_servers    where a SOCKS5 proxy's UDP exit is measured from: "ip:port" IPv4 literals, None for the
-                        two public defaults. Kept on the session, so the launch and every context proxy a client
+    udp_stun_servers    where a SOCKS5 proxy's UDP exit is measured from: "ip:port" for an IPv4 literal, "[ipv6]:port" for an
+                        IPv6 one, None for the two public defaults. Kept on the session, so the launch and every context proxy a client
                         later gives measure from the same list. Python only: nothing reaches the browser.
     The engine is the sealed one (`ensure_binary`, INVISIBLE_PLAYWRIGHT_ENGINE_DIR)
     and the launch FAILS if the version it reports is not the seal's.

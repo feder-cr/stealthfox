@@ -4,7 +4,7 @@ launch declared, and the sequence of protocols a page reads on each road.
 THE CORE MEASURES THE UDP EXIT of a SOCKS5 proxy before it declares it (``invisible_core._udp_exit``): a STUN Binding sent
 through the ASSOCIATE of the proxy to a list of servers, compared with the TCP exit it measures through the same proxy (``measure_exit``). Only
 ``udp: coherent`` makes the engine send UDP to the relay; ``no`` and ``unmeasured`` are "a router that drops UDP" (HTTP/3
-too). The list of servers is the explicit launch parameter ``udp_stun_servers`` (``"ip:port"``, IPv4 literals), so a hermetic
+too). The list of servers is the explicit launch parameter ``udp_stun_servers`` (``"ip:port"`` for IPv4, ``"[ipv6]:port"`` for IPv6), so a hermetic
 test points the measurement at the fake STUN server only its gateway's relay reaches. The caller never declares ``udp``.
 
 Nothing here opens a browser; the unit test ``test_the_udp_line_helpers.py`` holds it to what it says.

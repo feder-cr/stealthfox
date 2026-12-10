@@ -194,7 +194,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
         self._pin = pin
         self._headless = headless
         self._proxy = proxy
-        # Where a SOCKS5 proxy's UDP exit is measured from ("ip:port" IPv4 literals; None = the two public
+        # Where a SOCKS5 proxy's UDP exit is measured from ("ip:port" for IPv4, "[ipv6]:port" for IPv6; None = the two public
         # defaults). Validated now, kept on the session for the launch AND for every context proxy; a parameter of
         # this Python launch only: nothing of it is put in the browser's environment, argv, prefs or pipe.
         self._udp_stun_servers = _session.udp_stun_list(udp_stun_servers)

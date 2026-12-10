@@ -77,7 +77,7 @@ from ._marshal import (_js_number, _as_script, _button, _caller_timeout,
 # the same duplication that produced the defect, one layer down.
 from invisible_core import SessionLocale, parse_proxy
 from invisible_core._proxy import UDP_EXIT_VALUES
-from invisible_core._udp_exit import UdpExitCache, context_proxy_command, launch_proxy_command, stun_servers
+from invisible_core._udp_exit import UdpExitCache, context_proxy_command, launch_proxy_command, server_text, stun_servers
 
 from invisible_core import write_user_js
 from invisible_core.juggler import (SessionFiles, domain_matches, host_of,
@@ -254,7 +254,7 @@ POINTER_PREF = "invisible.server.pointer"
 #: out here like the three above: the profile a launch writes is a composed
 #: session, or the server composes one (`session_for_launch`).
 COMPOSED_PREF = "invisible.server.composed"
-#: WHERE THE SESSION MEASURES A SOCKS5 PROXY'S UDP EXIT FROM (`udp_stun_servers=` of the launch, "ip:port" joined by
+#: WHERE THE SESSION MEASURES A SOCKS5 PROXY'S UDP EXIT FROM (`udp_stun_servers=` of the launch, "ip:port" or "[ipv6]:port" joined by
 #: commas). Like the seed it rides in the prefs the launcher composes, because that dict is the one thing that
 #: reaches this server from the session, and it is taken out in `op_launch` before the profile is written: it is
 #: a parameter of the Python launch, never a browser declaration. The server keeps it on the browser, so the launch
@@ -305,7 +305,7 @@ def session_udp_stun_servers(prefs: Dict) -> Optional[list]:
     value = prefs.get(UDP_STUN_PREF)
     if not value:
         return None
-    return ["%s:%d" % server for server in stun_servers(str(value).split(","))]
+    return [server_text(server) for server in stun_servers(str(value).split(","))]
 
 
 def session_udp_exit(prefs: Dict) -> Optional[str]:
@@ -5821,7 +5821,7 @@ class BrowserDispatcher(Dispatcher):
                 conn._events_gate_installed = True
             except Exception:
                 pass
-        #: Where this session measures a proxy's UDP exit from (the launch's `udp_stun_servers`, "ip:port"
+        #: Where this session measures a proxy's UDP exit from (the launch's `udp_stun_servers`, "ip:port" or "[ipv6]:port"
         #: strings; None = the two public defaults): the launch and every context proxy use the same list.
         self.udp_stun_servers = udp_stun_servers
         #: The final UDP verdicts this served browser has measured, per proxy endpoint (the core's `UdpExitCache`, kept the way

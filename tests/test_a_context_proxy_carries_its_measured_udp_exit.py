@@ -11,7 +11,7 @@ candidate. The caller never declares it: a ``udp`` key in the dict of a proxy is
 gateway is the fake of ``_socks_servers`` (a SOCKS5 server with a UDP relay and a STUN server only the relay reaches).
 
 THE STUN SERVERS ARE A PARAMETER OF THE LAUNCH: ``InvisiblePlaywright(..., udp_stun_servers=[...])`` and
-``launch_server(..., udp_stun_servers=[...])`` ("ip:port" IPv4 literals; None = the two public defaults). The session
+``launch_server(..., udp_stun_servers=[...])`` ("ip:port" for IPv4, "[ipv6]:port" for IPv6; None = the two public defaults). The session
 keeps the list, the launch's geo step and every later context proxy use it, and none of it reaches the browser: not its
 environment, argv, prefs or pipe.
 """
@@ -31,6 +31,7 @@ from invisible_playwright._juggler.server import (BrowserDispatcher, Server, UDP
                                                   session_udp_stun_servers, take_session_motion)
 from _browser_census import closes_with_the_test
 import _lab_egress
+from _ipv6_documentation import V6_STUN
 
 pytestmark = pytest.mark.unit
 
@@ -157,6 +158,22 @@ def test_the_session_keeps_the_list_the_launch_named_and_the_server_gets_it():
         session = cls(seed=1, udp_stun_servers=["198.51.100.5:19302", ("203.0.113.9", 3478)])
         assert session._udp_stun_servers == expected
         assert cls(seed=1)._udp_stun_servers is None
+
+
+def test_an_ipv6_server_keeps_its_brackets_from_the_launch_to_the_server_and_back_to_the_core():
+    """The core accepts ``"[ipv6]:port"``; the text the wrapper keeps and sends (the session list, the pref of the served browser) must be one the core accepts again."""
+    from invisible_playwright import InvisiblePlaywright
+    from invisible_playwright.async_api import InvisiblePlaywright as AsyncInvisiblePlaywright
+    listed = ["[%s]:3478" % V6_STUN, "198.51.100.5:19302"]
+    kept = _session.udp_stun_list(listed)
+    assert kept == listed, "the launch kept %r for %r: an IPv6 server is written in brackets" % (kept, listed)
+    assert _udp_exit.stun_servers(kept) == _udp_exit.stun_servers(listed), "the core read the kept list %r as another list than %r" % (kept, listed)
+    for cls in (InvisiblePlaywright, AsyncInvisiblePlaywright):
+        assert cls(seed=1, udp_stun_servers=listed)._udp_stun_servers == listed
+    prefs = {UDP_STUN_PREF: ",".join(kept)}
+    assert session_udp_stun_servers(prefs) == listed, "the served browser read %r from the pref of %r" % (session_udp_stun_servers(prefs), listed)
+    with pytest.raises(ValueError, match="brackets"):
+        _session.udp_stun_list(["%s:3478" % V6_STUN])
 
 
 def test_a_bad_list_is_refused_by_every_public_entry_point():

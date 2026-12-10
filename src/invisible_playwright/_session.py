@@ -48,12 +48,12 @@ TRUE_HEADLESS_ENV = "INVPW_TRUE_HEADLESS"
 
 
 def udp_stun_list(servers: Optional[Any]) -> Optional[list]:
-    """The `udp_stun_servers=` of a launch, validated by the core ("ip:port" IPv4 literals; a name or a bad port
+    """The `udp_stun_servers=` of a launch, validated by the core ("ip:port" for an IPv4 literal, "[ipv6]:port" for an IPv6 one; a name or a bad port
     raises ValueError naming the parameter) and normalised to "ip:port" strings; None for the two public defaults."""
     if servers is None:
         return None
-    from invisible_core._udp_exit import stun_servers
-    return ["%s:%d" % server for server in stun_servers(servers)]
+    from invisible_core._udp_exit import server_text, stun_servers
+    return [server_text(server) for server in stun_servers(servers)]
 
 
 def session_geo(timezone: str, proxy: Optional[Dict[str, str]], locale: Any,
