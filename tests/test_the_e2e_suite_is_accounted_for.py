@@ -13,6 +13,8 @@ collection of ``-m e2e``:
   ``wrapper.e2e.udp.exit`` and ``wrapper.e2e.udp.sandbox`` (root, user namespaces: their own rows), the file of Linux that has no Windows counterpart, and the tests
   that skip on a system (a skip is red in the verdict, so a test that is for one system is not collected on the other: its row says so);
 * the Control+A row is that one file, which is also in a row of each system's partition.
+* the jobs `e2e-dualstack-linux` and `e2e-dualstack-windows` of ``.github/workflows/e2e.yml`` run the parts `1..n` that the rows `wrapper.e2e.dualstack.<system>.1..n` of
+  the registry number, and write the number of parts in no step (a step counts the rows).
 
 The files of the round after the publication (``tests/_post_publication.py``) are not collected by ``-m e2e`` and are in no row.
 
@@ -67,7 +69,7 @@ EXCLUDED = {
     "tests/test_intersection_and_lazy_loading_in_a_frame_of_another_site_e2e.py":
         (_BOTH, "wrapper.e2e.stock_twin.intersection: the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
     "tests/test_dualstack_matrix_e2e.py":
-        (_BOTH, "wrapper.e2e.dualstack.linux.1 to .3 and wrapper.e2e.dualstack.windows.1 to .2: the same cells in the dual-stack lab on retail Firefox 159 and on ours, split by DUALSTACK_PART, run as root on Linux (network namespaces) and as an administrator on Windows (a loopback adapter), in jobs of their own in e2e.yml; the whole-suite rows have neither the lab nor the retail build"),
+        (_BOTH, "wrapper.e2e.dualstack.linux.1 to .8 and wrapper.e2e.dualstack.windows.1 to .3: the same cells in the dual-stack lab on retail Firefox 159 and on ours, split by DUALSTACK_PART, run as root on Linux (network namespaces) and as an administrator on Windows (a loopback adapter), in jobs of their own in e2e.yml; the whole-suite rows have neither the lab nor the retail build"),
     "tests/test_a_proxy_that_cannot_carry_udp_leaks_nothing_direct_e2e.py":
         (_BOTH, "wrapper.e2e.udp.exit: the lab's exit is an address held on lo as root (Linux only), run in the root step"),
     "tests/test_the_whole_udp_chain_by_name_e2e.py::test_a_turn_srflx_by_name_arrives_through_the_relay_before_the_tick":
@@ -319,3 +321,97 @@ def test_a_control_a_row_that_is_not_that_file_or_a_file_in_no_partition_row_is_
     rows = _rows_fake(**{"w.1": _row([_A], 3, "windows")})
     found = accounting_problems(**_fake(rows=rows))
     assert any("has a test no row of windows names" in f for f in found), found
+
+
+# --- the parts of the dual-stack matrix: the `part` list of each job is the numbering of the rows of its system -----------------------------------
+E2E_YML = ROOT / ".github" / "workflows" / "e2e.yml"
+DUALSTACK_JOBS = {"linux": "e2e-dualstack-linux", "windows": "e2e-dualstack-windows"}
+
+
+def _job_text(text, name):
+    """The text of one job of e2e.yml, from its header to the next job."""
+    import re
+
+    start = text.index("\n  %s:\n" % name)
+    following = re.search(r"\n  [A-Za-z0-9_-]+:[ ]*\n", text[start + 1:])
+    return text[start:start + 1 + following.start()] if following else text[start:]
+
+
+def _row_numbers(ids, system):
+    prefix = "wrapper.e2e.dualstack.%s." % system
+    return sorted(int(i[len(prefix):]) for i in ids if i.startswith(prefix))
+
+
+def dualstack_part_problems(text, ids):
+    import re
+
+    out = []
+    for system, job in DUALSTACK_JOBS.items():
+        body = _job_text(text, job)
+        listed = re.findall(r"^\s+part: \[([0-9, ]*)\]\s*$", body, re.M)
+        if len(listed) != 1:
+            out.append("%s: expected one `part: [...]` list, found %d" % (job, len(listed)))
+            continue
+        parts = [int(x) for x in listed[0].split(",") if x.strip()]
+        rows = _row_numbers(ids, system)
+        if not rows or rows != list(range(1, len(rows) + 1)):
+            out.append("%s: the rows wrapper.e2e.dualstack.%s.* are numbered %r, not 1..n" % (job, system, rows))
+        if parts != rows:
+            out.append("%s: part is %r and the rows of %s are numbered %r" % (job, parts, system, rows))
+        for m in re.finditer(r"DUALSTACK_PART=\"[^\"]*\"", body):
+            if not re.fullmatch(r'DUALSTACK_PART="\$\{\{ matrix\.part \}\}/\$DUALSTACK_PARTS"', m.group(0)):
+                out.append("%s: %s writes the number of parts by hand" % (job, m.group(0)))
+        if "DUALSTACK_PARTS=" not in body or "ci/required-suites.json" not in body:
+            out.append("%s: no step counts the rows of the registry" % job)
+    return out
+
+
+def _ids():
+    import json
+
+    return [r["id"] for r in json.loads(REQUIRED.read_text(encoding="utf-8"))]
+
+
+def test_the_parts_of_each_dualstack_job_are_the_rows_of_its_system():
+    assert dualstack_part_problems(E2E_YML.read_text(encoding="utf-8"), _ids()) == []
+
+
+_FAKE_JOB = """
+  {job}:
+    strategy:
+      matrix:
+        part: {parts}
+    steps:
+      - run: python -c "open('ci/required-suites.json')" >> "$GITHUB_ENV"  # DUALSTACK_PARTS=
+      - run: DUALSTACK_PART="${{{{ matrix.part }}}}/{den}" pytest
+"""
+_FAKE_IDS = ["wrapper.e2e.dualstack.linux.%d" % i for i in (1, 2, 3)] + ["wrapper.e2e.dualstack.windows.%d" % i for i in (1, 2)]
+
+
+def _fake_text(lin="[1, 2, 3]", win="[1, 2]", den="$DUALSTACK_PARTS"):
+    return (_FAKE_JOB.format(job="e2e-dualstack-linux", parts=lin, den=den) + _FAKE_JOB.format(job="e2e-dualstack-windows", parts=win, den=den)
+            + "\n  next-job:\n    steps: []\n")
+
+
+def test_the_fake_workflow_is_green():
+    assert dualstack_part_problems(_fake_text(), _FAKE_IDS) == []
+
+
+def test_a_part_list_that_differs_from_the_rows_is_red():
+    found = dualstack_part_problems(_fake_text(lin="[1, 2]"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-linux: part is [1, 2] and the rows of linux are numbered [1, 2, 3]"], found
+    found = dualstack_part_problems(_fake_text(win="[1, 2, 3]"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-windows: part is [1, 2, 3] and the rows of windows are numbered [1, 2]"], found
+    found = dualstack_part_problems(_fake_text(), _FAKE_IDS + ["wrapper.e2e.dualstack.linux.4"])
+    assert found == ["e2e-dualstack-linux: part is [1, 2, 3] and the rows of linux are numbered [1, 2, 3, 4]"], found
+
+
+def test_rows_that_are_not_numbered_from_one_without_a_gap_are_red():
+    ids = [i for i in _FAKE_IDS if not i.endswith("linux.2")]
+    found = dualstack_part_problems(_fake_text(lin="[1, 3]"), ids)
+    assert found == ["e2e-dualstack-linux: the rows wrapper.e2e.dualstack.linux.* are numbered [1, 3], not 1..n"], found
+
+
+def test_a_number_of_parts_written_by_hand_is_red():
+    found = dualstack_part_problems(_fake_text(den="8"), _FAKE_IDS)
+    assert len(found) == 2 and all("writes the number of parts by hand" in f for f in found), found

@@ -43,6 +43,11 @@ on:
           - all
           - windows-control-a
           - dualstack
+      core_ref:
+        description: "a commit of oss-invisible/core to install instead of the pinned core, for a proof of the matrix on a core not yet on the index; the dual-stack jobs only"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -1572,22 +1577,25 @@ jobs:
 
   # ``The network matrix of the dual-stack lab``: tests/test_dualstack_matrix_e2e.py, our browser and RETAIL Firefox 159 reading the same cells in the same lab (tests/_dualstack_lab.py),
   # the verdict "the same outcome as retail" or a difference declared in tests/gates/dualstack_known_differences.json. The file is split by DUALSTACK_PART (i/n) in the rows
-  # `wrapper.e2e.dualstack.linux.1` to `.3` and `wrapper.e2e.dualstack.windows.1` to `.2` of ci/required-suites.json, each part a job of its own (the cells share the machine with no other
+  # `wrapper.e2e.dualstack.linux.1` to `.8` and `wrapper.e2e.dualstack.windows.1` to `.3` of ci/required-suites.json, each part a job of its own, of 15 minutes at most (the cells share the machine with no other
   # browser, no xdist, no rerun); the shared e2e jobs leave the file out (the exclusion of tests/test_the_e2e_suite_is_accounted_for.py). Linux builds the lab with network namespaces
   # and so runs as root, the way the root suite does (`sudo -H -E env -u XDG_RUNTIME_DIR`, the engine copied to /opt/ff); Windows is an administrator and makes one loopback adapter.
   # The retail build is the official Firefox 159.0, fetched and verified by the core's scripts/retail/firefox_build.py (signature and sha256), never installed;
   # scripts/dualstack_probe.py retail-env writes where it is. The file of known differences may only shorten against main: origin/main is fetched, and a copy of main's file named by
   # DUALSTACK_MAIN_KNOWN (a root run has no business reading the runner's checkout through git). The report of each part (JSON and Markdown, DUALSTACK_REPORT_DIR) is uploaded.
+  # The number of parts is written in no job: a step counts the rows of its system in ci/required-suites.json (DUALSTACK_PARTS), and
+  # tests/test_the_e2e_suite_is_accounted_for.py holds the `part` list of each job to the numbers of those rows. The input `core_ref` (a dispatch only) installs a commit
+  # of oss-invisible/core in place of the pinned core, for a proof of the matrix on a core that is not on the index yet.
   e2e-dualstack-linux:
     name: e2e (dualstack, linux, part ${{ matrix.part }})
     needs: [core-on-index, linux-deps-e2e]
     if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with: { fetch-depth: 1 }
@@ -1597,6 +1605,40 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[dev]"
+      - name: The core of the commit given as core_ref, instead of the pinned core (dispatch only)
+        if: inputs.core_ref != ''
+        shell: bash
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$CORE_REF" | grep -Eq '^[0-9a-f]{7,40}$'; then
+            echo "core_ref must be a hexadecimal commit sha of 7 to 40 characters"
+            exit 1
+          fi
+          python -m pip install --no-deps "invisible-core @ git+https://github.com/oss-invisible/core@${CORE_REF}"
+          # The matrix runs as root, with `sudo -H -E env "PATH=$PATH" python`: the python of setup-python found through PATH is the one pip installed into, so root imports
+          # this core. The same print as root, with the same sudo and PATH, shows which core that is, and is red if its commit is not the one asked for.
+          sudo -H -E env -u XDG_RUNTIME_DIR "PATH=$PATH" python - "$CORE_REF" <<'PY'
+          import importlib.metadata as md, json, sys
+          import invisible_core
+          dist = md.distribution("invisible-core")
+          commit = json.loads(dist.read_text("direct_url.json"))["vcs_info"]["commit_id"]
+          print("invisible-core", dist.version, "commit", commit, "from", invisible_core.__file__)
+          sys.exit(0 if commit.startswith(sys.argv[1]) else 1)
+          PY
+      - name: The number of parts of this system (the rows of ci/required-suites.json)
+        shell: bash
+        env:
+          SYSTEM: linux
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import json, os
+          prefix = "wrapper.e2e.dualstack.%s." % os.environ["SYSTEM"]
+          rows = [r["id"] for r in json.load(open("ci/required-suites.json", encoding="utf-8")) if r["id"].startswith(prefix)]
+          assert rows, "no row of the registry starts with " + prefix
+          print("DUALSTACK_PARTS=%d" % len(rows))
+          PY
       - name: The Linux packages (the run's linux-deps-e2e job, no mirror)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1652,7 +1694,7 @@ jobs:
           python core/scripts/retail/firefox_build.py fetch --version 159.0 --work /opt/retail
           chmod -R go+rX /opt/retail
           python scripts/dualstack_probe.py retail-env --work /opt/retail >> "$GITHUB_ENV"
-      - name: The matrix, part ${{ matrix.part }} of 3, as root (network namespaces), alone on the machine
+      - name: The matrix, part ${{ matrix.part }}, as root (network namespaces), alone on the machine
         env:
           PYTHONUNBUFFERED: "1"
         run: |
@@ -1663,7 +1705,7 @@ jobs:
           ROOT_FF="/opt/ff/$(basename "$FF")"
           mkdir -p "$RUNNER_TEMP/dualstack-report"
           JUNIT="${RUNNER_TEMP}/dualstack-e2e.xml"
-          sudo -H -E env -u PYTEST_ADDOPTS -u XDG_RUNTIME_DIR "PATH=$PATH" INVPW_BINARY_PATH="$ROOT_FF" STEALTHFOX_E2E_BINARY="$ROOT_FF" DUALSTACK_PART="${{ matrix.part }}/3" DUALSTACK_REPORT_DIR="$RUNNER_TEMP/dualstack-report" python -u -m pytest tests/test_dualstack_matrix_e2e.py -m e2e -o addopts= -o junit_family=xunit2 -q -p no:cacheprovider -p no:rerunfailures -rs --junitxml="$JUNIT"
+          sudo -H -E env -u PYTEST_ADDOPTS -u XDG_RUNTIME_DIR "PATH=$PATH" INVPW_BINARY_PATH="$ROOT_FF" STEALTHFOX_E2E_BINARY="$ROOT_FF" DUALSTACK_PART="${{ matrix.part }}/$DUALSTACK_PARTS" DUALSTACK_REPORT_DIR="$RUNNER_TEMP/dualstack-report" python -u -m pytest tests/test_dualstack_matrix_e2e.py -m e2e -o addopts= -o junit_family=xunit2 -q -p no:cacheprovider -p no:rerunfailures -rs --junitxml="$JUNIT"
           python - "$JUNIT" <<'PY'
           import sys, xml.etree.ElementTree as ET
           root = ET.parse(sys.argv[1]).getroot()
@@ -1703,7 +1745,7 @@ jobs:
     needs: core-on-index
     if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a'
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 15
     # TEMP and TMP on D:\a\_temp, as every Windows job that launches a browser (see e2e-windows): on C: the profiles saturate the disk.
     env:
       TEMP: 'D:\a\_temp'
@@ -1711,7 +1753,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -1756,6 +1798,39 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[dev]"
+      - name: The core of the commit given as core_ref, instead of the pinned core (dispatch only)
+        if: inputs.core_ref != ''
+        shell: bash
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$CORE_REF" | grep -Eq '^[0-9a-f]{7,40}$'; then
+            echo "core_ref must be a hexadecimal commit sha of 7 to 40 characters"
+            exit 1
+          fi
+          python -m pip install --no-deps "invisible-core @ git+https://github.com/oss-invisible/core@${CORE_REF}"
+          # What was installed, and the commit pip recorded for it, red if it is not the one asked for.
+          python - "$CORE_REF" <<'PY'
+          import importlib.metadata as md, json, sys
+          import invisible_core
+          dist = md.distribution("invisible-core")
+          commit = json.loads(dist.read_text("direct_url.json"))["vcs_info"]["commit_id"]
+          print("invisible-core", dist.version, "commit", commit, "from", invisible_core.__file__)
+          sys.exit(0 if commit.startswith(sys.argv[1]) else 1)
+          PY
+      - name: The number of parts of this system (the rows of ci/required-suites.json)
+        shell: bash
+        env:
+          SYSTEM: windows
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import json, os
+          prefix = "wrapper.e2e.dualstack.%s." % os.environ["SYSTEM"]
+          rows = [r["id"] for r in json.load(open("ci/required-suites.json", encoding="utf-8")) if r["id"].startswith(prefix)]
+          assert rows, "no row of the registry starts with " + prefix
+          print("DUALSTACK_PARTS=%d" % len(rows))
+          PY
       - name: The security state (a fixed directory of the repository)
         shell: bash
         run: python scripts/ci_lab_security_state.py set --pin ci/security-state.pin.json
@@ -1787,12 +1862,12 @@ jobs:
         run: |
           python core/scripts/retail/firefox_build.py fetch --version 159.0 --work "$RUNNER_TEMP/retail"
           python scripts/dualstack_probe.py retail-env --work "$RUNNER_TEMP/retail" >> "$GITHUB_ENV"
-      - name: The matrix, part ${{ matrix.part }} of 2, as administrator (a loopback adapter), alone on the machine
+      - name: The matrix, part ${{ matrix.part }}, as administrator (a loopback adapter), alone on the machine
         env:
           PYTHONUNBUFFERED: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/dualstack-report"
-          INVPW_BINARY_PATH="$FF" STEALTHFOX_E2E_BINARY="$FF" DUALSTACK_PART="${{ matrix.part }}/2" DUALSTACK_REPORT_DIR="$RUNNER_TEMP/dualstack-report" python -u -m pytest tests/test_dualstack_matrix_e2e.py -m e2e -o addopts= -o junit_family=xunit2 -p no:cacheprovider -p no:rerunfailures -rs -v --junitxml="$RUNNER_TEMP/dualstack-e2e.xml"
+          INVPW_BINARY_PATH="$FF" STEALTHFOX_E2E_BINARY="$FF" DUALSTACK_PART="${{ matrix.part }}/$DUALSTACK_PARTS" DUALSTACK_REPORT_DIR="$RUNNER_TEMP/dualstack-report" python -u -m pytest tests/test_dualstack_matrix_e2e.py -m e2e -o addopts= -o junit_family=xunit2 -p no:cacheprovider -p no:rerunfailures -rs -v --junitxml="$RUNNER_TEMP/dualstack-e2e.xml"
           python - "$RUNNER_TEMP/dualstack-e2e.xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
           root = ET.parse(sys.argv[1]).getroot()
