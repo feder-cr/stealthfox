@@ -517,7 +517,7 @@ def test_a_socks5_cell_judges_the_atyp_and_the_doh_beside_its_columns():
     rec = standard_record()
     connect = [{"command": "CONNECT", "port": SITE_PORT, "atyp": 4, "outcome": "ok"}]
     echo = [{"service": "echo", "family": 6, "host": "icanhazip.com"}]
-    doh = [{"service": "doh", "type": "A"}, {"service": "doh", "type": "AAAA"}]
+    doh = [{"service": "doh", "type": "A", "name": "dual.test"}, {"service": "doh", "type": "AAAA", "name": "dual.test"}]
     refs = {"cli46/standard": run(copy.deepcopy(rec))}
     assert m.judge_cell(cell, run(rec, declared(1), proxy_log=connect, echo_log=echo, doh_log=doh), refs, fake_ports(), lambda a: None).differences == []
     today = m.judge_cell(cell, run(rec, declared(0), proxy_log=connect, echo_log=echo, doh_log=doh[:1]), refs, fake_ports(), lambda a: None).differences
@@ -528,9 +528,11 @@ def test_a_socks5_cell_judges_the_atyp_and_the_doh_beside_its_columns():
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the controls
 
-def control_record(lit6: str, dual: str, launch_ok: bool = True, rtc: Any = None) -> m.RunData:
+def control_record(lit6: str, dual: str, launch_ok: bool = True, rtc: Any = None, quic: bool = True) -> m.RunData:
     visits = [visit("dual", **({"outcome": "error:x"} if dual == "error" else {"family": int(dual)})), visit("lit6", **({"outcome": "error:x"} if lit6 == "error" else {"family": int(lit6)})),
               visit("lit4", 4)]
+    if quic:      # the server serves Alt-Svc: a destination that was reached is reached again over HTTP/3
+        visits += [visit(v["dest"], v["family"], "h3", n=2) for v in list(visits) if v["outcome"] == "ok"]
     data = run(record(visits, rtc if rtc is not None else webrtc(), launch_ok=launch_ok))
     data.record["tls"] = cells.TLS_RETAIL_CA
     return data
@@ -792,3 +794,46 @@ def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_res
     assert verdict.red, "the rest is red and the calibration is there all the same"
     text = m.render_markdown({"part": "1/1", "platform": "linux", "red": verdict.red, "diagnosis": {}, "os_perimeter": {}, "cells": {}, "known": verdict.known})
     assert "Declared differences (calibration)" in text and "| proxy-http-v4first |" in text and "| not seen |" in text
+
+
+def test_the_doh_judges_the_names_of_the_page_and_shows_the_other_names_apart():
+    page, ice = "dual.test", m.services.STUN_HOST
+    asked = lambda *items: [{"service": "doh", "name": n, "type": t} for n, t in items]      # noqa: E731
+    assert {page, "v6only.test", "v4only.test", m.services.HINT_HOST} <= m.PAGE_NAMES and ice not in m.PAGE_NAMES
+    # the core of today declares v6=0: the page asks A only, and the ICE lookup of the STUN name asks A and AAAA
+    today = asked((page, "A"), (ice, "A"), (ice, "AAAA"))
+    assert m.check_doh(today, 0) is None, "an AAAA of a name that is not the page's is not a difference of the page"
+    assert m.doh_names(today) == "dual.test:A, stun.test (not a name of the page):A+AAAA"
+    assert m.check_doh(asked((page, "A"), (page, "AAAA"), (ice, "AAAA")), 0).signature == "doh.types ours=A+AAAA expected=A", "an AAAA for the page's own name is a real difference"
+    assert m.check_doh(asked((ice, "A"), (ice, "AAAA")), 0).signature == "doh.types ours=none expected=A" and m.doh_names([]) == "none"
+    assert m.check_doh(asked((page, "A"), (page, "AAAA")), 1) is None
+
+
+def test_retail_that_reaches_a_destination_and_never_over_http3_on_a_network_with_udp_is_a_broken_control():
+    for label in ("cli4", "cli6", "cli46"):
+        ref = m.Reference(label, "standard")
+        good = control_record("6", "6") if label != "cli4" else control_record("error", "4")
+        assert m.control_problems({ref.id: good}, [ref]) == [], label
+        silent = control_record("6", "6", quic=False) if label != "cli4" else control_record("error", "4", quic=False)
+        problems = m.control_problems({ref.id: silent}, [ref])
+        assert any("never over HTTP/3 (h3.dual is no-h3)" in p and "prove nothing" in p for p in problems), (label, problems)
+    ref = m.Reference("cli46u", "standard")
+    assert m.control_problems({ref.id: control_record("6", "6", quic=False)}, [ref]) == [], "cli46u drops UDP: there is no HTTP/3 to reach"
+    only_one = control_record("6", "6")
+    only_one.record["visits"] = [v for v in only_one.record["visits"] if not (v["dest"] == "lit4" and v["n"] == 2)]
+    named = m.control_problems({"cli46/standard": only_one}, [m.Reference("cli46", "standard")])
+    assert len(named) == 1 and "lit4" in named[0]
+
+
+def test_the_report_opens_with_the_line_of_issue_651_for_each_cell():
+    cell = {"references": ["cli46/standard"], "status": "RED", "declared_v6": 0, "rows": [{"signature": "zone.timezone ours=Europe/Berlin expected=Europe/Lisbon", "status": "differs"}],
+            "readings_ours": {"tcp.dual": "ok/4/h2", "tcp.v6only": "error", "tcp.lit6": "ok/6/h2", "webrtc.reflexive": "srflx/udp/4/public"},
+            "readings_retail": {"tcp.dual": "ok/6/h2", "tcp.v6only": "ok/6/h2", "tcp.lit6": "ok/6/h2", "webrtc.reflexive": "rel:srflx/6/udp/matches_host=False|srflx/udp/4/public|srflx/udp/6/public"}}
+    report = {"part": "1/3", "platform": "linux", "red": ["x"], "diagnosis": {}, "os_perimeter": {}, "cells": {"direct-cli46": cell, "context-c": {**cell, "rows": [], "declared_v6": None}}}
+    rows = m.summary_rows(report)
+    assert rows[0] == {"cell": "direct-cli46", "v6 declared (ours vs expected)": "0 vs 1", "tcp.dual": "ok/4/h2 vs ok/6/h2", "tcp.v6only": "error vs ok/6/h2", "tcp.lit6": "ok/6/h2 vs ok/6/h2",
+                       "IPv6 srflx": "no vs yes", "zone": "ours=Europe/Berlin expected=Europe/Lisbon"}
+    assert rows[1]["v6 declared (ours vs expected)"] == "? vs -" and rows[1]["zone"] == "-"
+    text = m.render_markdown(report)
+    assert text.index("The line of issue 651") < text.index("- RED") < text.index("| cell | retail reference |")
+    assert "| direct-cli46 | 0 vs 1 | ok/4/h2 vs ok/6/h2 | error vs ok/6/h2 | ok/6/h2 vs ok/6/h2 | no vs yes | ours=Europe/Berlin expected=Europe/Lisbon |" in text

@@ -166,7 +166,8 @@ def h1_get(host: str, port: int, bundle: Path, path: str) -> Tuple[int, Dict[str
         connection.close()
 
 
-async def _h3_get(host: str, port: int, bundle: Path, path: str) -> Tuple[int, Dict[bytes, bytes], bytes]:
+async def _h3_get(host: str, port: int, bundle: Path, path: Optional[str], server_name: Optional[str] = None) -> Tuple[int, Dict[bytes, bytes], bytes]:
+    """One GET over HTTP/3 (``server_name`` is the SNI, the host by default); with ``path`` None the connection is made and closed with no request: (0, {}, b"")."""
     from aioquic.asyncio import connect
     from aioquic.asyncio.protocol import QuicConnectionProtocol
     from aioquic.h3.connection import H3_ALPN, H3Connection
@@ -190,8 +191,10 @@ async def _h3_get(host: str, port: int, bundle: Path, path: str) -> Tuple[int, D
                 if getattr(http_event, "stream_ended", False) and not self.ended.done():
                     self.ended.set_result(None)
 
-    configuration = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN, cafile=str(bundle))
+    configuration = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN, cafile=str(bundle), server_name=server_name)
     async with connect(host, port, configuration=configuration, create_protocol=Client) as client:
+        if path is None:
+            return 0, {}, b""
         stream = client._quic.get_next_available_stream_id()
         client.http.send_headers(stream, [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", host.encode()), (b":path", path.encode())], end_stream=True)
         client.transmit()
@@ -821,3 +824,17 @@ def test_a_bare_tcp_connection_is_recorded_when_it_is_accepted(running):
         bare.close()
     mine = _connection_records(running, before, port)
     assert [(r["event"], r["family"]) for r in mine] == [("accept", 4)], "accepted, no handshake, no request: %s" % mine
+
+
+def test_a_quic_connection_is_recorded_when_its_handshake_completes_before_its_request(running):
+    port = running.ports["site"]
+    before = len(running.records())
+    asyncio.run(_h3_get(LOOP4, port, running.bundle, None, server_name=services.PRE_HOST))      # the connection ahead of a request: no request is ever sent
+    asyncio.run(_h3_get(LOOP6, port, running.bundle, "/family?v=3", server_name=lab.NAMES["dual"]))
+    quic = [r for r in new_records(running, before) if r["service"] == "site" and r["transport"] == "quic"]
+    handshakes, requests = [r for r in quic if r["event"] == "handshake"], [r for r in quic if r["event"] == "request"]
+    assert len(handshakes) == 2 and len(requests) == 1, "one handshake for each QUIC connection and one request: %s" % quic
+    ahead, second = handshakes
+    assert (ahead["host"], ahead["family"], ahead["port"], ahead["alpn"]) == (services.PRE_HOST, 4, port, "h3"), "the handshake of a QUIC connection with no request must be recorded with the SNI: %s" % quic
+    assert (second["host"], second["family"]) == (lab.NAMES["dual"], 6) and (requests[0]["path"], requests[0]["query"]) == ("/family", "?v=3")
+    assert ahead["seq"] < second["seq"] < requests[0]["seq"], "the handshake is recorded before the request of its connection: %s" % quic

@@ -74,6 +74,8 @@ RETAIL_CAPABILITIES = {TLS_RETAIL: True}
 GOTO_MS = 60000
 WEBRTC_DEADLINE_S = 90.0
 SETTLE_DEADLINE_S = 30.0
+#: The deadline of the wait for the QUIC connection that an Alt-Svc makes the browser open in the background: the event is a record of the site in the log of the lab, the deadline only ends a hang.
+QUIC_DEADLINE_S = 30.0
 PAUSE_MS = 200
 #: The query of the document the WebRTC read runs on: the visit number 0, never a visit of the output.
 WEBRTC_VISIT = 0
@@ -84,7 +86,7 @@ MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.str
 #: The environment variables of the core's process that a case puts in (names from the core, ``REQUESTS_CA_BUNDLE`` is the one of ``requests``).
 CA_BUNDLE_VARIABLE = "REQUESTS_CA_BUNDLE"
 
-CASE_KEYS = ("name", "road", "destinations", "site_port", "hint_port", "h3_visits", "webrtc", "session", "prefs", "declaration", "contexts", "ca_bundle", "geoip_mmdb", "seed")
+CASE_KEYS = ("name", "road", "destinations", "site_port", "hint_port", "h3_visits", "webrtc", "session", "prefs", "declaration", "contexts", "ca_bundle", "geoip_mmdb", "seed", "site_log")
 WEBRTC_KEYS = ("permission", "stun", "stun_port")
 CONTEXT_KEYS = ("name", "road", "destinations")
 ROAD_KEYS = ("kind", "host", "port", "user", "password")
@@ -185,7 +187,7 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
     destinations = parse_destinations("destinations", case.get("destinations", []))
     out: Dict[str, Any] = {"name": name, "road": parse_road("road", case.get("road", {"kind": ROAD_DIRECT})), "destinations": destinations,
                            "h3_visits": 0, "webrtc": None, "session": bool(case.get("session", False)), "prefs": {}, "declaration": None, "contexts": [],
-                           "ca_bundle": None, "geoip_mmdb": None, "seed": DEFAULT_SEED}
+                           "ca_bundle": None, "geoip_mmdb": None, "seed": DEFAULT_SEED, "site_log": None}
     out["contexts"] = parse_contexts(case.get("contexts", []), side)
     used = set(destinations).union(*[set(c["destinations"]) for c in out["contexts"]])
     if used & set(SITE_DESTINATIONS):
@@ -214,6 +216,9 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
         out[key] = value
     if "seed" in case:
         out["seed"] = _number("seed", case["seed"], 0)
+    if case.get("site_log") is not None and not isinstance(case["site_log"], str):
+        raise _refuse("site_log", "is %r" % (case["site_log"],), "write the path of the log of the lab's sites, or leave it out")
+    out["site_log"] = case.get("site_log")
     if side == "retail" and out["declaration"] is not None:
         raise _refuse("declaration", "is for ours only (retail has no declaration)", "leave it out of the retail case")
     return out
@@ -554,8 +559,9 @@ def read_page(state: Any) -> Dict[str, Any]:
 
 
 def visit_row(context: str, dest: str, n: int, outcome: str, read: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A visit of the output. ``quic`` is None unless the executor waited for the QUIC connection of the Alt-Svc after it (``wait_for_quic``)."""
     read = read or {}
-    return {"context": context, "dest": dest, "n": n, "outcome": outcome, "family": read.get("family"), "protocol": read.get("protocol"), "next_hop": read.get("next_hop")}
+    return {"context": context, "dest": dest, "n": n, "outcome": outcome, "family": read.get("family"), "protocol": read.get("protocol"), "next_hop": read.get("next_hop"), "quic": None}
 
 
 def settle(tab: Tab) -> None:
@@ -608,15 +614,57 @@ def another_visit(seen: Sequence[Tuple[str, Optional[str]]], budget: int) -> boo
     return True
 
 
+def log_mark(path: Path) -> int:
+    """The number of the last event in the log of the lab's sites (``seq``; 0 for none): what happened after it happened after now."""
+    return max([int(r.get("seq", 0)) for r in lab.read_jsonl(path)] or [0])
+
+
+def quic_target(case: Dict[str, Any], dest: str) -> Tuple[Optional[str], int]:
+    """``(the name the QUIC handshake of ``dest`` carries, the port of the site)``: the name is None for a literal (no server name is sent for an address)."""
+    if dest == HINT_DESTINATION:
+        return services.HINT_HOST, case["hint_port"]
+    return (lab.NAMES.get(dest), case["site_port"])
+
+
+def quic_handshake(records: Sequence[Dict[str, Any]], mark: int, host: Optional[str], port: int) -> Optional[Dict[str, Any]]:
+    """The first record of a site after ``mark`` that says a QUIC connection of the client reached the port (a handshake or a request over the transport ``quic``), for that name when there is one."""
+    for r in records:
+        if (int(r.get("seq", 0)) > mark and r.get("service") in ("site", "hint") and r.get("transport") == "quic" and r.get("event") in ("handshake", "request") and r.get("port") == port
+                and (host is None or r.get("host") in (host, ""))):
+            return r
+    return None
+
+
+def wait_for_quic(tab: Tab, case: Dict[str, Any], dest: str, mark: int) -> Dict[str, Any]:
+    """After a visit that was not HTTP/3, until the log of the sites shows the QUIC connection the browser opens in the background because of the Alt-Svc it read (the event, with a deadline: the next
+    visit would otherwise reuse the HTTP/2 connection that is already open). ``{"handshake": bool, "family": 4 | 6 | None}``; the visit that follows is made whether it came or not."""
+    host, port = quic_target(case, dest)
+    path = Path(case["site_log"])
+    found: Dict[str, Any] = {}
+
+    def arrived() -> bool:
+        record = quic_handshake(lab.read_jsonl(path), mark, host, port)
+        found["record"] = record
+        return record is not None
+
+    wait_until(arrived, QUIC_DEADLINE_S, tab.pause)
+    record = found.get("record")
+    return {"handshake": record is not None, "family": record.get("family") if record else None}
+
+
 def visit_destination(tab: Tab, case: Dict[str, Any], record: Dict[str, Any], context: str, dest: str) -> None:
     seen: List[Tuple[str, Optional[str]]] = []
     budget = 1 + case["h3_visits"]
     while True:
         n = len(seen) + 1
+        mark = log_mark(Path(case["site_log"])) if case["site_log"] else 0
         row = read_visit(tab, context, dest, n, visit_url(case, dest, n), record["errors"])
-        record["visits"].append(row)
         seen.append((row["outcome"], row["protocol"]))
-        if not another_visit(seen, budget):
+        more = another_visit(seen, budget)
+        if case["site_log"] and more and row["outcome"] == OUTCOME_OK and row["protocol"] != H3:
+            row["quic"] = wait_for_quic(tab, case, dest, mark)
+        record["visits"].append(row)
+        if not more:
             return
 
 

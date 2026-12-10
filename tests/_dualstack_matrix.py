@@ -223,6 +223,8 @@ def reads_of(workload: str) -> List[str]:
     return list(spec.get("reads", spec["destinations"]))
 
 
+#: The networks of the lab whose UDP is carried: retail must reach HTTP/3 there, or the h3 columns compare two absences.
+UDP_NETWORKS = ("cli4", "cli6", "cli46")
 FAMILY_NET = {proxies.V4: "cli4", proxies.V6: "cli6", proxies.V6FIRST: "cli46", proxies.V4FIRST: "cli46"}
 
 
@@ -439,7 +441,7 @@ def _body(name: str, workload: str, ports: Ports) -> Dict[str, Any]:
     return case
 
 
-def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str) -> Dict[str, Any]:
+def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_log: Optional[str] = None) -> Dict[str, Any]:
     """The case file of ours for ``cell``: the workload, the road, the contexts, the prefs (the DoH provider of the lab where a proxy is used), the declaration, the authority of the lab and its GeoIP database."""
     case = _body(cell.id, cell.workload, ports)
     case["road"] = _road_json(cell.road, ports)
@@ -450,16 +452,20 @@ def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str) -> Dic
     if cell.declaration is not None:
         case["declaration"] = cell.declaration
     case.update({"ca_bundle": ca_bundle, "geoip_mmdb": geoip_mmdb, "seed": SEED})
+    if site_log is not None:
+        case["site_log"] = site_log
     return case
 
 
-def build_reference_case(ref: Reference, ports: Ports, ca_bundle: str) -> Dict[str, Any]:
+def build_reference_case(ref: Reference, ports: Ports, ca_bundle: str, site_log: Optional[str] = None) -> Dict[str, Any]:
     """The case file of the retail run of ``ref``: no declaration, no contexts, the same prefs ours was given where the cell says so, and the authority of the lab (the executor imports it into the retail profile)."""
     case = _body("retail-" + ref.id, ref.workload, ports)
     case["road"] = _road_json(ref.road, ports)
     if ref.prefs:
         case["prefs"] = dict(ref.prefs)
     case["ca_bundle"] = ca_bundle
+    if site_log is not None:
+        case["site_log"] = site_log
     return case
 
 
@@ -652,11 +658,26 @@ def check_atyp(proxy_log: Sequence[Dict[str, Any]], site_port: int, echo_log: Se
     return Difference("atyp.family", "atyp.family ours=%s expected=%s" % (family if family else "name", "+".join(str(f) for f in seen)))
 
 
+#: The names of the pages of the lab: what the browser looks up to load a destination. Any other name a session asks the DoH for (the STUN server of an ICE lookup) is not a name of the page.
+PAGE_NAMES = frozenset(lab.NAMES.values()) | {services.HINT_HOST, services.PRE_HOST}
+
+
+def doh_names(doh_log: Sequence[Dict[str, Any]]) -> str:
+    """The names the session asked the DoH for with the types of each (``dual.test:A+AAAA, stun.test:A+AAAA``), the names of the page first: the report shows where an AAAA query comes from."""
+    asked: Dict[str, set] = {}
+    for r in doh_log:
+        if r.get("type") in ("A", "AAAA"):
+            asked.setdefault(str(r.get("name")), set()).add(str(r.get("type")))
+    ordered = sorted(asked, key=lambda name: (name not in PAGE_NAMES, name))
+    return ", ".join("%s%s:%s" % (name, "" if name in PAGE_NAMES else " (not a name of the page)", "+".join(sorted(asked[name]))) for name in ordered) or "none"
+
+
 def check_doh(doh_log: Sequence[Dict[str, Any]], declared: Optional[int]) -> Optional[Difference]:
-    """Through a SOCKS proxy the names go to the lab's DoH: type A always, type AAAA if and only if the session declares IPv6."""
+    """Through a SOCKS proxy the names of the PAGE go to the lab's DoH: type A always, type AAAA if and only if the session declares IPv6. The lookups of the ICE servers (a STUN name) are not the page's
+    and are not judged here; ``doh_names`` shows them in the report."""
     if declared is None:
         return _unmeasured("doh.types", "A, and AAAA when v6 is declared")
-    asked = sorted({str(r.get("type")) for r in doh_log if r.get("type") in ("A", "AAAA")})
+    asked = sorted({str(r.get("type")) for r in doh_log if r.get("type") in ("A", "AAAA") and r.get("name") in PAGE_NAMES})
     want = ["A", "AAAA"] if declared else ["A"]
     return None if asked == want else Difference("doh.types", "doh.types ours=%s expected=%s" % ("+".join(asked) or "none", "+".join(want)))
 
@@ -833,7 +854,9 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
     differences, broken = compare(mine, family_ref, udp_ref, skip)
     result.differences += differences
     result.reference_problems += ["the retail reading %s was not measured" % column for column in broken]
-    result.readings_ours, result.readings_retail = mine, {**udp_ref, **family_ref}
+    result.readings_ours = dict(mine)
+    result.readings_retail = {**{k: v for k, v in udp_ref.items() if slot_of(k.split("/")[-1]) == UDP}, **{k: v for k, v in family_ref.items() if slot_of(k.split("/")[-1]) == FAMILY}}
+    result.readings_ours["doh.names"] = doh_names(ours.doh_log)      # shown in the report, never compared
     declared = declared_v6(ours.declared)
     for check in cell.checks:
         found: List[Optional[Difference]] = []
@@ -878,6 +901,11 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
             problems.append("the retail run %s: the fence request is not in the record of the site, so what its preconnect did was not measured" % ref.id)
         values = readings(data.record, webrtc=True)
         problems += ["the retail run %s: %s was not measured" % (ref.id, column) for column, value in sorted(values.items()) if value == UNMEASURED]
+        if ref.road is None and ref.net in UDP_NETWORKS and WORKLOADS[ref.workload]["h3_visits"] > 0:
+            for column, value in sorted(values.items()):
+                if column.startswith("tcp.") and value.startswith("ok/") and not values.get("h3." + column[4:], "").startswith("h3/"):
+                    problems.append("the retail run %s reached %s and never over HTTP/3 (%s is %s) on a network that carries UDP, from a server that serves Alt-Svc: the h3 columns prove nothing"
+                                    % (ref.id, column[4:], "h3." + column[4:], values.get("h3." + column[4:])))
         if ref.workload != "standard" or ref.road is not None:
             continue
         if ref.net in ("cli46", "cli6") and not values.get("tcp.lit6", "").startswith("ok/6"):
@@ -1011,10 +1039,46 @@ def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perime
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the report
 
+SUMMARY_COLUMNS = ("v6 declared (ours vs expected)", "tcp.dual", "tcp.v6only", "tcp.lit6", "IPv6 srflx", "zone")
+
+
+def _srflx6(value: Optional[str]) -> str:
+    return "-" if value is None else "yes" if "srflx/udp/6/" in value else "no"
+
+
+def summary_rows(report: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The line of issue 651 for each cell of the report, ours against retail: the v6 the session declared against what the road gives, ``tcp.dual``, ``tcp.v6only`` and ``tcp.lit6`` (ours vs retail), whether a
+    server-reflexive candidate over IPv6 was gathered (ours vs retail), and the zone (``ok`` or ours against the expected one). A cell has a dash where it does not read the column."""
+    rows: List[Dict[str, str]] = []
+    for cell_id, item in report["cells"].items():
+        ours, retail = item.get("readings_ours") or {}, item.get("readings_retail") or {}
+        try:
+            cell = cell_by_id(cell_id)
+        except KeyError:
+            cell = None
+        v6 = item.get("declared_v6")
+        wanted = None if cell is None or cell.expect_v6 is None else int(cell.expect_v6)
+        zone = "-"
+        if cell is not None and "zone" in cell.checks:
+            zone = "ok"
+            for r in item.get("rows") or []:
+                if r["signature"].startswith("zone.timezone"):
+                    zone = r["signature"].split(" ", 1)[1]
+        row = {"cell": cell_id, SUMMARY_COLUMNS[0]: "%s vs %s" % ("?" if v6 is None else v6, "-" if wanted is None else wanted)}
+        for column in SUMMARY_COLUMNS[1:4]:
+            row[column] = "%s vs %s" % (ours.get(column, "-"), retail.get(column, "-")) if column in ours else "-"
+        row[SUMMARY_COLUMNS[4]] = "%s vs %s" % (_srflx6(ours.get("webrtc.reflexive")), _srflx6(retail.get("webrtc.reflexive"))) if "webrtc.reflexive" in ours else "-"
+        row[SUMMARY_COLUMNS[5]] = zone
+        rows.append(row)
+    return rows
+
+
 def render_markdown(report: Dict[str, Any]) -> str:
     """The report of a part as Markdown: the verdict, then one line per cell with its references and what differs."""
     lines = ["## Dual-stack matrix: our browser against retail 159 (part %s, %s)" % (report["part"], report["platform"]), "",
              "Verdict: **%s**" % ("same as retail, but for the declared differences" if not report["red"] else "RED (%d)" % len(report["red"])), ""]
+    lines += ["The line of issue 651, ours vs retail:", "", "| cell | " + " | ".join(SUMMARY_COLUMNS) + " |", "|---|" + "---|" * len(SUMMARY_COLUMNS)]
+    lines += ["| %s | %s |" % (row["cell"], " | ".join(row[c] for c in SUMMARY_COLUMNS)) for row in summary_rows(report)] + [""]
     lines += ["- RED: %s" % text for text in report["red"]] + [""]
     lines += ["| cell | retail reference | status | differences |", "|---|---|---|---|"]
     for cell_id, item in report["cells"].items():

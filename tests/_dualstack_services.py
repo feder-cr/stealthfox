@@ -14,7 +14,8 @@ exit of the core.
   ``{"family": 4 | 6, "protocol": "h1" | "h2" | "h3"}`` (text/plain, as ``_dualstack_echo`` does) with ``Access-Control-Allow-Origin: *`` and ``Alt-Svc: h3=":<port>"``; any other path is a 404. The
   record of the sites holds, for each request, the transport (tcp, quic), the family, the ALPN (``h2``, ``http/1.1``, ``h3``), the host asked for (``:authority`` or ``Host``), the path and the whole
   query (``?v=3``, empty with none). Every TCP connection accepted is recorded too, before anything is read from it (``event`` ``accept``, with a ``conn`` number), and again when its TLS handshake
-  ends (``event`` ``handshake``, the server name the client sent as ``host``): a connection the browser opens ahead of any request is in the record with no request after it. Every record of every
+  ends (``event`` ``handshake``, the server name the client sent as ``host``): a connection the browser opens ahead of any request is in the record with no request after it. A QUIC connection has the same ``handshake`` record
+  (``transport`` ``quic``, ``alpn`` ``h3``, ``host`` the SNI) when aioquic says the handshake is completed, before any request of it. Every record of every
   service carries ``seq``, the number of the event in the order the log was written (no check reads a time). ``GET /preconnect`` answers a page whose only content is
   ``<link rel="preconnect" href="https://pre.test:<port>">``, and ``pre.test`` is a name of the site (A and AAAA) that nothing else names. The same site is also served on the port 443 (the
   ``hint`` site): the HTTPS record of ``h3hint.test`` carries no port, and a record with no port means 443.
@@ -568,6 +569,28 @@ def _tls_server(certificate: Path, key: Path, alpn: Sequence[str]) -> ssl.SSLCon
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the site
 
+_HELLO = threading.local()
+
+
+def _tap_client_hello() -> None:
+    """Makes the server name of the ClientHello readable after aioquic has handled a datagram: aioquic keeps none on the server side (the TLS context of a server connection forgets the hello once it has
+    answered), and the record of a QUIC handshake must say which name the client asked for. ``aioquic.tls.pull_client_hello`` is wrapped ONCE for the process by a function that returns exactly what
+    it returned and leaves the ``server_name`` of the hello in a thread-local slot; the QUIC server handles a datagram synchronously on one thread, so the slot read right after it is that datagram's."""
+    import aioquic.tls as tls
+
+    if getattr(tls.pull_client_hello, "lab_tap", False):
+        return
+    original = tls.pull_client_hello
+
+    def tapped(buf: Any) -> Any:
+        hello = original(buf)
+        _HELLO.server_name = hello.server_name
+        return hello
+
+    tapped.lab_tap = True       # type: ignore[attr-defined]
+    tls.pull_client_hello = tapped
+
+
 class SiteServer:
     """HTTPS (TCP: h2 or h1.1 by ALPN) and HTTP/3 (UDP: QUIC) at one port number on every address of the site. ``name`` is what its records say (``site`` or ``hint``)."""
 
@@ -689,13 +712,17 @@ class SiteServer:
                 self._http: Any = None
                 self._handshaking: Optional[str] = None
                 self._began = False
+                self._server_name: Optional[str] = None
 
             def datagram_received(self, data: bytes, addr: Any) -> None:
                 if not self._began:                       # the first datagram of a peer is the start of its handshake: registered before the server answers it
                     self._began = True
                     self._handshaking = addr[0]
                     site._quic_first.began(addr[0])
+                _HELLO.server_name = None
                 super().datagram_received(data, addr)
+                if self._server_name is None and getattr(_HELLO, "server_name", None) is not None:
+                    self._server_name = _HELLO.server_name      # the ClientHello may take more than one datagram: the name is taken from the one that completes it
                 if self._quic._close_event is not None:
                     self._handshake_ended()
 
@@ -707,6 +734,10 @@ class SiteServer:
             def quic_event_received(self, event: Any) -> None:
                 if isinstance(event, (HandshakeCompleted, ConnectionTerminated)):
                     self._handshake_ended()
+                if isinstance(event, HandshakeCompleted):
+                    peer = _unmapped(self._quic._network_paths[0].addr[0])
+                    site._record({"service": site.name, "event": "handshake", "transport": "quic", "family": family_of(peer), "alpn": "h3", "host": self._server_name or "", "port": site.port,
+                                  "client": lab.client_of_source(peer)})
                 if isinstance(event, ProtocolNegotiated):
                     self._http = H3Connection(self._quic)
                 if self._http is None:
@@ -740,6 +771,7 @@ class SiteServer:
         asyncio.set_event_loop(loop)
         endpoints: List[Any] = []
         try:
+            _tap_client_hello()
             configuration = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
             if self._idle is not None:
                 configuration.idle_timeout = self._idle
