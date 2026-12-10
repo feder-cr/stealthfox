@@ -1,7 +1,7 @@
 """The network a session declares to the engine follows the exit the core measured, and the wrapper keeps that exit as ONE fact (no browser).
 
 The core measures where a session leaves from once (``invisible_core.measure_exit``, an ``Exit``) and says in the declared network whether that exit has
-IPv6 (``v6``) and its /64 (``p6``). The wrapper used to copy the pieces of the measurement into the session field by field in four places, and drew the
+IPv6 (``v6``; the declaration has two fields, the address itself is observed by the engine). The wrapper used to copy the pieces of the measurement into the session field by field in four places, and drew the
 declaration in ``__init__`` before any measurement existed: every session declared no IPv6, and a site saw a Firefox with only IPv4 on a network that has
 both. Now:
 
@@ -22,7 +22,7 @@ import pathlib
 
 import pytest
 
-from _ipv6_documentation import V6_EXIT, V6_PREFIX
+from _ipv6_documentation import V6_EXIT
 from _lab_egress import an_exit
 from invisible_core import SessionGeo, decide_session_locale
 from invisible_playwright import _session
@@ -45,8 +45,8 @@ def _geo(**exit_kwargs):
 # -- (a) the helper takes the exit of the geo into the declaration, on the roads that compose a session --------------------------------------------
 
 @pytest.mark.parametrize("exit_kwargs, tail", [
-    ({"v6": V6_EXIT}, ";v6=1;p6=%s" % V6_PREFIX),
-    ({}, ";v6=0;p6="),
+    ({"v6": V6_EXIT}, ";v6=1"),
+    ({}, ";v6=0"),
 ], ids=["with-ipv6", "without-ipv6"])
 def test_default_session_declares_the_ipv6_of_the_exit(monkeypatch, exit_kwargs, tail):
     """The server's default session (what a launch naming no session gets): the geo seam of the wrapper answers an exit, and the environment it
@@ -59,8 +59,8 @@ def test_default_session_declares_the_ipv6_of_the_exit(monkeypatch, exit_kwargs,
 
 
 @pytest.mark.parametrize("exit_kwargs, tail", [
-    ({"v6": V6_EXIT}, ";v6=1;p6=%s" % V6_PREFIX),
-    ({}, ";v6=0;p6="),
+    ({"v6": V6_EXIT}, ";v6=1"),
+    ({}, ";v6=0"),
 ], ids=["with-ipv6", "without-ipv6"])
 def test_the_served_browser_declares_the_ipv6_of_the_exit(monkeypatch, declared_engine, exit_kwargs, tail):
     """``launch_server``'s road (``remote._launch_params``): the core's ``prepare_session_geo`` answers an exit, and the environment of the engine
@@ -83,7 +83,7 @@ def test_applying_a_geo_keeps_the_zone_the_language_the_position_and_the_exit_wh
     assert session._locale is geo.locale
     assert session._exit is geo.exit, "the exit is kept whole, never as the pieces of it"
     assert session._geolocation == geo.geolocation_override() == {"latitude": 45.0, "longitude": 9.0, "accuracy": 50.0}
-    assert _session.declared_network(session).endswith(";v6=1;p6=%s" % V6_PREFIX)
+    assert _session.declared_network(session).endswith(";v6=1")
 
 
 def test_the_four_places_that_compose_a_session_apply_the_geo_with_the_one_helper():
@@ -126,9 +126,9 @@ def test_the_environment_is_composed_from_the_exit_of_the_moment(cls, declared_e
     """The declaration is not drawn once in `__init__`: an exit set after it (the geo step) is what the environment declares."""
     session = cls(seed=7)
     session._exit = an_exit()
-    assert session._build_env({})[NETWORK].endswith(";v6=0;p6=")
+    assert session._build_env({})[NETWORK].endswith(";v6=0")
     session._exit = an_exit(v6=V6_EXIT)
-    assert session._build_env({})[NETWORK].endswith(";v6=1;p6=%s" % V6_PREFIX)
+    assert session._build_env({})[NETWORK].endswith(";v6=1")
 
 
 # -- (b) the UDP verdict that goes to the server is the one the exit derives ---------------------------------------------------------------------

@@ -123,13 +123,17 @@ def test_an_actionability_timeout_is_playwright_s_timeout():
 
 @pytest.mark.unit
 def test_context_options_have_no_bound_of_their_own(monkeypatch):
-    """newContext carries no timeout in Playwright, like newPage (#321)."""
+    """newContext carries no timeout in Playwright, like newPage (#321). The exit of the context's proxy is a made-up one (the subject is
+    the commands, not the measurement), and the zone is written because the lab address is in no geoip database."""
+    from invisible_core import _geo
+    from _lab_egress import an_exit
+    monkeypatch.setattr(_geo, "measure_exit", lambda proxy=None, stun_servers=(), **kw: an_exit(verdict="coherent"))
     engine = _Engine()
     seen = _launch(monkeypatch, engine)
     try:
         engine.bounds.clear()
         seen["browser"].op_new_context({
-            "proxy": PROXY, "extraHTTPHeaders": [{"name": "a", "value": "b"}],
+            "proxy": PROXY, "timezoneId": "Europe/Berlin", "extraHTTPHeaders": [{"name": "a", "value": "b"}],
             "offline": True, "geolocation": {"latitude": 1, "longitude": 2},
             "httpCredentials": {"username": "u", "password": "p"},
             "ignoreHTTPSErrors": True, "bypassCSP": True,

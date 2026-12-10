@@ -1,7 +1,7 @@
 """A session with no proxy that leaves from an exit with IPv6 declares IPv6 to the engine (no browser).
 
 THE BOUNDARY. A launch measures where it leaves from (the echoes of ``invisible_core._geo``, asked through ``_geo._http_get``) and composes the
-environment of the engine from that: ``STEALTHFOX_WEBRTC_NETWORK`` says ``v6=1`` and the /64 of the exit when the exit has IPv6, and ``v6=0`` when it has not.
+environment of the engine from that: ``STEALTHFOX_WEBRTC_NETWORK`` says ``v6=1`` when the exit has IPv6 and ``v6=0`` when it has not (two fields: the address itself is observed by the engine).
 Before the exit was read as one fact, a direct session declared ``v6=0`` whatever the network said, while the page behind it was reachable over IPv6: the
 engine hid an IPv6 the host had, and a page that asked for one saw a network that did not match the exit.
 
@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from _ipv6_documentation import V6_EXIT, V6_PREFIX
+from _ipv6_documentation import V6_EXIT
 from _lab_egress import LAB_EGRESS_IP, use_the_lab_database
 from invisible_playwright import launcher
 
@@ -84,11 +84,11 @@ def _declaration_of_a_launch(monkeypatch, tmp_path, declared_engine, host_has_ip
 
 def test_a_direct_session_on_an_exit_with_ipv6_declares_it_with_the_prefix_of_the_exit(monkeypatch, tmp_path, declared_engine):
     declared = _declaration_of_a_launch(monkeypatch, tmp_path, declared_engine, host_has_ipv6=True)
-    assert declared.endswith(";v6=1;p6=%s" % V6_PREFIX), (
-        "the exit of this launch has IPv6 (%s, so the prefix %s) and the declaration to the engine says %r" % (V6_EXIT, V6_PREFIX, declared))
+    assert declared.endswith(";v6=1"), (
+        "the exit of this launch has IPv6 (%s) and the declaration to the engine says %r" % (V6_EXIT, declared))
 
 
 def test_a_direct_session_on_an_exit_with_no_ipv6_declares_none(monkeypatch, tmp_path, declared_engine):
-    """The control next to the test above: the same launch on a network with no IPv6 declares ``v6=0`` and no prefix."""
+    """The control next to the test above: the same launch on a network with no IPv6 declares ``v6=0``."""
     declared = _declaration_of_a_launch(monkeypatch, tmp_path, declared_engine, host_has_ipv6=False)
-    assert declared.endswith(";v6=0;p6="), "the exit of this launch has no IPv6 and the declaration to the engine says %r" % declared
+    assert declared.endswith(";v6=0"), "the exit of this launch has no IPv6 and the declaration to the engine says %r" % declared

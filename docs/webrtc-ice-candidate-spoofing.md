@@ -203,7 +203,8 @@ with InvisiblePlaywright(proxy=proxy, udp_stun_servers=["192.0.2.10:3478"]) as b
     page.goto("https://example.com")
 ```
 
-Those servers are contacted by the Python process only. Each context uses its own proxy
+Those servers are contacted by the Python process, to measure the exit, and by the engine, to observe the IPv6 address of the exit (the list is
+the pref `stealthfox.network.exit_stun_servers`); the browser's environment, argv and pipe never carry it. Each context uses its own proxy
 for WebRTC: a context created with `browser.new_context(proxy=...)` that carries its own
 SOCKS5 proxy gets its own `srflx`.
 

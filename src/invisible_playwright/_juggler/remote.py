@@ -484,7 +484,7 @@ class RemoteEndpoint:
         if method == "newPage" and "pageNumber" not in params:
             params["pageNumber"] = next(self._pages)
         if message.get("guid") == self.browser.guid:
-            for key, value in context_defaults_for(self.context_defaults, params.get("noDefaultViewport")).items():
+            for key, value in context_defaults_for(self.context_defaults, params.get("noDefaultViewport"), params.get("proxy")).items():
                 if self.context_options_override or key not in params:
                     params[key] = value
         return dict(message, params=params)

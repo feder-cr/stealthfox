@@ -3,8 +3,8 @@
 Design: ``invisible_WebRTC/notes/declared-interfaces-design.md`` and ``declared-interfaces-proofs.md`` (the private study
 repository). Behind a
 proxy the engine must not read the host's interfaces: the core declares one adapter in ``STEALTHFOX_WEBRTC_NETWORK``,
-``v4=<private address>;v6=<0|1>;p6=<the exit's /64 prefix, empty without IPv6>`` (the IPv6 host is that prefix and a
-temporary identifier; v6=1 without a prefix is no IPv6), and the engine answers the reads of the host (the interface list,
+``v4=<private address>;v6=<0|1>`` (two fields: the IPv6 address of the machine is observed by the engine from the exit, with STUN
+from the servers of the session's list, and is not carried by the declaration), and the engine answers the reads of the host (the interface list,
 the default route, the address and port a bound socket reports) from it (nr_stealth_network.h). A page
 then sees what retail Firefox on Windows shows on a machine with that adapter, whatever the machine under the browser has:
 
@@ -48,8 +48,8 @@ NETWORK_ENV = "STEALTHFOX_WEBRTC_NETWORK"
 # takes 127 and the IPv4 host 126.
 UDP_127, UDP_126, TCP_127, TCP_126 = 2122252543, 2122187007, 2105524479, 2105458943
 # The two shapes of the declared adapter: without IPv6, and with the exit's /64 prefix.
-V4_ONLY = "v4=192.168.31.7;v6=0;p6="
-DUAL = "v4=192.168.31.7;v6=1;p6=2a01:e0a:1f2:3450::/64"
+V4_ONLY = "v4=192.168.31.7;v6=0"
+DUAL = "v4=192.168.31.7;v6=1"
 
 _GATHER_JS = r"""async () => {
   const pc = new RTCPeerConnection({iceServers: []});

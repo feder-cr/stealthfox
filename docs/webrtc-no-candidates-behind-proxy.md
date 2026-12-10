@@ -164,7 +164,7 @@ What is true in every case:
 The result cannot be overridden by the caller: there is no option that forces UDP on,
 declares a public IP, edits a candidate or disables WebRTC. The STUN servers used for
 the measurement can be chosen with `udp_stun_servers=["192.0.2.10:3478"]` (IP literals
-only, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6; the ones the core ships are used by default); they are used by the Python process only.
+only, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6; the ones the core ships are used by default); they are used by the Python process to measure the exit and by the engine to observe its IPv6 address.
 None of this changes the behaviour without a proxy, where the real gather runs normally.
 
 ## Reproduce it and read the candidates yourself

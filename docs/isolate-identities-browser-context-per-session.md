@@ -112,6 +112,10 @@ with InvisiblePlaywright(seed=1) as browser:
                                         "username": "u", "password": "p"})
 ```
 
+Each of those contexts has the IPv6, the timezone, the language and the position of the exit of
+its own proxy (a value you pass to `new_context` is used as written), so the context is not a
+browser in one country telling the time of another.
+
 The fingerprint is the other half, and it is set when the browser launches: every session
 is generated from a seed, and the same seed gives the same GPU, canvas hash, audio context,
 fonts and screen every run. To give each identity its own machine as well as its own exit,

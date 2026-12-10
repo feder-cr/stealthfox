@@ -185,7 +185,7 @@ send WebRTC's UDP through the relay; anything else is treated as a router that d
 UDP. No option forces UDP on. The measurement uses the STUN servers that the core ships as its defaults;
 to choose them, pass IP literals (`"ip:port"` for IPv4, `"[ipv6]:port"` for IPv6), for example
 `udp_stun_servers=["192.0.2.10:3478"]`, to `InvisiblePlaywright`. Each context uses its own proxy for WebRTC, so a context with
-its own SOCKS5 proxy gets its own `srflx`.
+its own SOCKS5 proxy gets its own `srflx`; the same list is what the engine observes the IPv6 address of the exit from.
 
 ## Driving the same session from Playwright
 

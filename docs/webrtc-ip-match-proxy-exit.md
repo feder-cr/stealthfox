@@ -127,7 +127,7 @@ gets its own `srflx`, whose address is the exit of that proxy.
 There is one option related to the measurement: `udp_stun_servers=["192.0.2.10:3478"]`,
 on the constructor and on `launch_server`. It chooses the STUN servers used for the
 measurement (IP literals: `ip:port` for IPv4, `[ipv6]:port` for IPv6; by default the ones the core ships are used), and
-they are used by the Python process only. No option forces UDP on, declares a public
+they are used by the Python process, to measure the exit, and by the engine, to observe the IPv6 address of the exit. No option forces UDP on, declares a public
 address, rewrites a candidate or disables WebRTC, and the result of the measurement
 cannot be overridden.
 

@@ -75,9 +75,9 @@ from ._marshal import (_js_number, _as_script, _button, _caller_timeout,
 # ⛔ THE PARSER IS THE CORE'S, and briefly it was not: a copy of it lived
 # here for the length of one fix. Two readings of what a proxy is would be
 # the same duplication that produced the defect, one layer down.
-from invisible_core import SessionLocale, parse_proxy
+from invisible_core import GeoTimezoneError, SessionLocale, parse_proxy
 from invisible_core._proxy import UDP_EXIT_VALUES
-from invisible_core._udp_exit import UdpExitCache, context_proxy_command, launch_proxy_command, server_text, stun_servers
+from invisible_core._udp_exit import ExitCache, launch_proxy_command, own_proxy_context, server_text, stun_servers
 
 from invisible_core import write_user_js
 from invisible_core.juggler import (SessionFiles, domain_matches, host_of,
@@ -258,13 +258,20 @@ COMPOSED_PREF = "invisible.server.composed"
 #: commas). Like the seed it rides in the prefs the launcher composes, because that dict is the one thing that
 #: reaches this server from the session, and it is taken out in `op_launch` before the profile is written: it is
 #: a parameter of the Python launch, never a browser declaration. The server keeps it on the browser, so the launch
-#: and every later `new_context(proxy=...)` measure with the SAME list.
+#: and every later `new_context(proxy=...)` measure with the SAME list. The engine is given the same list by the core, as the pref
+#: `stealthfox.network.exit_stun_servers` it observes the IPv6 address of the exit from (`build_prefs` hands the core this list): that
+#: one stays in the profile, this key does not.
 UDP_STUN_PREF = "invisible.server.udp_stun_servers"
 #: THE VERDICT OF THAT MEASUREMENT (`SessionGeo.exit.udp_verdict`: `coherent`, `no`, `unmeasured`), made by the launcher's geo step
 #: and handed to this server the same way as the list above: in the prefs, taken out in `op_launch` before the profile is
 #: written. The core keeps no verdict in memory, so this is the only road it travels: `launch_proxy_command` declares what
 #: it is given, and `unmeasured` when it is given none. Not written when nothing was measured (no proxy, or not SOCKS5).
 UDP_EXIT_PREF = "invisible.server.udp_exit"
+#: THE SEED OF THE SESSION, as the position it declares is drawn from it (`position_to_declare(seed, ...)`): the same seed the launch
+#: drew its own position with, so a context with a proxy of its own draws the position of ITS exit from the same hand. It travels
+#: whether or not the session humanises (`SESSION_SEED_PREF` does not: the server draws a path only when it has that one), and like
+#: every key of this block it is taken out in `op_launch` before the profile is written.
+GEO_SEED_PREF = "invisible.server.geo_seed"
 #: The persona's keyboards, as Windows writes its input profiles (LANGID:KLID
 #: joined by semicolons, the language's first), decided by the core from the
 #: session's language AND country (`keyboard.profiles_for`). Server-only, like
@@ -294,6 +301,7 @@ def take_session_motion(prefs: Dict) -> tuple:
     rest.pop(COMPOSED_PREF, None)
     rest.pop(UDP_STUN_PREF, None)
     rest.pop(UDP_EXIT_PREF, None)
+    rest.pop(GEO_SEED_PREF, None)
     return (rest,
             (None if seed is None else int(seed)),
             (None if budget_ms is None else int(budget_ms) / 1000.0))
@@ -306,6 +314,13 @@ def session_udp_stun_servers(prefs: Dict) -> Optional[list]:
     if not value:
         return None
     return [server_text(server) for server in stun_servers(str(value).split(","))]
+
+
+def session_geo_seed(prefs: Dict) -> Optional[int]:
+    """The seed of the session the launcher named for the position of a context's exit (`GEO_SEED_PREF`), or None when it named none.
+    Read BEFORE `take_session_motion` takes the key out."""
+    value = prefs.get(GEO_SEED_PREF)
+    return None if value is None else int(value)
 
 
 def session_udp_exit(prefs: Dict) -> Optional[str]:
@@ -3177,16 +3192,23 @@ def _viewport_is_declared(viewport: Optional[Dict[str, Any]]) -> bool:
 NO_VIEWPORT_DROPS = ("viewport", "screen")
 
 
-def context_defaults_for(defaults: Dict[str, Any], no_viewport: Any) -> Dict[str, Any]:
-    """The session's declared context defaults for a context that asks for `no_viewport` (Playwright's `noViewport` / `noDefaultViewport`) or not."""
-    if not no_viewport:
-        return dict(defaults)
-    return {key: value for key, value in defaults.items() if key not in NO_VIEWPORT_DROPS}
+#: The keys of the session's declared defaults that are the LAUNCH'S EXIT's facts, not the machine's: the language, the zone and the position
+#: follow the exit the page leaves by. A context with a proxy of its own leaves by another exit, so these are not merged into it: they are
+#: the exit of THAT proxy's (`own_proxy_context`), and what the caller wrote for the context is all that is left of them.
+EXIT_DEFAULTS = ("locale", "timezoneId", "timezone_id", "geolocation")
+
+
+def context_defaults_for(defaults: Dict[str, Any], no_viewport: Any, own_proxy: Any = None) -> Dict[str, Any]:
+    """The session's declared context defaults for a context that asks for `no_viewport` (Playwright's `noViewport` / `noDefaultViewport`) or not,
+    and for a context that has a proxy of its own (`own_proxy`: the `proxy` the caller wrote) or not: the language, the zone and the position of
+    the launch's exit are not the defaults of a context behind another exit (`EXIT_DEFAULTS`)."""
+    drops = (() if not no_viewport else NO_VIEWPORT_DROPS) + (EXIT_DEFAULTS if own_proxy else ())
+    return {key: value for key, value in defaults.items() if key not in drops}
 
 
 def merged_context_kwargs(defaults: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """The keywords a `new_context` / `new_page` is made with: the declared defaults (none of the pinned geometry under `no_viewport=True`), then the user's."""
-    merged = context_defaults_for(defaults, user.get("no_viewport"))
+    merged = context_defaults_for(defaults, user.get("no_viewport"), user.get("proxy"))
     merged.update(user)
     return merged
 
@@ -5746,14 +5768,15 @@ class BrowserDispatcher(Dispatcher):
                "newPage": "op_new_page"}
 
     def answers_later(self, method: str, params: Dict) -> bool:
-        """A context given a SOCKS5 proxy waits for the final UDP verdict of that endpoint (the core measures it before the proxy is
-        declared: ~11 s for a first endpoint), so `newContext` and `newPage` with one are answered from a thread of their own (`Deferred`),
-        never by the transport worker that took them. The context's guid reaches the client in the reply, so nothing can name it before
-        its proxy is applied."""
+        """A context given a proxy of its own waits for the exit of that endpoint, whatever the kind of the proxy (the core measures the
+        addresses a site sees through it and, for SOCKS5, the UDP exchange beside them, before the proxy is declared: ~11 s for a first
+        SOCKS5 endpoint), so `newContext` and `newPage` with one are answered from a thread of their own (`Deferred`), never by the
+        transport worker that took them. The context's guid reaches the client in the reply, so nothing can name it before its proxy is
+        applied."""
         if method not in ("newContext", "newPage"):
             return False
         try:
-            return UdpExitCache.key(params.get("proxy")) is not None
+            return ExitCache.key(params.get("proxy")) is not None
         except ValueError:
             return False              # a proxy that cannot be read is refused at once, by the command itself
 
@@ -5767,7 +5790,8 @@ class BrowserDispatcher(Dispatcher):
                  motion_budget_s: Any = None,
                  service_workers_enabled: bool = True,
                  layout: str = "us", pointer_draws: bool = False,
-                 udp_stun_servers: Optional[list] = None) -> None:
+                 udp_stun_servers: Optional[list] = None,
+                 geo_seed: Optional[int] = None) -> None:
         self.conn = conn
         # ⛔ THE EVENTS OF A SESSION GO THROUGH A GATE. A new page is handed the events it missed (`replay`) by the thread that builds it,
         # while the engine's reader goes on delivering the live ones to the same subscribers: a popup's destination committed (live) in the
@@ -5824,10 +5848,14 @@ class BrowserDispatcher(Dispatcher):
         #: Where this session measures a proxy's UDP exit from (the launch's `udp_stun_servers`, "ip:port" or "[ipv6]:port"
         #: strings; None = the defaults of the core, DEFAULT_STUN_SERVERS): the launch and every context proxy use the same list.
         self.udp_stun_servers = udp_stun_servers
-        #: The final UDP verdicts this served browser has measured, per proxy endpoint (the core's `UdpExitCache`, kept the way
-        #: the core's own `Browser` keeps one): the first context given an endpoint waits for its measurement, the later ones
-        #: reuse it. ONE per browser, never shared with another one, and it dies with it.
-        self.udp_exit_cache = UdpExitCache()
+        #: The seed of the session as the position of a context's exit is drawn from it (`GEO_SEED_PREF`); apart from `session_seed`,
+        #: which is None when the session does not humanise.
+        self.geo_seed = geo_seed
+        #: The exits this served browser has measured, per proxy endpoint of any kind (the core's `ExitCache`, kept the way the
+        #: core's own `Browser` keeps one): the first context given an endpoint waits for its measurement, the later ones reuse
+        #: it, and every fact the context shows a page (IPv6, zone, language, position, UDP verdict) comes from that one exit.
+        #: ONE per browser, never shared with another one, and it dies with it.
+        self.exit_cache = ExitCache()
         #: Chosen for this browser: the prefix of the native names of its exposed functions (see `_bindings`), and the
         #: directory of its engine (set by `launch`), which says whether the engine has what they need.
         self.binding_token = secrets.token_hex(6)
@@ -6548,6 +6576,20 @@ class BrowserDispatcher(Dispatcher):
         explicitly asks to express no preference silently keeps whatever the
         profile declared - the one case where the caller was most explicit.
         """
+        # ⛔ A CONTEXT WITH A PROXY OF ITS OWN IS A PAGE BEHIND ANOTHER EXIT, and its IPv6, zone, language, position and UDP verdict are that
+        # exit's: the core decides them ONCE, here, before the first command about the context and so before its first page
+        # (`own_proxy_context`: the exit of THAT proxy is measured once per endpoint in this browser, `Browser.setContextProxy` is
+        # declared with it, and the zone, the language and the position the caller did not write are the exit's, decided by the
+        # function the launch decides them with). What the caller wrote for the context wins; nothing is borrowed from the launch's
+        # exit, and nothing is decided here a second time. The options below are the ones it hands back (a copy).
+        own_proxy = None
+        options = params
+        if params.get("proxy"):
+            try:
+                own_proxy, options = own_proxy_context(params, self.udp_stun_servers, self.exit_cache, self.geo_seed)
+            except (ValueError, GeoTimezoneError) as exc:
+                raise ProtocolException(
+                    "new_context(proxy=...) cannot be applied: %s" % exc)
         # `service_workers="block"` is the ENGINE's switch for this context
         # (`Browser.setServiceWorkersBlocked`, firefox-37). Playwright's own
         # server honours it with an init script that replaces
@@ -6566,7 +6608,7 @@ class BrowserDispatcher(Dispatcher):
             self._context_send("Browser.setServiceWorkersBlocked", {
                 "browserContextId": context_id, "blocked": True})
         for name, command, field in self.ENGINE_OPTIONS:
-            value = params.get(name)
+            value = options.get(name)
             if value in (None, ""):
                 continue
             # ⛔ "no-override" IS NOT A SCHEME, A MOTION OR A COLOUR MODE. The Go
@@ -6610,22 +6652,14 @@ class BrowserDispatcher(Dispatcher):
         # A context may carry its OWN proxy, and Playwright documents it as
         # overriding the browser-level one. Same refusal as the launch path:
         # a context whose proxy cannot be expressed must not come back usable.
-        if params.get("proxy"):
-            try:
-                # ⛔ MEASURED BEFORE IT IS SENT. The proxy's UDP exit (does its UDP leave from the address of its TCP?)
-                # travels in this very command, as `udp`, and without it the engine drops the UDP of every SOCKS5
-                # proxy. The core discovers the TCP exit through the proxy and measures the UDP beside it, once per
-                # proxy (cached by endpoint, a hash of the credentials and the servers), from the STUN servers the
-                # SESSION was launched with: this is the ONE place a context's proxy is applied, for the sync and
-                # async clients and for a remote one alike. A `udp` key in what the caller wrote is not read. The core WAITS for
-                # the final verdict before it returns, and this browser's cache keeps it: only the first context given an
-                # endpoint pays the wait.
-                proxy = context_proxy_command(params["proxy"], self.udp_stun_servers, self.udp_exit_cache)
-            except ValueError as exc:
-                raise ProtocolException(
-                    "new_context(proxy=...) cannot be applied: %s" % exc)
+        if own_proxy is not None:
+            # ⛔ MEASURED BEFORE IT IS SENT (above, by the core). The exit of the proxy travels in this very command: `udp` (does its UDP
+            # leave from the address of its TCP?) for a SOCKS5 proxy, without which the engine drops its UDP, and `v6` for every proxy
+            # (whether its exit has IPv6), without which the engine reads an exit without IPv6. The STUN servers are the SESSION's, the
+            # launch's own list. This is the ONE place a context's proxy is applied, for the sync and async clients and for a remote
+            # one alike. A `udp` or `v6` key in what the caller wrote is not read.
             self._context_send("Browser.setContextProxy",
-                           dict(proxy, browserContextId=context_id))
+                           dict(own_proxy, browserContextId=context_id))
         headers = params.get("extraHTTPHeaders")
         if headers:
             self._context_send("Browser.setExtraHTTPHeaders",
@@ -6635,7 +6669,7 @@ class BrowserDispatcher(Dispatcher):
             self._context_send("Browser.setOnlineOverride",
                            {"browserContextId": context_id,
                             "override": "offline"})
-        geolocation = params.get("geolocation")
+        geolocation = options.get("geolocation")
         if geolocation:
             self._context_send("Browser.setGeolocationOverride",
                            {"browserContextId": context_id,
@@ -6963,6 +6997,7 @@ class BrowserTypeDispatcher(Dispatcher):
         # Read BEFORE `take_session_motion` takes it out: it never reaches the profile.
         udp_stun_servers = session_udp_stun_servers(launch_prefs)
         udp_exit = session_udp_exit(launch_prefs)
+        geo_seed = session_geo_seed(launch_prefs)
         environment = _launch_environment(params.get("env"))
         named = {e["name"] for e in params.get("env") or []}
         environment.update({k: v for k, v in session_env.items() if k not in named})
@@ -7055,14 +7090,13 @@ class BrowserTypeDispatcher(Dispatcher):
                 # session's language in its country (German in Switzerland
                 # types on the Swiss keyboard).
                 layout=keyboard_layout, pointer_draws=pointer_draws,
-                udp_stun_servers=udp_stun_servers)
+                udp_stun_servers=udp_stun_servers, geo_seed=geo_seed)
         except BaseException:
             conn.close()
             raise
-        # The verdict the launch's geo step measured for the session's proxy is the browser's first one, as the core's `launch`
-        # keeps it: a context given the same endpoint does not measure it again.
-        if params.get("proxy"):
-            browser.udp_exit_cache.remember(params["proxy"], udp_exit)
+        # PENDING (the core hands the browser the exit of the launch's proxy through `launch(exit=)`, and its `Exit` has no form
+        # that travels in the prefs yet): the launch's exit does not reach `browser.exit_cache` from here, so a context given the
+        # same proxy as the launch measures it once, in this browser, instead of reusing the launch's.
         browser.engine_dir = os.path.dirname(str(executable))
         return {"browser": browser.channel}
 

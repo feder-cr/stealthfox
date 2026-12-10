@@ -144,8 +144,9 @@ appear in the candidate list.
 
 IPv6 follows the exit. The library measures the exit of the session once, on the
 road the session uses: directly from the host when there is no proxy, through the
-proxy when there is one. When the exit has IPv6 the session declares IPv6 and the
-/64 of the exit's address, and name resolution, connections and WebRTC all follow
+proxy when there is one. When the exit has IPv6 the session declares IPv6 (`v6=1`; the
+declaration has two fields, the IPv4 of the machine and this flag) and the engine observes the IPv6 address of the exit
+over IPv6, with STUN, from the servers of the session's list, and name resolution, connections and WebRTC all follow
 that one declaration. When the exit has no IPv6 the session declares none, no
 IPv6 candidate is produced, and the browser does no AAAA lookups. A site sees the
 same family a retail browser on that network would use.
@@ -182,11 +183,11 @@ whichever of the cases applies. What you read is host candidates with mDNS names
 (with IPv6 ones when the exit has IPv6), plus a srflx line only when the proxy's UDP
 relay works for the exit's families.
 
-A context that brings its own SOCKS5 proxy is measured the same way, for its address
-and its UDP relay, but IPv6 is one fact for the whole browser and it is the exit of the
-launch: the declaration is made once, before the browser starts, and a context's proxy
-does not change it. A context whose proxy exits over other families than the launch's
-keeps the launch's IPv6 declaration. The context is not refused.
+A context that brings its own proxy, of any kind, is measured the same way: its exit (its addresses, and for
+SOCKS5 its UDP relay) is measured once, before the context is created, and the context declares ITS IPv6 to the
+engine, whatever the launch has. A context whose proxy exits over IPv6 gets IPv6, and one whose proxy has none gets none,
+with the same STUN servers the session was launched with. Its timezone, its language and its position are those of
+that exit too, unless you wrote them for the context.
 
 One case is not supported: a machine that has only IPv6 and no proxy. The launch
 fails with an error.

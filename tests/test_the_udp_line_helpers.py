@@ -113,7 +113,8 @@ def test_what_the_launch_declared_is_what_the_core_rendered_and_an_absent_declar
         monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(mute, good))
         with pytest.raises(AssertionError):
             declared_udp(mute.proxy)          # nothing declared yet
-        assert _udp_exit.context_proxy_command(good.proxy, measure_servers(good))["udp"] == "coherent"
+        exit = _udp_exit.context_exit(good.proxy, measure_servers(good))
+        assert _udp_exit.context_proxy_command(good.proxy, exit)["udp"] == "coherent"
         assert declared_udp(good.proxy) == "coherent"
         # a declaration made for ANOTHER proxy is not this one
         with pytest.raises(AssertionError):

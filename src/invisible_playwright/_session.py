@@ -26,7 +26,7 @@ from ._cursor import (ENGINE_PYTHON,
                       enable_for as _enable_cursor_engine,
                       max_seconds_for as _cursor_max_seconds)
 from ._engine import resolve_executable
-from ._juggler.server import (COMPOSED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF,
+from ._juggler.server import (COMPOSED_PREF, GEO_SEED_PREF, MOTION_BUDGET_PREF, POINTER_PREF, SESSION_SEED_PREF, UDP_EXIT_PREF, UDP_STUN_PREF,
                               declared_viewport, merged_context_kwargs)
 from typing import Any, Dict, Optional
 
@@ -256,6 +256,10 @@ def build_prefs(
         show_cursor=show_cursor,
         # None (the caller did not say) writes nothing in the core; False / True are declarations.
         preload_newtab=preload_newtab,
+        # ⛔ THE LIST THE SESSION MEASURES WITH IS THE LIST THE ENGINE OBSERVES THE IPv6 OF THE EXIT FROM: the core writes it as
+        # `stealthfox.network.exit_stun_servers` from the very list it is given, so the Python measurement and the engine's
+        # observation never ask different servers. None is "the defaults of the core", the same ones the measurement takes.
+        udp_stun_servers=udp_stun_servers or None,
     ).prefs
     # ⛔ THE TYPING SEED RIDES IN THE PREFS AND NEVER REACHES THE PROFILE.
     #
@@ -301,6 +305,11 @@ def build_prefs(
     prefs.pop(UDP_EXIT_PREF, None)        # never what a caller wrote among its own prefs: only the measurement
     if udp_exit:
         prefs[UDP_EXIT_PREF] = udp_exit
+    # ⛔ AND THE SEED THE POSITION IS DRAWN FROM (`GEO_SEED_PREF`), humanising or not: the position of a context behind a proxy of its own
+    # is drawn from the exit of that proxy by this same seed, as the launch drew its own.
+    prefs.pop(GEO_SEED_PREF, None)
+    if session_seed is not None:
+        prefs[GEO_SEED_PREF] = int(session_seed)
     if session_seed is not None and humanize:
         prefs[SESSION_SEED_PREF] = int(session_seed)
         prefs[POINTER_PREF] = cursor_engine == ENGINE_PYTHON

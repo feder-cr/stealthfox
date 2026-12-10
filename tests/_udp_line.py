@@ -81,9 +81,10 @@ DECLARED: Dict[str, List[str]] = {}
 def record_declared(monkeypatch: Any) -> None:
     """Record, for the running test, the ``udp`` of every proxy command the core renders (autouse in ``conftest.py``).
 
-    It spies ``invisible_core._udp_exit._command``: the one function that builds the engine command from a proxy and a
-    verdict, whoever asks (the launch with the verdict the geo step made, a context after its own measurement). The spy
-    delegates, and changes nothing the engine is told."""
+    It spies the two functions of ``invisible_core._udp_exit`` that build the engine command from a proxy and a verdict:
+    ``_command`` (the launch, with the verdict the geo step made) and ``context_proxy_command`` (a context, after the measurement of
+    the exit of its proxy; the core 74 builds it from the exit and no longer through ``_command``). The spies delegate, and change
+    nothing the engine is told."""
     DECLARED.clear()
     try:
         from invisible_core import _udp_exit
@@ -97,7 +98,16 @@ def record_declared(monkeypatch: Any) -> None:
             DECLARED.setdefault(proxy.get("server"), []).append(command["udp"])
         return command
 
+    real_context = _udp_exit.context_proxy_command
+
+    def spy_context(proxy: Dict[str, Any], exit: Any) -> Dict[str, Any]:
+        command = real_context(proxy, exit)
+        if "udp" in command:
+            DECLARED.setdefault(proxy.get("server"), []).append(command["udp"])
+        return command
+
     monkeypatch.setattr(_udp_exit, "_command", spy)
+    monkeypatch.setattr(_udp_exit, "context_proxy_command", spy_context)
 
 
 def declared_udp(proxy: Dict[str, Any]) -> str:
