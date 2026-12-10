@@ -205,9 +205,9 @@ class Env:
         self.resolver = resolver
         self.proxies: List[px.Proxy] = []
 
-    def proxy(self, kind: str, host: str = LOOP4, **options: Any) -> px.Proxy:
+    def proxy(self, kind: str, host: str = LOOP4, allow: Tuple[Any, ...] = (), **options: Any) -> px.Proxy:
         config = px.ProxyConfig(name="%s-%d" % (kind, len(self.proxies)), kind=kind, host=host, port=0, **options)
-        started = px.Proxy(config, self.resolver, self.records)
+        started = px.Proxy(config, self.resolver, self.records, allow)
         started.start()
         self.proxies.append(started)
         return started
@@ -653,6 +653,32 @@ def test_an_address_the_resolver_gives_outside_the_lab_is_refused_too(env):
     records = env.records.of(proxy)
     assert reply.rep == 0x02, "a name that resolves outside the lab must be refused (0x02), got 0x%02x" % reply.rep
     assert records[0]["outcome"] == px.OUTSIDE_LAB and OUTSIDE_NAMED not in json.dumps(records), "the refusal must be recorded without the address: %s" % records
+
+
+def test_an_address_the_allow_file_names_passes_the_guard(env, tmp_path):
+    # The decision is read without sending anything: a test that is not e2e never leaves the machine, and nothing here could answer at a public address.
+    allowed = tmp_path / "allow.json"
+    allowed.write_text(json.dumps(["%s/32" % OUTSIDE4]), encoding="utf-8")
+    networks = px.load_networks(allowed)
+    assert [str(n) for n in networks] == ["%s/32" % OUTSIDE4], "the allow file must load as the networks it lists: %s" % list(networks)
+    with_file = env.proxy(px.SOCKS5, allow=networks)
+    dial, candidates = with_file._candidates(OUTSIDE4, False)
+    assert (dial.outcome, dial.target, candidates) == (px.OK, OUTSIDE4, [(4, OUTSIDE4)]), "an address of the allow file must pass the guard and be tried: %s, %s" % (dial, candidates)
+    assert px.inside_lab(LOOP4, with_file.networks), "the allow file adds to loopback and the documentation ranges, it does not replace them"
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(["not-a-network"]), encoding="utf-8")
+    with pytest.raises(ValueError):
+        px.load_networks(bad)
+
+
+def test_the_same_address_without_the_allow_file_is_refused_and_not_written(env):
+    proxy = env.proxy(px.SOCKS5)
+    dial, candidates = proxy._candidates(OUTSIDE4, False)
+    assert (dial.outcome, dial.target, candidates) == (px.OUTSIDE_LAB, None, []), "without the allow file the address is outside the lab and is not tried: %s, %s" % (dial, candidates)
+    reply = socks5_request(proxy, 1, 1, OUTSIDE4, 80)
+    reply.sock.close()
+    assert reply.rep == 0x02, "a CONNECT to it must be refused (0x02), got 0x%02x" % reply.rep
+    assert OUTSIDE4 not in json.dumps(env.records.all()), "an address outside the lab must never be written in the record: %s" % env.records.all()
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the lab's DNS

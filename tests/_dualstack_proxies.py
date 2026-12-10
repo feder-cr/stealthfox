@@ -1,6 +1,6 @@
 """The fake proxies of the dual-stack lab: HTTP, HTTPS, SOCKS5 and SOCKS4, each with an exit policy and a record of what it received.
 
-    python tests/_dualstack_proxies.py serve --config FILE --dns ADDRESS --dns-port PORT --log FILE [--ports-file FILE]
+    python tests/_dualstack_proxies.py serve --config FILE --dns ADDRESS --dns-port PORT --log FILE [--allow FILE] [--ports-file FILE]
 
 ``FILE`` (``--config``) is a JSON list with one object per proxy: ``name``, ``type`` (``http`` | ``https`` | ``socks5`` | ``socks4``), ``host`` and ``port`` to listen on (port 0: an
 ephemeral one), and optionally ``policy`` (default ``v6first``), ``udp`` (SOCKS5 only, default ``both``), ``user`` and ``password`` (HTTP Basic, SOCKS5 RFC 1929), ``cert`` and ``key``
@@ -18,7 +18,8 @@ is the one that asks the lab's DNS server (A and AAAA, ``_dualstack_dns`` codec)
 as getaddrinfo takes it) is its own address and is not asked.
 
 THE LAB ONLY. A literal, or an address the resolver gives, that is not loopback or in the documentation ranges (the ranges of ``_dualstack_lab``) is refused (SOCKS5 0x02, SOCKS4 0x5B,
-HTTP 403) and never dialled; its text is never written in the record. A UDP datagram to such an address is dropped and recorded the same way.
+HTTP 403) and never dialled, unless a network of ``allow`` (the constructor parameter, ``--allow FILE``: a JSON list of CIDR networks the lab owns, such as its public exits and the addresses its
+services stand for) holds it: those are added to the two defaults, never instead of them; its text is never written in the record. A UDP datagram to such an address is dropped and recorded the same way.
 
 SOCKS5 UDP (``udp``): ``both`` relays datagrams to IPv4 and IPv6 destinations from the proxy's own exit sockets (one per family); ``v4`` relays only IPv4 ones and drops (and records)
 the datagrams to IPv6 ones; ``none`` refuses UDP ASSOCIATE with reply 0x07. BND.ADDR is the local address of the control connection; the replies come back with the SOCKS5 header and the
@@ -134,13 +135,22 @@ def address_of(host: str) -> Optional[Tuple[int, str]]:
     return parsed.version, str(parsed)
 
 
-def inside_lab(address: str) -> bool:
-    """True when ``address`` is in the lab's networks. Anything that is not an address is not in the lab."""
+def inside_lab(address: str, networks: Sequence["ipaddress.IPv4Network | ipaddress.IPv6Network"] = LAB_NETWORKS) -> bool:
+    """True when ``address`` is in ``networks`` (the default: loopback and the documentation ranges). Anything that is not an address is not in the lab."""
     try:
         parsed = ipaddress.ip_address(_unmapped(address))
     except ValueError:
         return False
-    return any(parsed.version == net.version and parsed in net for net in LAB_NETWORKS)
+    return any(parsed.version == net.version and parsed in net for net in networks)
+
+
+def load_networks(path: Path) -> Tuple["ipaddress.IPv4Network | ipaddress.IPv6Network", ...]:
+    """The networks of an ``--allow`` file: a JSON list of CIDR strings (what the lab owns besides loopback and the documentation ranges: public exits, the prefixes it hands out, the
+    addresses its services stand for). ValueError names the entry that is not a network."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("%s must hold a JSON list of CIDR networks, it holds %s" % (path, type(raw).__name__))
+    return tuple(ipaddress.ip_network(str(entry), strict=False) for entry in raw)
 
 
 def kind_of(family: int) -> str:
@@ -437,8 +447,10 @@ class Proxy:
     """One proxy of the lab. ``start`` binds, listens and returns; ``stop`` closes everything it opened and returns the names of the threads that outlived it (an empty list is the
     clean close). ``resolve`` is the function of the names; ``log`` receives one dict per request."""
 
-    def __init__(self, config: ProxyConfig, resolve: Resolver, log: Optional[Log] = None) -> None:
+    def __init__(self, config: ProxyConfig, resolve: Resolver, log: Optional[Log] = None, allow: Sequence["ipaddress.IPv4Network | ipaddress.IPv6Network"] = ()) -> None:
         self.config, self.resolve, self.log = config, resolve, log
+        #: What this proxy may reach: loopback and the documentation ranges always, and the networks of ``allow`` besides (the lab's public addresses).
+        self.networks = LAB_NETWORKS + tuple(allow)
         self._lock = threading.Lock()
         self._threads: List[threading.Thread] = []
         self._live: set = set()
@@ -495,6 +507,9 @@ class Proxy:
                 survivors.append(thread.name)
         self._stop_r.close()
         return survivors
+
+    def _inside(self, address: str) -> bool:
+        return inside_lab(address, self.networks)
 
     def _spawn(self, target: Callable[..., None], *args: Any) -> threading.Thread:
         thread = threading.Thread(target=target, args=args, daemon=True, name="proxy-%s-%s" % (self.config.name, target.__name__))
@@ -582,7 +597,7 @@ class Proxy:
         if literal is not None:
             family, text = literal
             kind = kind_of(family)
-            if not inside_lab(text):
+            if not self._inside(text):
                 return Dial(kind, None, OUTSIDE_LAB), []
             if family not in preference(self.config.policy):
                 return Dial(kind, text, FAMILY_NOT_ALLOWED), []
@@ -591,7 +606,7 @@ class Proxy:
             found = self._resolve_name(host)
         except (OSError, ValueError) as failure:
             return Dial(KIND_NAME, host, NO_ADDRESS, detail=type(failure).__name__), []
-        usable = [(f, a) for f, a in found if inside_lab(a)]
+        usable = [(f, a) for f, a in found if self._inside(a)]
         chosen = order(self.config.policy, usable)
         if not chosen:
             return Dial(KIND_NAME, host, OUTSIDE_LAB if found and not usable else NO_ADDRESS), []
@@ -661,7 +676,7 @@ class Proxy:
             expected = "Basic " + b64encode(("%s:%s" % (self.config.user, self.config.password)).encode("utf-8")).decode("ascii")
             if by_name.get("proxy-authorization") != expected:
                 literal = address_of(host)
-                self._record(method, AUTH_FAILED, kind=kind_of(literal[0]) if literal else KIND_NAME, target=host if literal is None or inside_lab(host) else None, port=port, form=form)
+                self._record(method, AUTH_FAILED, kind=kind_of(literal[0]) if literal else KIND_NAME, target=host if literal is None or self._inside(host) else None, port=port, form=form)
                 self._status(conn, 407, "Proxy Authentication Required", 'Proxy-Authenticate: Basic realm="lab"\r\n')
                 return
         dial = self._dial(host, port)
@@ -834,7 +849,7 @@ class Proxy:
 
     def _udp_record(self, direction: str, outcome: str, *, atyp: Optional[int] = None, host: Optional[str] = None, kind: Optional[str] = None, port: Optional[int] = None,
                     family: Optional[int] = None, size: int = 0) -> None:
-        shown = host if host is not None and (kind == KIND_NAME or inside_lab(host)) else None
+        shown = host if host is not None and (kind == KIND_NAME or self._inside(host)) else None
         self._record("UDP", outcome, kind=kind, target=shown, port=port, atyp=atyp, family=family, direction=direction, size=size)
 
     def _udp_out(self, association: _Association) -> None:
@@ -861,7 +876,7 @@ class Proxy:
         except (OSError, ValueError):
             self._udp_record("out", NO_ADDRESS, atyp=atyp, host=host, kind=kind, port=port, size=len(payload))
             return
-        usable = [(f, a) for f, a in found if inside_lab(a)]
+        usable = [(f, a) for f, a in found if self._inside(a)]
         if found and not usable:
             self._udp_record("out", OUTSIDE_LAB, atyp=atyp, host=host, kind=kind, port=port, size=len(payload))
             return
@@ -899,7 +914,7 @@ class Proxy:
             return
         family, text = literal
         atyp = ATYP_V4 if family == 4 else ATYP_V6
-        if not inside_lab(text):
+        if not self._inside(text):
             self._udp_record("in", OUTSIDE_LAB, atyp=atyp, kind=kind_of(family), port=source[1], family=family, size=len(data))
             return
         if association.client is None:
@@ -916,9 +931,10 @@ class Proxy:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the command line
 
-def serve(configs: Sequence[ProxyConfig], resolve: Resolver, log: Optional[Log], stopped: threading.Event, announce: Callable[[Dict[str, Any]], None]) -> int:
+def serve(configs: Sequence[ProxyConfig], resolve: Resolver, log: Optional[Log], stopped: threading.Event, announce: Callable[[Dict[str, Any]], None],
+          allow: Sequence["ipaddress.IPv4Network | ipaddress.IPv6Network"] = ()) -> int:
     """Start every proxy, ``announce`` their ports and READY, wait for ``stopped``, close everything. 0 when every thread ended, 1 when one outlived the close."""
-    proxies = [Proxy(config, resolve, log) for config in configs]
+    proxies = [Proxy(config, resolve, log, allow) for config in configs]
     started: List[Proxy] = []
     try:
         for proxy in proxies:
@@ -947,9 +963,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     command.add_argument("--dns", required=True, help="the address of the lab's DNS server")
     command.add_argument("--dns-port", type=int, required=True)
     command.add_argument("--log", type=Path, required=True)
+    command.add_argument("--allow", type=Path, help="a JSON list of CIDR networks the proxies may reach besides loopback and the documentation ranges")
     command.add_argument("--ports-file", type=Path, help="also write the line with the ports to this file")
     args = parser.parse_args(argv)
     configs = load_configs(args.config)
+    allow = load_networks(args.allow) if args.allow is not None else ()
     stopped = threading.Event()
 
     def on_signal(_number: int, _frame: Any) -> None:
@@ -966,7 +984,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(line, flush=True)
         print(lab.READY_LINE, flush=True)
 
-    return serve(configs, DnsResolver(args.dns, args.dns_port), lab.JsonLog(args.log), stopped, announce)
+    return serve(configs, DnsResolver(args.dns, args.dns_port), lab.JsonLog(args.log), stopped, announce, allow)
 
 
 if __name__ == "__main__":
