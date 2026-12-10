@@ -651,6 +651,27 @@ def test_with_a_proxy_that_has_only_ipv6_the_launch_is_not_refused():
     assert [d.signature for d in result.differences] == ["launch ours=failed:GeoTimezoneError retail=ok"], "a refusal behind a proxy is a difference nobody declares"
 
 
+SOCKS4_REFUSAL = ("could not discover the egress IP through the proxy: nothing accepted a connection at the proxy host:port\n"
+                  "tried 2 of 2 endpoint(s) in 0.0s of a 15s budget\n"
+                  "  https://<address>/cdn-cgi/trace     0.00s  connect_failed: could not open a connection\n"
+                  "  https://<address>/cdn-cgi/trace     0.00s  connect_failed: could not open a connection")
+
+
+def test_a_launch_behind_socks4_on_an_exit_with_only_ipv6_must_be_refused_with_the_message_of_the_core():
+    cell = m.cell_by_id("proxy-socks4-v6")
+    assert cell.refusal and cell.checks == ("refusal",) and cell.road == m.road(m.proxies.SOCKS4, m.proxies.V6)
+    assert [c.id for c in m.cells_catalogue() if c.refusal] == ["direct-cli6", "proxy-socks4-v6"]
+    judge = lambda data: [d.signature for d in m.judge_cell(cell, data, refs_for(cell, standard_record()), fake_ports(), lambda a: None).differences]      # noqa: E731
+    assert judge(refused(SOCKS4_REFUSAL)) == []
+    assert judge(run(record())) == ["refusal.launch ours=launched expected=GeoTimezoneError"]
+    assert judge(refused(SOCKS4_REFUSAL, cls="RuntimeError")) == ["refusal.launch ours=RuntimeError expected=GeoTimezoneError"]
+    assert judge(refused(SOCKS4_REFUSAL.replace("through the proxy", "directly (no proxy set)"))) == ["refusal.message ours=without it expected=that the egress IP could not be discovered through the proxy"]
+    assert judge(refused(SOCKS4_REFUSAL.replace("tried 2 of 2", "tried 1 of 2"))) == ["refusal.message ours=not every endpoint tried expected=every endpoint asked tried"]
+    assert len(judge(refused("the geo database is missing"))) == 2
+    other = m.cell_by_id("proxy-socks4-v4")
+    assert not other.refusal and other.checks == ("declaration", "doh")
+
+
 def test_a_reference_that_was_not_made_is_a_broken_control_and_not_a_pass():
     cell = m.cell_by_id("direct-cli46")
     result = m.judge_cell(cell, run(standard_record(), declared(1)), {}, fake_ports(), lambda a: "Europe/Lisbon")

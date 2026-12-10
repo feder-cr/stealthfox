@@ -313,12 +313,21 @@ def _direct_cells() -> List[Cell]:
     return out
 
 
+def refusal_behind(r: Road) -> bool:
+    """Whether the core refuses a launch behind this road: SOCKS4 names no IPv6 address, so behind one whose exit has only IPv6 no echo can be asked and the exit cannot be measured."""
+    return r.kind == proxies.SOCKS4 and r.policy == proxies.V6
+
+
 def _proxy_cells() -> List[Cell]:
     out = []
     for kind, udp in ROAD_KINDS:
         for policy in proxies.POLICIES:
             r = road(kind, policy, udp)
             family, udp_ref = road_references(r)
+            if refusal_behind(r):      # SOCKS4 carries no IPv6 and the exit has only IPv6: the core cannot measure the exit and refuses the launch (retail through the proxy is still run: the control)
+                out.append(Cell("proxy-" + r.name, "proxy", "clipx", road=r, ref_family=family, ref_udp=udp_ref, prefs=_ours_proxy_prefs(), expect_v6=road_expects_v6(r, family),
+                                checks=("refusal",), refusal=True))
+                continue
             checks = ["declaration"] + (["atyp", "doh"] if kind == proxies.SOCKS5 else ["doh"] if kind == proxies.SOCKS4 else [])
             out.append(Cell("proxy-" + r.name, "proxy", "clipx", road=r, ref_family=family, ref_udp=udp_ref, prefs=_ours_proxy_prefs(), expect_v6=road_expects_v6(r, family),
                             checks=tuple(checks)))
@@ -987,6 +996,27 @@ def check_refusal(launch: Dict[str, Any], echo_names: Sequence[str]) -> List[Dif
     return out
 
 
+#: What the message of the refusal behind a proxy must say (the core's words, ``invisible_core._geo._unseen``): that the egress IP could not be discovered through the proxy, and that every endpoint asked was tried
+#: (SOCKS4 asks IPv4 echoes only, and none can be reached from an exit with only IPv6).
+PROXY_REFUSAL_WORDS = ("could not discover the egress ip through the proxy", "that the egress IP could not be discovered through the proxy")
+PROXY_REFUSAL_TRIED = re.compile(r"tried (\d+) of \1 endpoint\(s\)")
+
+
+def check_proxy_refusal(launch: Dict[str, Any]) -> List[Difference]:
+    """A launch behind SOCKS4 on an exit with only IPv6 is refused with ``GeoTimezoneError``: the message says the egress IP could not be discovered through the proxy and that every endpoint asked was tried.
+    A launch that succeeded, or failed for another reason, is a difference."""
+    if launch.get("ok"):
+        return [Difference("refusal.launch", "refusal.launch ours=launched expected=%s" % GEO_ERROR)]
+    error = launch.get("error") or {}
+    if error.get("class") != GEO_ERROR:
+        return [Difference("refusal.launch", "refusal.launch ours=%s expected=%s" % (error.get("class") or "unknown", GEO_ERROR))]
+    message = str(error.get("message") or "").lower()
+    out = [] if PROXY_REFUSAL_WORDS[0] in message else [Difference("refusal.message", "refusal.message ours=without it expected=%s" % PROXY_REFUSAL_WORDS[1])]
+    if not PROXY_REFUSAL_TRIED.search(message):
+        out.append(Difference("refusal.message", "refusal.message ours=not every endpoint tried expected=every endpoint asked tried"))
+    return out
+
+
 def preconnect_reading(site_log: Sequence[Dict[str, Any]]) -> str:
     """What the site's record says of the name that only a preconnect names (``pre.test``): ``handshake`` (a connection was made and its TLS handshake ended, no request), ``handshake+request``,
     ``request`` or ``none``; unmeasured when the fence request (the last visit, made after the page was loaded) is not in the record: the record is not yet complete."""
@@ -1191,7 +1221,10 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
                 result.reference_problems.append("the retail run %s was not made" % ref.id)
     launch = ours.record.get("launch") or {}
     if cell.refusal:
-        result.differences += check_refusal(launch, sorted(services.echo_hosts()[0]) if echo_names is None else echo_names)
+        if cell.road is not None:
+            result.differences += check_proxy_refusal(launch)
+        else:
+            result.differences += check_refusal(launch, sorted(services.echo_hosts()[0]) if echo_names is None else echo_names)
         return result
     if not launch.get("ok"):
         error = launch.get("error") or {}
