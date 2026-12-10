@@ -12,7 +12,11 @@ exit of the core.
   a process of the core is given as ``REQUESTS_CA_BUNDLE``; it is written first, and every leaf is under ``DIR/leaves``.
 * THE SITES (:class:`SiteServer`): at each address of the site (IPv4 and IPv6) one port number answers TCP (TLS, HTTP/2 or HTTP/1.1 by ALPN) and UDP (QUIC, HTTP/3). ``GET /family`` answers
   ``{"family": 4 | 6, "protocol": "h1" | "h2" | "h3"}`` (text/plain, as ``_dualstack_echo`` does) with ``Access-Control-Allow-Origin: *`` and ``Alt-Svc: h3=":<port>"``; any other path is a 404. The
-  record of the sites holds, for each request, the transport (tcp, quic), the family, the ALPN (``h2``, ``http/1.1``, ``h3``) and the path. The same site is also served on the port 443 (the
+  record of the sites holds, for each request, the transport (tcp, quic), the family, the ALPN (``h2``, ``http/1.1``, ``h3``), the host asked for (``:authority`` or ``Host``), the path and the whole
+  query (``?v=3``, empty with none). Every TCP connection accepted is recorded too, before anything is read from it (``event`` ``accept``, with a ``conn`` number), and again when its TLS handshake
+  ends (``event`` ``handshake``, the server name the client sent as ``host``): a connection the browser opens ahead of any request is in the record with no request after it. Every record of every
+  service carries ``seq``, the number of the event in the order the log was written (no check reads a time). ``GET /preconnect`` answers a page whose only content is
+  ``<link rel="preconnect" href="https://pre.test:<port>">``, and ``pre.test`` is a name of the site (A and AAAA) that nothing else names. The same site is also served on the port 443 (the
   ``hint`` site): the HTTPS record of ``h3hint.test`` carries no port, and a record with no port means 443.
 * THE DoH (:class:`LabDoh`): RFC 8484 over h2 (POST and GET) with a certificate for the name of the provider the tests declare (``_doh_servers.DOH_PROVIDER_PREFS``) and its address of
   bootstrap; it answers from the zone of the lab (A, AAAA, HTTPS) and records the name, the type and the family of the client of each query.
@@ -41,6 +45,7 @@ import asyncio
 import base64
 import datetime
 import ipaddress
+import itertools
 import json
 import signal
 import socket
@@ -67,6 +72,8 @@ from _ports import candidates, who_holds  # noqa: E402
 #: The names of the services in the zone (``zone_records``): the STUN of the lab, and the site that carries an HTTPS record (RFC 9460) with h3 in it.
 STUN_HOST = "stun.test"
 HINT_HOST = "h3hint.test"
+#: A name of the site that no page asks for: the page of ``PRECONNECT_PATH`` names it in a ``<link rel="preconnect">`` only, so a connection to it is the browser's own anticipation.
+PRE_HOST = "pre.test"
 #: The port a client uses when the HTTPS record names none: the hint site and the echoes are served there (the DoH has its own, ``_doh_servers.DOH_PORT``).
 HTTPS_PORT = 443
 #: Where the echoes and the STUN listen: documentation addresses (RFC 5737, RFC 3849) of the lab's own range, far from those of the sites, the DNS and the clients of ``_dualstack_lab``.
@@ -84,6 +91,7 @@ LEAVES = "leaves"
 #: The path the echoes answer in the format of a trace (``ip=<address>`` among other lines) instead of the bare address.
 TRACE_PATH = "/cdn-cgi/trace"
 FAMILY_PATH = "/family"
+PRECONNECT_PATH = "/preconnect"
 
 #: Which record types each host the core asks has in the real DNS, as families (4 = A, 6 = AAAA). A FACT OF THE WORLD, one line per host, never a guess: the zone of the lab copies it so that a
 #: client resolving the host reaches the lab over the families the real service has. Measured on 10/12/2026 by the coordinator of the correction: icanhazip.com has A and AAAA; api.ipify.org and
@@ -269,11 +277,12 @@ def addresses_to_hold(core: Any = None) -> List[Tuple[int, str]]:
 
 
 def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
-    """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), the DoH
+    """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), pre.test (A, AAAA: the name of the site that only a preconnect names), the DoH
     provider of the tests (A: its address of bootstrap), the echo hosts of the core, each with the families ``ECHO_DNS_FAMILIES`` says, and the names among the STUN servers of its UDP measurement
     (``STUN_DNS_FAMILIES``), which are answered with the STUN addresses of the lab."""
     zone: Dict[str, Dict[str, List[str]]] = {
         STUN_HOST: {"A": [STUN4], "AAAA": [STUN6]},
+        PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
         HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
         DOH_HOST: {"A": [DOH_BOOTSTRAP]},
     }
@@ -363,6 +372,16 @@ class LabAuthority:
 class _Log(lab.JsonLog):
     """The JSON lines of the services (``lab.JsonLog``), closable: every record carries the namespace the services run in."""
 
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self._seq = 0
+
+    def __call__(self, record: Dict[str, object]) -> None:
+        with self._lock:
+            self._seq += 1
+            self._file.write(json.dumps(dict(record, seq=self._seq), sort_keys=True) + "\n")
+            self._file.flush()
+
     def close(self) -> None:
         with self._lock:
             self._file.close()
@@ -428,15 +447,16 @@ Track = Callable[[socket.socket], None]
 
 
 class _TcpService:
-    """A listening socket, an accept thread and one thread per connection (``handle(connection, peer, track)``); ``stop`` closes the listener and every connection and joins every thread, and says
+    """A listening socket, an accept thread and one thread per connection (``handle(connection, peer, track, token)``, ``token`` being what ``accepted(peer)`` returned when the connection was accepted); ``stop`` closes the listener and every connection and joins every thread, and says
     which thread outlived the close.
 
     A connection is closed from ``stop`` by a shutdown (which wakes a blocked ``recv`` on Linux) and a close (which does on Windows, where the shutdown of a receive does not). The raw
     connection is closed that way while the thread waits for the first bytes of the client (a speculative connection of a browser sends none); ``wrap_socket`` detaches the socket it is
     given, so a handler that wraps it hands the TLS socket to ``track``, which is closed the same way."""
 
-    def __init__(self, name: str, listener: socket.socket, handle: Callable[[socket.socket, Tuple[Any, ...], Track], None], failed: Callable[[str, BaseException], None]) -> None:
-        self.name, self._listener, self._handle, self._failed = name, listener, handle, failed
+    def __init__(self, name: str, listener: socket.socket, handle: Callable[[socket.socket, Tuple[Any, ...], Track, Any], None], failed: Callable[[str, BaseException], None],
+                 accepted: Optional[Callable[[Tuple[Any, ...]], Any]] = None) -> None:
+        self.name, self._listener, self._handle, self._failed, self._accepted = name, listener, handle, failed, accepted
         self._closing = threading.Event()
         self._lock = threading.Lock()
         self._live: Set[socket.socket] = set()
@@ -480,10 +500,11 @@ class _TcpService:
                 self._close(sock)
 
         try:
+            token = self._accepted(peer) if self._accepted is not None else None      # the connection is known before a byte of it is read
             connection.settimeout(60)
             if not connection.recv(1, socket.MSG_PEEK):
                 return                  # the client closed without a word
-            self._handle(connection, peer, track)
+            self._handle(connection, peer, track, token)
         except Exception as failure:  # noqa: BLE001 - a client that went away or refused the certificate ends its own connection and is recorded, never the service
             self._failed(self.name, failure)
         finally:
@@ -561,22 +582,40 @@ class SiteServer:
         self._tls = _tls_server(certificate, key, ("h2", "http/1.1"))
         self._certificate, self._key, self._idle = certificate, key, quic_idle_timeout
         self._quic_first = _QuicFirst()
-        self._services = [_TcpService(name, listener, self._serve_tcp, failed) for listener in self._tcp_sockets]
+        self._connections = itertools.count(1)
+        self._tls.sni_callback = self._server_name_seen
+        self._services = [_TcpService(name, listener, self._serve_tcp, failed, self._accepted) for listener in self._tcp_sockets]
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
 
     # --- what a request gets --------------------------------------------------------------------------------------------------------------------
-    def _answer(self, target: str, family: int, protocol: str, peer: str, transport: str, alpn: str) -> Tuple[int, bytes, List[Tuple[str, str]]]:
-        path = target.split("?", 1)[0]
-        self._record({"service": self.name, "transport": transport, "family": family, "alpn": alpn, "path": path, "port": self.port, "client": lab.client_of_source(peer)})
+    def _answer(self, target: str, family: int, protocol: str, peer: str, transport: str, alpn: str, host: str, conn: Optional[int] = None) -> Tuple[int, bytes, List[Tuple[str, str]]]:
+        path, mark, query = target.partition("?")
+        self._record({"service": self.name, "event": "request", "transport": transport, "family": family, "alpn": alpn, "host": host, "path": path, "query": mark + query, "conn": conn,
+                      "port": self.port, "client": lab.client_of_source(peer)})
+        if path == PRECONNECT_PATH:
+            body = ('<!doctype html><meta charset="utf-8"><title>preconnect</title><link rel="preconnect" href="https://%s:%d"><p>preconnect</p>' % (PRE_HOST, self.port)).encode("utf-8")
+            return 200, body, [("content-type", "text/html; charset=utf-8"), ("content-length", str(len(body))), ("alt-svc", self.alt_svc), ("cache-control", "no-store")]
         if path != FAMILY_PATH:
             return 404, b"", [("content-length", "0")]
         body = json.dumps({"family": family, "protocol": protocol}).encode("utf-8")
         return 200, body, [("content-type", "text/plain; charset=utf-8"), ("content-length", str(len(body))), ("access-control-allow-origin", "*"), ("alt-svc", self.alt_svc),
                            ("cache-control", "no-store")]
 
-    # --- TCP: TLS, then h2 or h1.1 --------------------------------------------------------------------------------------------------------------
-    def _serve_tcp(self, connection: socket.socket, peer: Tuple[Any, ...], track: Track) -> None:
+    # --- TCP: accept, TLS, then h2 or h1.1 -------------------------------------------------------------------------------------------------------
+    def _accepted(self, peer: Tuple[Any, ...]) -> int:
+        """Called for every TCP connection accepted, before anything is read from it: its number, and a record (the browser's own early connections send no request)."""
+        conn = next(self._connections)
+        source = _unmapped(peer[0])
+        self._record({"service": self.name, "event": "accept", "transport": "tcp", "family": family_of(source), "conn": conn, "port": self.port, "client": lab.client_of_source(source)})
+        return conn
+
+    @staticmethod
+    def _server_name_seen(tls: Any, server_name: Optional[str], _context: Any) -> None:
+        """The server name of the ClientHello, kept on the socket for the record of the handshake."""
+        tls.lab_server_name = server_name or ""
+
+    def _serve_tcp(self, connection: socket.socket, peer: Tuple[Any, ...], track: Track, conn: int) -> None:
         source = _unmapped(peer[0])
         self._quic_first.hold(source, [])        # a QUIC handshake of this client in progress is served first, as on a real network (see ``_QuicFirst``)
         tls = self._tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False)
@@ -584,23 +623,25 @@ class SiteServer:
         try:
             tls.do_handshake()
             alpn = tls.selected_alpn_protocol() or "http/1.1"
+            self._record({"service": self.name, "event": "handshake", "transport": "tcp", "family": family_of(source), "alpn": alpn, "host": getattr(tls, "lab_server_name", ""), "conn": conn,
+                          "port": self.port, "client": lab.client_of_source(source)})
             if alpn == "h2":
-                self._h2(tls, source, family_of(source))
+                self._h2(tls, source, family_of(source), conn)
             else:
-                self._h1(tls, source, family_of(source))
+                self._h1(tls, source, family_of(source), conn)
         finally:
             tls.close()
 
-    def _h1(self, tls: ssl.SSLSocket, source: str, family: int) -> None:
+    def _h1(self, tls: ssl.SSLSocket, source: str, family: int, conn: int) -> None:
         head = _read_head(tls)
         if head is None:
             return
-        _method, target, _headers = _request_of(head)
-        status, body, headers = self._answer(target, family, "h1", source, "tcp", "http/1.1")
+        _method, target, request_headers = _request_of(head)
+        status, body, headers = self._answer(target, family, "h1", source, "tcp", "http/1.1", request_headers.get("host", ""), conn)
         lines = "".join("%s: %s\r\n" % (k, v) for k, v in headers)
         tls.sendall(("HTTP/1.1 %d %s\r\n%sConnection: close\r\n\r\n" % (status, _REASONS[status], lines)).encode("latin-1") + body)
 
-    def _h2(self, tls: ssl.SSLSocket, source: str, family: int) -> None:
+    def _h2(self, tls: ssl.SSLSocket, source: str, family: int, conn: int) -> None:
         import h2.config
         import h2.connection
         import h2.events
@@ -620,7 +661,8 @@ class SiteServer:
                 return
             for event in events:
                 if isinstance(event, h2.events.RequestReceived):
-                    status, body, headers = self._answer(dict(event.headers).get(":path", "/"), family, "h2", source, "tcp", "h2")
+                    request = dict(event.headers)
+                    status, body, headers = self._answer(request.get(":path", "/"), family, "h2", source, "tcp", "h2", request.get(":authority", ""), conn)
                     connection.send_headers(event.stream_id, [(":status", str(status))] + headers)
                     connection.send_data(event.stream_id, body, end_stream=True)
                 elif isinstance(event, h2.events.DataReceived):
@@ -671,9 +713,10 @@ class SiteServer:
                     return
                 for http_event in self._http.handle_event(event):
                     if isinstance(http_event, HeadersReceived):
-                        target = dict(http_event.headers).get(b":path", b"/").decode("latin-1")
+                        request = dict(http_event.headers)
+                        target = request.get(b":path", b"/").decode("latin-1")
                         peer = _unmapped(self._quic._network_paths[0].addr[0])
-                        status, body, headers = site._answer(target, family_of(peer), "h3", peer, "quic", "h3")
+                        status, body, headers = site._answer(target, family_of(peer), "h3", peer, "quic", "h3", request.get(b":authority", b"").decode("latin-1"))
                         self._http.send_headers(http_event.stream_id, [(b":status", str(status).encode())] + [(k.encode(), v.encode()) for k, v in headers])
                         self._http.send_data(http_event.stream_id, body, end_stream=True)
                         self.transmit()
@@ -885,7 +928,7 @@ class EchoServer:
         self.port: int = listeners[0].getsockname()[1]
         self._services = [_TcpService("echo", listener, self._serve, failed) for listener in listeners]
 
-    def _serve(self, connection: socket.socket, peer: Tuple[Any, ...], track: Track) -> None:
+    def _serve(self, connection: socket.socket, peer: Tuple[Any, ...], track: Track, _token: Any) -> None:
         source = _unmapped(peer[0])
         tls = self._tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False)
         track(tls)
@@ -967,7 +1010,7 @@ class Services:
         self.authority = LabAuthority(self.out)
         plan = self.plan
         try:
-            site_names = sorted(lab.NAMES.values()) + [HINT_HOST]
+            site_names = sorted(lab.NAMES.values()) + [HINT_HOST, PRE_HOST]
             site_cert = self.authority.issue("site", site_names, plan.site)
             doh_cert = self.authority.issue("doh", [DOH_HOST], plan.doh)
             echo_cert = self.authority.issue("echo", sorted(named), plan.echo)
@@ -1004,7 +1047,7 @@ class Services:
             raise
         return dict(self.ports)
 
-    def _serve_doh(self, connection: socket.socket, peer: Tuple[Any, ...], _track: Track) -> None:
+    def _serve_doh(self, connection: socket.socket, peer: Tuple[Any, ...], _track: Track, _token: Any) -> None:
         assert self.doh is not None
         self.doh.serve(connection, str(family_of(_unmapped(peer[0]))))
 

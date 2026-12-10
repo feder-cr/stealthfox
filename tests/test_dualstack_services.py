@@ -12,6 +12,8 @@ What is held:
 * the families of the echo hosts are the facts of the table, a host the core names and the table lacks stops the services before anything is bound, and no address is written as text;
 * the servers of the core's UDP measurement are read from the core, held and served (a literal at its port, a name by its line in the table of facts), with a core of the test;
 * with ``--declared-exits`` the echoes and the STUN answer the exit declared for the family of the client, and without it the address the request came from;
+* the record of the sites holds the host and the whole query of each request, every connection accepted (a bare TCP one, and a TLS one for ``pre.test`` that sends no request) and the order of the
+  events (``seq``); ``/preconnect`` answers a page that only names ``pre.test`` in a preconnect link;
 * the DNS imports nothing of the services and reads the complete zone from a JSON file;
 * every thread of the services is gone after ``stop``, and the command line prints its ports, serves and closes on the signal.
 
@@ -264,6 +266,11 @@ def new_records(running: Running, before: int) -> List[Dict[str, Any]]:
     return running.records()[before:]
 
 
+def requests_since(running: Running, before: int) -> List[Dict[str, Any]]:
+    """The records of the requests the sites answered since ``before`` (not the accepts and handshakes of the connections), each without its ``seq``."""
+    return [{k: v for k, v in r.items() if k != "seq"} for r in new_records(running, before) if r["service"] == "site" and r.get("event") == "request"]
+
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the HTTPS record
 
 def test_an_https_record_is_encoded_with_its_parameters_in_ascending_key_order():
@@ -335,9 +342,11 @@ def test_the_site_answers_family_over_h2_with_cors_and_alt_svc(running, address)
     assert status == 200, "GET /family over h2 at %s: status %s" % (address, status)
     assert json.loads(body) == {"family": FAMILY_OF[address], "protocol": "h2"}, "the body at %s was %r" % (address, body)
     assert headers["access-control-allow-origin"] == "*" and headers["alt-svc"] == 'h3=":%d"' % port, "the headers at %s were %s" % (address, headers)
-    assert [r for r in new_records(running, before) if r["service"] == "site"] == [
-        {"service": "site", "transport": "tcp", "family": FAMILY_OF[address], "alpn": "h2", "path": "/family", "port": port, "client": "unknown", "ns": "unit"}], \
-        "the record of the site must hold the family, the ALPN and the path of the request: %s" % new_records(running, before)
+    seen = requests_since(running, before)
+    assert [{k: v for k, v in r.items() if k != "conn"} for r in seen] == [
+        {"service": "site", "event": "request", "transport": "tcp", "family": FAMILY_OF[address], "alpn": "h2", "host": lab.NAMES["dual"], "path": "/family", "query": "", "port": port,
+         "client": "unknown", "ns": "unit"}], \
+        "the record of the site must hold the family, the ALPN, the host and the path of the request: %s" % new_records(running, before)
     assert h2_request(address, port, running.bundle, "GET", "/other")[0] == 404, "any other path is a 404"
 
 
@@ -347,7 +356,7 @@ def test_the_site_answers_family_over_h1(running, address):
     status, headers, body = h1_get(address, running.ports["site"], running.bundle, "/family")
     assert status == 200 and json.loads(body) == {"family": FAMILY_OF[address], "protocol": "h1"}, "h1.1 at %s: status %s, body %r" % (address, status, body)
     assert headers["access-control-allow-origin"] == "*" and headers["alt-svc"] == 'h3=":%d"' % running.ports["site"]
-    assert [(r["transport"], r["alpn"], r["family"]) for r in new_records(running, before)] == [("tcp", "http/1.1", FAMILY_OF[address])]
+    assert [(r["transport"], r["alpn"], r["family"]) for r in requests_since(running, before)] == [("tcp", "http/1.1", FAMILY_OF[address])]
 
 
 @pytest.mark.parametrize("address", [LOOP4, LOOP6])
@@ -357,7 +366,7 @@ def test_the_site_answers_family_over_http3_on_the_same_port(running, address):
     status, headers, body = asyncio.run(_h3_get(address, port, running.bundle, "/family"))
     assert status == 200 and json.loads(body) == {"family": FAMILY_OF[address], "protocol": "h3"}, "HTTP/3 at %s:%d: status %s, body %r" % (address, port, status, body)
     assert headers[b"access-control-allow-origin"] == b"*" and headers[b"alt-svc"] == b'h3=":%d"' % port
-    assert [(r["transport"], r["alpn"], r["family"], r["path"]) for r in new_records(running, before)] == [("quic", "h3", FAMILY_OF[address], "/family")], \
+    assert [(r["transport"], r["alpn"], r["family"], r["path"]) for r in requests_since(running, before)] == [("quic", "h3", FAMILY_OF[address], "/family")], \
         "the record of the QUIC connection: %s" % new_records(running, before)
 
 
@@ -385,7 +394,7 @@ def test_the_ca_verifies_its_leaves_and_a_client_without_it_refuses_them(running
         assert leaf.issuer == ca.subject and leaf.issuer != leaf.subject, "%s must be signed by the CA of the lab, not by itself" % path.name
     site = x509.load_pem_x509_certificate((running.services.out / services.LEAVES / "site.pem").read_bytes())
     san = site.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    assert set(san.get_values_for_type(x509.DNSName)) == set(lab.NAMES.values()) | {services.HINT_HOST}
+    assert set(san.get_values_for_type(x509.DNSName)) == set(lab.NAMES.values()) | {services.HINT_HOST, services.PRE_HOST}
     assert {str(a) for a in san.get_values_for_type(x509.IPAddress)} == {LOOP4, LOOP6}
     with socket.create_connection((LOOP4, running.ports["site"]), timeout=DEAD_MAN) as raw:
         with pytest.raises(ssl.SSLCertVerificationError):
@@ -431,7 +440,8 @@ def test_the_stun_answers_with_the_address_the_request_came_from(running, addres
     transaction, response, source = stun_request(address, running.ports["stun"])
     mapped = read_xor_mapped(response, transaction)
     assert mapped == (address, source[1]), "XOR-MAPPED-ADDRESS must be the address and port the request came from, %s:%d; the server said %s:%d" % (address, source[1], mapped[0], mapped[1])
-    assert [r for r in new_records(running, before) if r["service"] == "stun"] == [{"service": "stun", "family": FAMILY_OF[address], "client": "unknown", "ns": "unit"}]
+    assert [{k: v for k, v in r.items() if k != "seq"} for r in new_records(running, before) if r["service"] == "stun"] == [
+        {"service": "stun", "family": FAMILY_OF[address], "client": "unknown", "ns": "unit"}]
 
 
 def test_the_stun_does_not_answer_what_is_not_a_binding_request():
@@ -742,3 +752,72 @@ def test_the_echoes_of_a_core_that_asks_by_question_are_read_too(tmp_path):
         services.echo_hosts(unlisted)
     with pytest.raises(AttributeError):
         services.echo_hosts(types.SimpleNamespace())
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the record of the visits and the connection ahead of a request
+
+def test_the_record_of_a_request_holds_the_host_asked_for_and_the_whole_query(running):
+    before = len(running.records())
+    port = running.ports["site"]
+    h2_request(LOOP4, port, running.bundle, "GET", "/family?v=7&w=x", server_name=lab.NAMES["v4only"])
+    connection = http.client.HTTPSConnection(LOOP6, port, context=_context(running.bundle), timeout=DEAD_MAN)
+    try:
+        connection.request("GET", "/family?v=8", headers={"Host": "named.test"})       # the certificate is checked for the address; the Host header is what the record keeps
+        connection.getresponse().read()
+    finally:
+        connection.close()
+    asyncio.run(_h3_get(LOOP4, port, running.bundle, "/family?v=9"))
+    seen = [(r["alpn"], r["host"], r["path"], r["query"]) for r in requests_since(running, before)]
+    assert seen == [("h2", lab.NAMES["v4only"], "/family", "?v=7&w=x"), ("http/1.1", "named.test", "/family", "?v=8"), ("h3", LOOP4, "/family", "?v=9")], \
+        "each request is recorded with the host it asked for (:authority or Host) and its whole query: %s" % seen
+
+
+def test_the_preconnect_page_names_the_pre_name_and_asks_nothing_of_it(running):
+    port = running.ports["site"]
+    before = len(running.records())
+    status, headers, body = h2_request(LOOP4, port, running.bundle, "GET", "/preconnect", server_name=lab.NAMES["dual"])
+    page = body.decode("utf-8")
+    assert status == 200 and headers["content-type"].startswith("text/html"), "GET /preconnect: status %s, headers %s" % (status, headers)
+    assert '<link rel="preconnect" href="https://%s:%d">' % (services.PRE_HOST, port) in page, "the page must carry the preconnect link to pre.test at the port of the site: %s" % page
+    assert page.count(services.PRE_HOST) == 1 and not any(word in page for word in ("src=", "<script", "<img", "<iframe", "url(", "fetch(")), "the page must make no request towards pre.test: %s" % page
+    assert [r["path"] for r in requests_since(running, before)] == ["/preconnect"]
+    zone = services.build_zone()
+    assert zone[services.PRE_HOST] == {"A": [lab.SITE4], "AAAA": [lab.SITE6]}, "pre.test is a name of the site with both families: %s" % zone[services.PRE_HOST]
+
+
+def _connection_records(running: Running, since: int, port: int) -> List[Dict[str, Any]]:
+    return [r for r in new_records(running, since) if r["service"] == "site" and r["port"] == port and r.get("event") in ("accept", "handshake", "request")]
+
+
+def test_a_connection_to_pre_test_with_no_request_is_in_the_record_with_its_order(running):
+    port = running.ports["site"]
+    before = len(running.records())
+    pump = lambda: time.sleep(0.05)      # noqa: E731 - the step of the wait below, which has its deadline
+
+    def handshaken() -> bool:
+        return any(r.get("event") == "handshake" and r["host"] == services.PRE_HOST for r in new_records(running, before))
+
+    with socket.create_connection((LOOP6, port), timeout=DEAD_MAN) as raw:
+        with _context(running.bundle).wrap_socket(raw, server_hostname=services.PRE_HOST):
+            # The client holds the connection and says nothing until the server has recorded the handshake (a client that closes at once can abort it, which is not what is measured here).
+            assert wait_until(handshaken, DEAD_MAN, pump), "no handshake for %s in the record: %s" % (services.PRE_HOST, new_records(running, before))
+    mine = _connection_records(running, before, port)
+    assert [r["event"] for r in mine] == ["accept", "handshake"], "a connection that sends no request is an accept and a handshake and no request: %s" % mine
+    accept, handshake = mine
+    assert (accept["family"], accept["conn"], handshake["conn"], handshake["host"]) == (6, handshake["conn"], accept["conn"], services.PRE_HOST), \
+        "the handshake names pre.test on the connection that was accepted over IPv6: %s" % mine
+    assert accept["seq"] < handshake["seq"], "the order of the events is the order of seq: %s" % mine
+
+
+def test_a_bare_tcp_connection_is_recorded_when_it_is_accepted(running):
+    port = running.ports["site"]
+    before = len(running.records())
+    bare = socket.create_connection((LOOP4, port), timeout=DEAD_MAN)      # as a browser's speculative one: connected, and not a byte
+    try:
+        pump = lambda: time.sleep(0.05)      # noqa: E731 - the step of the wait below, which has its deadline
+        assert wait_until(lambda: any(r.get("event") == "accept" for r in new_records(running, before)), DEAD_MAN, pump), \
+            "a connection that sends nothing must be recorded when accepted: %s" % new_records(running, before)
+    finally:
+        bare.close()
+    mine = _connection_records(running, before, port)
+    assert [(r["event"], r["family"]) for r in mine] == [("accept", 4)], "accepted, no handshake, no request: %s" % mine
