@@ -21,7 +21,6 @@ the two classes is `await`, and nothing else belongs in this file.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import os
 from ._cursor import (ENGINE_PYTHON,
                       enable_for as _enable_cursor_engine,
@@ -350,31 +349,16 @@ USCITA_DERIVATA = "derivata"
 USCITA_NON_MISURABILE = "non_misurabile"
 
 
-def _stable_identity(address: Optional[str]) -> Optional[str]:
-    """What stays the same about the address a site sees while the exit holds: the address itself when it is IPv4, its /64 when it
-    is IPv6. Inside one /64 a host changes its IPv6 address by itself (RFC 4941 temporary addresses), which is no drift of the
-    exit."""
-    if not address:
-        return None
-    try:
-        parsed = ipaddress.ip_address(address.strip())
-    except ValueError:
-        return address
-    if parsed.version == 6:
-        return str(ipaddress.IPv6Network((parsed, 64), strict=False))
-    return str(parsed)
-
-
 def exit_changes(atteso: Exit, attuale: Exit) -> "list[str]":
     """What differs between the exit of the launch and the exit measured now, one line per field that changed (empty when the exit
-    holds): the IPv4 exit, the /64 of the IPv6 exit, the identity of the address a site sees (`_stable_identity`)."""
+    holds): the IPv4 exit, the /64 of the IPv6 exit, the identity of the address a site sees (`Exit.seen_identity`, the rule of the core)."""
     changes = []
     if attuale.v4 != atteso.v4:
         changes.append("the IPv4 exit was %s at launch and is now %s" % (atteso.v4 or "absent", attuale.v4 or "absent"))
     if attuale.prefix6 != atteso.prefix6:
         changes.append("the IPv6 prefix of the exit was %s at launch and is now %s"
                        % (atteso.prefix6 or "absent", attuale.prefix6 or "absent"))
-    if _stable_identity(attuale.seen) != _stable_identity(atteso.seen):
+    if attuale.seen_identity != atteso.seen_identity:
         changes.append("the address a site sees was %s at launch and is now %s" % (atteso.seen, attuale.seen))
     return changes
 

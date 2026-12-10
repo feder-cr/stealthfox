@@ -98,6 +98,17 @@ def test_another_ipv6_address_inside_the_same_64_is_no_drift(monkeypatch):
     assert _session.exit_changes(launched, now) == []
 
 
+def test_the_identity_of_the_address_a_site_sees_is_the_rule_of_the_core_and_not_a_copy(monkeypatch):
+    """The wrapper keeps no second copy of "IPv4 as it is, IPv6 its /64": ``exit_changes`` asks ``Exit.seen_identity``, which is the core's ``network_identity``."""
+    assert not hasattr(_session, "_stable_identity"), "the wrapper still has its own copy of the identity rule of the core"
+    launched, now = _dual(seen=A4, v4=A4, v6=None), _dual(seen=B4, v4=A4, v6=None)
+    assert _session.exit_changes(launched, now), "the control: two different IPv4 addresses a site sees are two identities"
+    monkeypatch.setattr("invisible_core._exit.network_identity", lambda address: "one network")
+    assert _session.exit_changes(launched, now) == [], (
+        "the core's rule says one network and exit_changes still reported %r: it decides the identity by a rule of its own"
+        % _session.exit_changes(launched, now))
+
+
 def test_another_ipv6_address_in_another_64_is_a_drift(monkeypatch):
     launched, now = _dual(seen=A6, v6=A6), _dual(seen=A6_OTHER_NET, v6=A6_OTHER_NET)
     assert _check(monkeypatch, launched, now) == DERIVATA
