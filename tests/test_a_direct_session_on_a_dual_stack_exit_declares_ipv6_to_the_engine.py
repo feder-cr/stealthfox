@@ -8,7 +8,8 @@ engine hid an IPv6 the host had, and a page that asked for one saw a network tha
 THE TEST, from the network up to where the launch composes the declaration. The network is falsified at ``_geo._http_get`` (the one place both versions of the
 core ask through): the echoes of IPv6 answer an address of the documentation range, the others the exit of the lab. The launch then runs as a user's does
 (``InvisiblePlaywright.__enter__``: the measurement, the language build, the prefs, the environment) up to the instant it would start the driver, where the
-environment it composed is read. No engine runs and nothing leaves the machine. The control is an exit with no IPv6, which declares ``v6=0`` in every version:
+environment it composed is read. No engine runs and nothing leaves the machine. The zone is named (``timezone="America/New_York"``): a session with no proxy derives the address a site sees from the two families and, with IPv6,
+it is the IPv6 one, which the GeoIP database of the lab has no record for. The control is an exit with no IPv6, which declares ``v6=0`` in every version:
 the test tells "follows the exit" from "always declares IPv6".
 """
 from __future__ import annotations
@@ -74,7 +75,7 @@ def _declaration_of_a_launch(monkeypatch, tmp_path, declared_engine, host_has_ip
 
     monkeypatch.setattr(launcher.InvisiblePlaywright, "_build_env", recording)
     monkeypatch.setattr(launcher, "sync_playwright", the_driver_starts)
-    session = launcher.InvisiblePlaywright(seed=7, headless=False)
+    session = launcher.InvisiblePlaywright(seed=7, headless=False, timezone="America/New_York")
     with pytest.raises(_Reached):
         session.__enter__()
     assert len(composed) == 1, "the launch composed the environment %d times before it started the driver" % len(composed)

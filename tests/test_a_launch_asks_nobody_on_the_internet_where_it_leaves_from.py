@@ -92,15 +92,16 @@ def test_the_lab_exit_is_a_public_address_the_lab_database_answers_as_new_york(t
     assert record["country"]["iso_code"] == "US" and record["location"]["time_zone"] == "America/New_York", record
 
 
-def _seen_url():
+def _direct_url():
+    """The echo a session with no proxy asks first of all (the one of IPv4): the question each direct measurement makes once."""
     from invisible_core import _geo
 
-    return _geo._NAME_ECHOES["seen"][0]
+    return _geo._NAME_ECHOES["v4"][0]
 
 
 def test_a_question_behind_a_proxy_goes_to_what_answered_it_before(monkeypatch):
     asked = []
-    url = _seen_url()
+    url = _direct_url()
 
     def before(url, proxies=None, *args, **kwargs):
         asked.append(proxies)
@@ -123,6 +124,9 @@ def test_the_lab_exit_has_no_ipv6_and_an_echo_of_one_family_finds_no_route_to_th
     assert exit_(_geo._NAME_ECHOES["v4"][0]).text == _lab_egress.LAB_EGRESS_IP
     with pytest.raises(ConnectionError):
         exit_(_geo._NAME_ECHOES["v6"][0])
+    assert exit_.direct_questions == 1, (
+        "three echoes were asked with no proxy (the address a site sees, IPv4, IPv6) and %d counted as the question each measurement makes once; "
+        "only the first echo of IPv4 is it" % exit_.direct_questions)
     assert _lab_egress.answer(_geo._LITERAL_ECHOES["v4"][0], "203.0.113.7").text == "fl=1\nip=203.0.113.7\nts=0\n"
 
 
@@ -130,7 +134,7 @@ def test_a_test_that_replaces_the_question_goes_back_to_the_declared_exit_not_to
     """The order a session makes: the fixture of the session installs first, the test's own ``monkeypatch`` replaces and then undoes."""
     from invisible_core import _geo
 
-    url = _seen_url()
+    url = _direct_url()
     with pytest.MonkeyPatch.context() as session:
         session.setenv("STEALTHFOX_GEOIP_MMDB", str(tmp_path / "set-by-a-leg"))
         declared = _lab_egress.install(session, tmp_path)
@@ -157,6 +161,8 @@ def test_the_real_measurement_is_proved_against_an_echo_service_on_loopback(loca
     assert found.seen == _lab_egress.LAB_EGRESS_IP
     assert local_egress_echo.questions == 1, "the real function asked %d time(s) and only the echo of the test may be asked" % local_egress_echo.questions
     assert all(url.startswith("http://127.0.0.1:") for urls in _geo._NAME_ECHOES.values() for url in urls)
+    assert len(_geo._NAME_ECHOES["v4"]) == 1 and not _geo._NAME_ECHOES["v6"] and not _geo._NAME_ECHOES["seen"], (
+        "the lab exit has IPv4 only, and a session with no proxy asks the echo of IPv4: %r" % (_geo._NAME_ECHOES,))
 
 
 def test_the_conftest_declares_the_exit_for_the_whole_session_and_before_any_module_browser():
@@ -259,7 +265,7 @@ def test_the_question_behind_a_proxy_that_forwards_never_reaches_the_internet(ma
     try:
         declared = _lab_egress.DeclaredExit(_geo._http_get)
         try:
-            answer = declared(_seen_url(), _proxies_of(endpoint), timeout=3).text
+            answer = declared(_direct_url(), _proxies_of(endpoint), timeout=3).text
         except Exception as error:      # the closed internet makes the real function fail: what it SENT is the verdict
             answer = error
     finally:
@@ -301,7 +307,7 @@ def test_a_proxy_that_refuses_the_world_keeps_its_question_for_what_answered_it_
         return _lab_egress.Reply("203.0.113.9")
 
     with FakeDoh({}) as doh, DohGateway("closed", doh) as gateway:
-        assert _lab_egress.DeclaredExit(before)(_seen_url(), {"https": gateway.server}).text == "203.0.113.9" and asked == [gateway.server]
+        assert _lab_egress.DeclaredExit(before)(_direct_url(), {"https": gateway.server}).text == "203.0.113.9" and asked == [gateway.server]
 
 
 def test_a_declared_exit_is_answered_without_asking_anyone_and_is_forgotten_with_the_proxy():
@@ -314,7 +320,7 @@ def test_a_declared_exit_is_answered_without_asking_anyone_and_is_forgotten_with
         return _lab_egress.Reply("203.0.113.9")
 
     exit_ = _lab_egress.DeclaredExit(before)
-    url = _seen_url()
+    url = _direct_url()
     _socks_servers.declare_exit("socks5://127.0.0.1:61999", "198.51.100.77")
     try:
         assert exit_(url, {"https": "socks5://127.0.0.1:61999"}).text == "198.51.100.77"

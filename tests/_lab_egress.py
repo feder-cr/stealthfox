@@ -102,8 +102,9 @@ class DeclaredExit:
     """The replacement of ``_geo._http_get``, the echo seam of the measurement of the exit: counts the questions it answers. A question with no
     proxy is answered :attr:`ip`; one behind a proxy that forwards for real is answered the exit that proxy declared (``_socks_servers.declare_exit``);
     one behind a proxy that declared nothing (a proxy that refuses the world) is passed on to what answered it before. ``direct_questions`` counts
-    the questions of the address a site sees made with no proxy (one for each measurement); ``proxied_questions`` lists the proxy of every request
-    made through one."""
+    the measurements made with no proxy: a session with no proxy asks the question of IPv4 once for each measurement, trying its echoes in order, so
+    the first echo of IPv4 is asked once per measurement whatever answers (the echo of IPv6 and the address a site sees are not counted: the first is a
+    second question, the second is derived, not asked, on a road with no proxy); ``proxied_questions`` lists the proxy of every request made through one."""
 
     def __init__(self, original: Callable[..., Any], ip: str = LAB_EGRESS_IP) -> None:
         self.original = original
@@ -113,7 +114,9 @@ class DeclaredExit:
 
     def __call__(self, url: str, proxies: Optional[Dict[str, Any]] = None, *args: Any, **kwargs: Any) -> Any:
         if not proxies:
-            if question_of(url)[0] == "seen":
+            from invisible_core import _geo
+
+            if url == _geo._NAME_ECHOES["v4"][0]:
                 self.direct_questions += 1
             return answer(url, self.ip)
         server = proxies.get("https") or proxies.get("http")
