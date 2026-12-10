@@ -11,7 +11,7 @@ it declares it.
 This module is that declaration, made once per session by the autouse fixture of ``conftest.py`` (``_the_lab_declares_the_exit``):
 
 * the question with NO proxy is answered :data:`LAB_EGRESS_IP` (the echo seam of the core, ``_geo._http_get``, is the replaced function: the echoes of IPv4
-  and of the address a site sees answer it, the echoes of IPv6 find no route, so the lab exit has no IPv6), a public address (so the core does not refuse it as unroutable) that the GeoIP database of
+  answers it, the echoes of IPv6 find no route, so the lab exit has no IPv6 and the address a site sees is derived from the IPv4 one), a public address (so the core does not refuse it as unroutable) that the GeoIP database of
   the lab (``scripts/ci_lab_geoip.py``: one record for every public address that is not one of its six exits) maps to New York, en-US. The same session
   as before on every runner, whatever its address and whatever its network;
 * the question WITH a proxy is answered by the proxy of the lab it goes through, never by a service of the internet. The product asks it HTTPS
@@ -63,7 +63,7 @@ class Reply:
 
 
 def question_of(url: str) -> "Tuple[Optional[str], bool]":
-    """``(question, by_literal)`` of an echo URL of the core (``seen``, ``v4`` or ``v6``), or ``(None, False)`` for any other URL."""
+    """``(question, by_literal)`` of an echo URL of the core (``v4`` or ``v6``), or ``(None, False)`` for any other URL."""
     from invisible_core import _geo
 
     for question, urls in _geo._NAME_ECHOES.items():
@@ -85,9 +85,9 @@ def answer(url: str, address: Optional[str]) -> Reply:
     if question is None:
         raise AssertionError("%s is not an echo of the core" % url)
     if isinstance(address, tuple):
-        # An exit with both families, ``(v4, v6)``: each echo answers with its own, and the address a site sees is the IPv6 one (Firefox connects over IPv6 first).
+        # An exit with both families, ``(v4, v6)``: each echo answers with its own (the address a site sees is derived by the core from the two).
         v4, v6 = address
-        address = {"v4": v4, "v6": v6}.get(question) or v6 or v4
+        address = {"v4": v4, "v6": v6}[question]
     wanted = {"v4": 4, "v6": 6}.get(question)
     if address is None or (wanted is not None and ipaddress.ip_address(address).version != wanted):
         raise ConnectionError("no route over IPv%s to the echo" % (wanted or "?"))
@@ -107,8 +107,8 @@ class DeclaredExit:
     proxy is answered :attr:`ip`; one behind a proxy that forwards for real is answered the exit that proxy declared (``_socks_servers.declare_exit``);
     one behind a proxy that declared nothing (a proxy that refuses the world) is passed on to what answered it before. ``direct_questions`` counts
     the measurements made with no proxy: a session with no proxy asks the question of IPv4 once for each measurement, trying its echoes in order, so
-    the first echo of IPv4 is asked once per measurement whatever answers (the echo of IPv6 and the address a site sees are not counted: the first is a
-    second question, the second is derived, not asked, on a road with no proxy); ``proxied_questions`` lists the proxy of every request made through one."""
+    the first echo of IPv4 is asked once per measurement whatever answers (the echo of IPv6 is not counted: it is a
+    second question); ``proxied_questions`` lists the proxy of every request made through one."""
 
     def __init__(self, original: Callable[..., Any], ip: str = LAB_EGRESS_IP) -> None:
         self.original = original

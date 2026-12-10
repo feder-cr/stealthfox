@@ -356,9 +356,9 @@ def declared_engine(monkeypatch, tmp_path):
 @pytest.fixture
 def local_egress_echo(monkeypatch):
     """The REAL measurement of the exit, for the test that must prove it, against an echo service of its own on loopback: the echoes of the
-    IPv4 are replaced by one that answers :data:`_lab_egress.LAB_EGRESS_IP` and counts its questions, and the echoes of IPv6 and of the address a
-    site sees are taken away: a session with no proxy asks the echo of IPv4 and the echo of IPv6 and derives the address a site sees from them (the
-    dual-stack echo is asked only behind an HTTP or HTTPS proxy), so the lab exit has IPv4 only and the measurement asks one question. Nothing goes
+    IPv4 are replaced by one that answers :data:`_lab_egress.LAB_EGRESS_IP` and counts its questions, and the echoes of IPv6 are taken away: a
+    session with no proxy asks the echo of IPv4 and the echo of IPv6 and derives the address a site sees from them (the core has no dual-stack echo),
+    so the lab exit has IPv4 only and the measurement asks one question. Nothing goes
     to the internet."""
     from invisible_core import _geo
 
@@ -367,7 +367,7 @@ def local_egress_echo(monkeypatch):
     current = _geo._http_get
     monkeypatch.setattr(_geo, "_http_get", getattr(current, "original", current))
     echo = _lab_egress.EchoService()
-    monkeypatch.setattr(_geo, "_NAME_ECHOES", {"seen": (), "v4": (echo.url,), "v6": ()})
+    monkeypatch.setattr(_geo, "_NAME_ECHOES", {"v4": (echo.url,), "v6": ()})
     yield echo
     echo.close()
 
