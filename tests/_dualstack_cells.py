@@ -15,6 +15,7 @@ THE CASE (a JSON object; ``parse_case`` is the one place that reads it and refus
 * ``name``; ``road``: ``{"kind": "direct"}`` or ``{"kind": "http"|"https"|"socks5"|"socks4", "host", "port", "user"?, "password"?}``;
 * ``destinations``: some of ``dual``, ``v6only``, ``v4only``, ``lit6``, ``lit4`` (``https://<host>:<site_port>/family``) and ``h3hint`` (``https://h3hint.test/family`` at ``hint_port``, no port in the address
   when it is 443); ``h3_visits``: how many visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time); the visit n asks ``?v=n``;
+  ``quic_road``: whether the network of the case carries UDP to the site (the matrix computes it, ``_dualstack_matrix.quic_road``); only then does the first visit of a destination wait for the QUIC connection of the Alt-Svc;
 * ``webrtc``: null or ``{"permission": bool, "stun": ["name", "lit4", "lit6"], "stun_port": N}``; ``session``: read the zone and the language; ``prefs``: prefs set in BOTH browsers (the retail's profile,
   the ``extra_prefs`` of ours) and recorded in the output; ``declaration``: a value of ``STEALTHFOX_WEBRTC_NETWORK`` for the launch of ours; ``contexts``: more contexts of ours, each with a road of
   its own and its destinations; ``ca_bundle`` and ``geoip_mmdb``: put in the environment of the process of the core (``REQUESTS_CA_BUNDLE``, ``STEALTHFOX_GEOIP_MMDB``); ``seed``: the seed of ours.
@@ -86,7 +87,7 @@ MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.str
 #: The environment variables of the core's process that a case puts in (names from the core, ``REQUESTS_CA_BUNDLE`` is the one of ``requests``).
 CA_BUNDLE_VARIABLE = "REQUESTS_CA_BUNDLE"
 
-CASE_KEYS = ("name", "road", "destinations", "site_port", "hint_port", "h3_visits", "webrtc", "session", "prefs", "declaration", "contexts", "ca_bundle", "geoip_mmdb", "seed", "site_log")
+CASE_KEYS = ("name", "road", "destinations", "site_port", "hint_port", "h3_visits", "quic_road", "webrtc", "session", "prefs", "declaration", "contexts", "ca_bundle", "geoip_mmdb", "seed", "site_log")
 WEBRTC_KEYS = ("permission", "stun", "stun_port")
 CONTEXT_KEYS = ("name", "road", "destinations")
 ROAD_KEYS = ("kind", "host", "port", "user", "password")
@@ -186,7 +187,7 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
         raise _refuse("name", "is %r" % (name,), "name the case: the name is in the output")
     destinations = parse_destinations("destinations", case.get("destinations", []))
     out: Dict[str, Any] = {"name": name, "road": parse_road("road", case.get("road", {"kind": ROAD_DIRECT})), "destinations": destinations,
-                           "h3_visits": 0, "webrtc": None, "session": bool(case.get("session", False)), "prefs": {}, "declaration": None, "contexts": [],
+                           "h3_visits": 0, "quic_road": False, "webrtc": None, "session": bool(case.get("session", False)), "prefs": {}, "declaration": None, "contexts": [],
                            "ca_bundle": None, "geoip_mmdb": None, "seed": DEFAULT_SEED, "site_log": None}
     out["contexts"] = parse_contexts(case.get("contexts", []), side)
     used = set(destinations).union(*[set(c["destinations"]) for c in out["contexts"]])
@@ -196,6 +197,10 @@ def parse_case(raw: Any, side: str) -> Dict[str, Any]:
         out["hint_port"] = _number("hint_port", case.get("hint_port"))
     if "h3_visits" in case:
         out["h3_visits"] = _number("h3_visits", case["h3_visits"], 0)
+    if "quic_road" in case:
+        if not isinstance(case["quic_road"], bool):
+            raise _refuse("quic_road", "is %r" % (case["quic_road"],), "write true or false")
+        out["quic_road"] = case["quic_road"]
     if case.get("webrtc") is not None:
         wanted = _keys("webrtc", case["webrtc"], WEBRTC_KEYS)
         stun = wanted.get("stun", [])
@@ -636,7 +641,7 @@ def quic_handshake(records: Sequence[Dict[str, Any]], mark: int, host: Optional[
 
 
 def wait_for_quic(tab: Tab, case: Dict[str, Any], dest: str, mark: int) -> Dict[str, Any]:
-    """After a visit that was not HTTP/3, until the log of the sites shows the QUIC connection the browser opens in the background because of the Alt-Svc it read (the event, with a deadline: the next
+    """After the FIRST visit of a destination, when it was not HTTP/3 and the network carries UDP to the site (``case["quic_road"]``), until the log of the sites shows the QUIC connection the browser opens in the background because of the Alt-Svc it read (the event, with a deadline: the next
     visit would otherwise reuse the HTTP/2 connection that is already open). ``{"handshake": bool, "family": 4 | 6 | None}``; the visit that follows is made whether it came or not."""
     host, port = quic_target(case, dest)
     path = Path(case["site_log"])
@@ -653,6 +658,8 @@ def wait_for_quic(tab: Tab, case: Dict[str, Any], dest: str, mark: int) -> Dict[
 
 
 def visit_destination(tab: Tab, case: Dict[str, Any], record: Dict[str, Any], context: str, dest: str) -> None:
+    """The visits of one destination (the budget and the confirmation after the first h3 are ``another_visit``). The wait for the QUIC connection of the Alt-Svc is made once, after the first visit, and only
+    where UDP reaches the site (``quic_road``): on a network that carries no UDP the event cannot come, and the later visits are made without waiting."""
     seen: List[Tuple[str, Optional[str]]] = []
     budget = 1 + case["h3_visits"]
     while True:
@@ -661,7 +668,7 @@ def visit_destination(tab: Tab, case: Dict[str, Any], record: Dict[str, Any], co
         row = read_visit(tab, context, dest, n, visit_url(case, dest, n), record["errors"])
         seen.append((row["outcome"], row["protocol"]))
         more = another_visit(seen, budget)
-        if case["site_log"] and more and row["outcome"] == OUTCOME_OK and row["protocol"] != H3:
+        if case["site_log"] and case["quic_road"] and n == 1 and more and row["outcome"] == OUTCOME_OK and row["protocol"] != H3:
             row["quic"] = wait_for_quic(tab, case, dest, mark)
         record["visits"].append(row)
         if not more:

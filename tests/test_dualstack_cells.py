@@ -801,7 +801,7 @@ class QuicTab(FakeTab):
 
 
 def quic_case(log: Path, **changes: Any) -> Dict[str, Any]:
-    return parsed(destinations=["dual"], h3_visits=4, site_log=str(log), **changes)
+    return parsed(**{"destinations": ["dual"], "h3_visits": 4, "site_log": str(log), "quic_road": True, **changes})
 
 
 def test_the_next_visit_waits_for_the_quic_connection_of_the_visit_before(tmp_path):
@@ -823,8 +823,45 @@ def test_without_the_quic_connection_the_next_visit_is_made_and_the_record_says_
     record = cells.new_record("ours", "unit")
     cells.visit_destination(tab, quic_case(log), record, "default", "dual")
     assert [r["n"] for r in record["visits"]] == [1, 2, 3, 4, 5], "every visit of the budget is made"
-    assert [r["quic"] for r in record["visits"]] == [{"handshake": False, "family": None}] * 4 + [None]
+    assert [r["quic"] for r in record["visits"]] == [{"handshake": False, "family": None}] + [None] * 4, "only the first visit of a destination is waited after"
     assert cells.QUIC_DEADLINE_S == 0.0 and QUIC_DEADLINE_DEFAULT >= 30.0
+
+
+def test_the_wait_for_quic_is_made_after_the_first_visit_only(tmp_path, monkeypatch):
+    """Where UDP reaches the site the first visit is waited after and no other: the second visit still h2 is followed by the third at once."""
+    calls: List[Any] = []
+    monkeypatch.setattr(cells, "wait_for_quic", lambda tab, case, dest, mark: calls.append(dest) or {"handshake": False, "family": None})
+    log = tmp_path / "services.jsonl"
+    record = cells.new_record("ours", "unit")
+    cells.visit_destination(QuicTab(log, looks_until_quic=10 ** 9), quic_case(log), record, "default", "dual")
+    assert [r["n"] for r in record["visits"]] == [1, 2, 3, 4, 5]
+    assert calls == ["dual"] and [r["n"] for r in record["visits"] if r["quic"] is not None] == [1]
+
+
+@pytest.mark.parametrize("h3_visits", [0, 1, 4])
+def test_a_network_with_no_udp_to_the_site_waits_for_nothing(tmp_path, h3_visits):
+    """``quic_road`` false (cli46u, a proxy that carries no UDP): the event cannot come, so no visit is followed by a wait, though the budget of extra visits is spent."""
+    log = tmp_path / "services.jsonl"
+    tab = QuicTab(log, looks_until_quic=1)
+    record = cells.new_record("ours", "unit")
+    cells.visit_destination(tab, quic_case(log, h3_visits=h3_visits, quic_road=False), record, "default", "dual")
+    assert [r["n"] for r in record["visits"]] == list(range(1, h3_visits + 2)), "the budget is spent as it was"
+    assert [r["quic"] for r in record["visits"]] == [None] * (h3_visits + 1) and "look" not in tab.events
+
+
+def test_the_first_visit_that_is_already_h3_is_not_waited_after(tmp_path):
+    log = tmp_path / "services.jsonl"
+    tab = QuicTab(log, looks_until_quic=1)
+    tab.quic_arrived = True
+    record = cells.new_record("ours", "unit")
+    cells.visit_destination(tab, quic_case(log), record, "default", "dual")
+    assert [r["quic"] for r in record["visits"]] == [None, None] and "look" not in tab.events
+
+
+def test_the_case_says_whether_udp_reaches_the_site():
+    assert parsed()["quic_road"] is False and parsed(quic_road=True)["quic_road"] is True
+    with pytest.raises(cells.CaseError, match="quic_road"):
+        parsed(quic_road="yes")
 
 
 def test_a_case_with_no_log_waits_for_nothing(tmp_path):

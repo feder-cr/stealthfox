@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -31,6 +33,7 @@ import _dualstack_proxies as proxies
 
 pytestmark = pytest.mark.unit
 
+HERE = Path(__file__).resolve().parent
 SITE_PORT, HINT_PORT, STUN_PORT, ECHO_PORT = 40001, 443, 40002, 40003
 FAKE_HOST = lab.PROXY_LAN4
 IDS = [c.id for c in m.cells_catalogue()]
@@ -162,16 +165,136 @@ def test_the_declaration_a_case_forces_is_the_one_the_engine_reads():
     assert off.endswith(";v6=0;p6=") and m.declared_v6(on) == 1 and m.declared_v6(off) == 0 and m.declared_v6(None) is None and m.declared_v6("nothing") is None
 
 
-def test_the_parts_are_disjoint_and_together_every_cell():
-    everything = m.cells_catalogue()
-    for total in (1, 2, 3, 5):
-        parts = [m.select_cells(everything, (i, total)) for i in range(1, total + 1)]
-        assert sorted(c.id for part in parts for c in part) == sorted(c.id for c in everything)
-        assert sum(len(p) for p in parts) == len(everything)
+PLATFORMS = ("linux", "windows")
+
+
+def runs_on(platform: str) -> List[str]:
+    return [c.id for c in m.cells_catalogue() if m.perimeter(c, platform).runs]
+
+
+def test_a_part_is_written_as_i_of_n():
     assert m.parse_part(None) == (1, 1) and m.parse_part("2/3") == (2, 3)
     for bad in ("0/3", "4/3", "x", "1/", "1of3"):
         with pytest.raises(ValueError, match="DUALSTACK_PART"):
             m.parse_part(bad)
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_the_parts_of_the_catalogue_are_disjoint_complete_and_the_same_every_time(platform):
+    everything = m.cells_catalogue()
+    for total in range(1, 13):
+        parts = m.plan_parts(everything, total, platform)
+        assert [p.index for p in parts] == list(range(1, total + 1))
+        found = [c.id for p in parts for c in p.cells]
+        assert len(found) == len(set(found)), "a cell is in two parts (%d parts)" % total
+        assert sorted(found) == sorted(runs_on(platform)), "the parts together are not the cells that run on %s (%d parts)" % (platform, total)
+        assert m.plan_parts(everything, total, platform) == parts, "another call gave another division"
+        for index, part in enumerate(parts, 1):
+            assert m.select_cells(everything, (index, total), platform) == list(part.cells)
+            assert [c.id for c in part.cells] == sorted((c.id for c in part.cells), key=IDS.index), "the cells of a part are in the order of the catalogue"
+        assert [p.diagnostics for p in parts].count(True) == 1, "the diagnoses are run by one part, not by each (%d parts)" % total
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_a_part_runs_each_reference_its_cells_need_once_and_no_other(platform):
+    for total in (1, 4, 7):
+        for part in m.plan_parts(m.cells_catalogue(), total, platform):
+            needed = [r for c in part.cells for r in m.needed_references(c, m.perimeter(c, platform))]
+            assert list(part.references) == list(dict.fromkeys(needed))
+            assert part.browser_runs == len(part.cells) + len(part.references) + (len(m.diagnosis_runs()) if part.diagnostics else 0)
+
+
+def test_windows_does_not_count_the_cells_it_does_not_run_nor_the_udp_references_it_does_not_read():
+    everything = m.cells_catalogue()
+    (only,) = m.plan_parts(everything, 1, "windows")
+    assert [c.id for c in only.cells] == runs_on("windows") and "direct-cli4" not in [c.id for c in only.cells]
+    assert m.Reference("cli46u", "standard") not in only.references, "proxy-http-v6first runs on Windows without its UDP slot: its reference of the UDP is not run"
+    (linux,) = m.plan_parts(everything, 1, "linux")
+    assert len(linux.cells) == len(everything) and m.Reference("cli46u", "standard") in linux.references
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_the_division_does_not_depend_on_the_hash_seed_of_the_process(platform):
+    out = [subprocess.run([sys.executable, str(HERE / "_dualstack_matrix.py"), "plan", "--parts", "7", "--platform", platform], capture_output=True, text=True, check=True,
+                          env={**os.environ, "PYTHONHASHSEED": seed}).stdout for seed in ("0", "1", "12345")]
+    assert out[0] == out[1] == out[2] and out[0].startswith("part 1/7 (%s)" % platform)
+
+
+def test_the_cost_of_a_part_is_a_count_of_visits_and_of_starts_of_a_browser():
+    assert m.START_VISITS == 4
+    standard = m.run_visits("standard")
+    assert standard == (len(lab.DESTINATIONS) + 1) * (1 + m.H3_VISITS), "each destination: the first visit and the extra ones while it is not HTTP/3"
+    assert m.run_visits("contexts", m.EXECUTOR_CELLS, m.cell_by_id("context-a").contexts) == 2 and m.run_visits("plain", m.EXECUTOR_PLAIN) == 1 and m.run_visits("preconnect", m.EXECUTOR_PRECONNECT) == 2
+    cell = Cell_("only", ref=m.Reference("cli46", "dual-only"))
+    part = m.PartPlan(1, (cell,), (cell.ref_family,))
+    assert (part.browser_runs, part.visits, part.cost) == (2, 2, 2 + 2 * m.START_VISITS), "one run of ours and one of retail, one visit each"
+    assert m.PartPlan(1, (cell,), (cell.ref_family,), True).browser_runs == 2 + len(m.diagnosis_runs())
+
+
+def Cell_(cell_id: str, ref: Optional[m.Reference], workload: str = "dual-only") -> m.Cell:
+    return m.Cell(cell_id, "synthetic", "cli46", workload=workload, ref_family=ref)
+
+
+def test_cells_that_ask_the_same_reference_are_in_the_same_part_when_the_cost_allows():
+    """A small catalogue: two cells of one reference and two of another: with two parts each pair stays together (a reference is run once, not twice)."""
+    a, b = m.Reference("cli46", "standard"), m.Reference("cli4", "standard")
+    synthetic = [Cell_("a1", a, "standard"), Cell_("a2", a, "standard"), Cell_("b1", b, "standard"), Cell_("b2", b, "standard")]
+    first, second = m.plan_parts(synthetic, 2, "linux")
+    assert sorted(c.id for c in first.cells) != sorted(c.id for c in second.cells)
+    for part in (first, second):
+        assert sorted(c.id for c in part.cells) in (["a1", "a2"], ["b1", "b2"]) and len(part.references) == 1
+    assert sorted(c.id for c in first.cells + second.cells) == ["a1", "a2", "b1", "b2"]
+    (single,) = m.plan_parts(synthetic, 1, "linux")
+    assert [c.id for c in single.cells] == ["a1", "a2", "b1", "b2"] and set(single.references) == {a, b}
+
+
+def test_a_group_that_costs_more_than_the_mean_is_cut_and_the_pieces_go_to_other_parts():
+    a = m.Reference("cli46", "standard")
+    synthetic = [Cell_("a%d" % n, a, "standard") for n in range(6)] + [Cell_("lone", m.Reference("cli4", "standard"), "standard")]
+    parts = m.plan_parts(synthetic, 3, "linux")
+    assert sorted(c.id for p in parts for c in p.cells) == sorted(c.id for c in synthetic)
+    assert all(p.cells for p in parts), "no part is left empty while one holds a group that costs more than the mean"
+    assert max(p.cost for p in parts) < m.plan_parts(synthetic, 1, "linux")[0].cost
+
+
+def test_the_plan_command_prints_every_part_and_the_total(capsys):
+    assert m.main(["plan", "--parts", "3", "--platform", "windows"]) == 0
+    text = capsys.readouterr().out
+    assert [line.split(":")[0] for line in text.splitlines() if line.startswith("part ")] == ["part %d/3 (windows)" % n for n in (1, 2, 3)]
+    assert "total (windows, 3 parts)" in text and "browser_runs=" in text and "max_visits=" in text and "cost=" in text
+    with pytest.raises(ValueError, match="at least 1"):
+        m.plan_parts(m.cells_catalogue(), 0)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- where UDP reaches the site
+
+def expected_quic_road(udp: Optional[m.Reference]) -> bool:
+    """The rule from its definition: the network of the reference that carries what travels over UDP is a network of the lab that carries UDP, and it is not the retail through a proxy."""
+    return udp is not None and udp.net in m.UDP_NETWORKS and udp.road is None
+
+
+@pytest.mark.parametrize("cell", m.cells_catalogue(), ids=IDS)
+def test_the_case_of_each_cell_says_whether_udp_reaches_the_site_by_the_network_of_its_udp_reference(cell):
+    udp = cell.ref_udp if cell.ref_udp is not None else cell.ref_family
+    case = m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb")
+    assert case["quic_road"] is expected_quic_road(udp)
+    assert cells.parse_case(case, cell.side)["quic_road"] is case["quic_road"]
+
+
+@pytest.mark.parametrize("ref", m.references_of(list(m.cells_catalogue())) + [d.reference for d in m.PROXY_DIAGNOSES], ids=lambda r: r.id)
+def test_the_case_of_each_reference_says_whether_udp_reaches_the_site(ref):
+    case = m.build_reference_case(ref, fake_ports(), "lab-trust.pem")
+    assert case["quic_road"] is (ref.net in m.UDP_NETWORKS and ref.road is None)
+    assert cells.parse_case(case, "retail")["quic_road"] is case["quic_road"]
+
+
+@pytest.mark.parametrize("cell_id, wait", [
+    ("direct-cli4", True), ("direct-cli46", True), ("direct-cli46u", False),
+    ("proxy-socks5-both-v6first", True), ("proxy-socks5-both-v4", True), ("proxy-socks5-v4-v4", True),
+    ("proxy-socks5-none-v4", False), ("proxy-socks5-v4-v6first", False), ("proxy-http-v4", False), ("proxy-https-v6first", False), ("proxy-socks4-v4", False), ("proxy-socks4-v6", False),
+])
+def test_the_wait_for_quic_is_for_the_networks_that_carry_udp_and_not_for_a_proxy_without_it_or_cli46u(cell_id, wait):
+    assert m.build_case(m.cell_by_id(cell_id), fake_ports(), "ca.pem", "geoip.mmdb")["quic_road"] is wait
 
 
 def test_the_references_of_the_selected_cells_are_made_once_and_the_diagnosis_last():

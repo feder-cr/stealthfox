@@ -5,7 +5,8 @@ echoes the core asks where it leaves from), ``_dualstack_echo`` (plain HTTP), th
 verdict, ``_dualstack_cells`` is the executor of one cell. This file builds the lab, runs the references (retail) first and ours after, one browser at a time on the machine, hands the records to the verdict and
 writes a report (JSON and Markdown, one pair for each part) in the folder ``DUALSTACK_REPORT_DIR`` names.
 
-* ``DUALSTACK_PART`` (``i/n``): the cells of part ``i`` of ``n`` (the catalogue is split in a fixed way); each part runs the references its own cells need.
+* ``DUALSTACK_PART`` (``i/n``): the cells of part ``i`` of ``n`` (``matrix.plan_parts``: a fixed division that keeps together the cells that ask the same retail references; ``python tests/_dualstack_matrix.py plan
+  --parts N --platform linux|windows`` prints it); each part runs the references its own cells need, and one part of the division also runs the diagnoses.
 * ``INVPW_BINARY_PATH`` is the engine under test and ``INVPW_RETAIL_FIREFOX`` the retail 159; either one missing is red, never a skip.
 * The v6 the core declares is read from the environment of the browser's own process (``STEALTHFOX_WEBRTC_NETWORK``) while the cell runs: what the core wrote, never a comment.
 * The known differences are ``tests/gates/dualstack_known_differences.json``: a difference nobody declares is red, and a declared one that is no longer seen is red.
@@ -279,22 +280,17 @@ class Measured:
     diagnoses: Dict[str, Tuple[matrix.RunData, matrix.RunData]]
 
 
-def _needed(cell: matrix.Cell, perimeter: matrix.Perimeter) -> List[matrix.Reference]:
-    return [r for r in cell.references if r == cell.ref_family or matrix.UDP not in perimeter.skip_slots]
-
-
 def _net(world: World, label: str) -> str:
     return lab.LABEL_ON_WINDOWS if world.platform == WINDOWS else label
 
 
 def run_matrix(world: World, part: Tuple[int, int]) -> Measured:
-    """The references first (retail, one at a time), then each cell of the part (ours, one at a time): the order the lab is shared in."""
+    """The references first (retail, one at a time), then each cell of the part (ours, one at a time): the order the lab is shared in. The part is the one ``matrix.plan_parts`` gives this system: its cells,
+    the references they need (once each) and, in one part only, the diagnoses."""
     perimeters = {cell.id: matrix.perimeter(cell, world.platform) for cell in matrix.cells_catalogue()}
-    selected = [cell for cell in matrix.select_cells(matrix.cells_catalogue(), part) if perimeters[cell.id].runs]
-    wanted: List[matrix.Reference] = []
-    for cell in selected:
-        wanted += [r for r in _needed(cell, perimeters[cell.id]) if r not in wanted]
-    wanted += [d for d in matrix.DIAGNOSTICS if d not in wanted]
+    plan = matrix.part_plan(matrix.cells_catalogue(), part, world.platform)
+    selected = list(plan.cells)
+    wanted: List[matrix.Reference] = list(plan.references) + (list(matrix.DIAGNOSTICS) if plan.diagnostics else [])
     references: Dict[str, matrix.RunData] = {}
     for ref in wanted:
         executor = ref.executor
@@ -306,7 +302,7 @@ def run_matrix(world: World, part: Tuple[int, int]) -> Measured:
         case = matrix.build_case(cell, world.ports, str(world.ca_bundle), str(world.geoip), str(world.services_log))
         ours[cell.id] = execute(world, _run_name("ours-" + cell.id), cell.executor, cell.side, case, _net(world, cell.net), roads, watch=True)
     diagnoses: Dict[str, Tuple[matrix.RunData, matrix.RunData]] = {}
-    for diagnosis in matrix.PROXY_DIAGNOSES if part[0] == 1 else ():      # made once, by the first part
+    for diagnosis in matrix.PROXY_DIAGNOSES if plan.diagnostics else ():      # made once, by the part of the division that has them
         theirs = execute(world, _run_name("retail-" + diagnosis.id), matrix.EXECUTOR_CELLS, "retail", matrix.build_reference_case(diagnosis.reference, world.ports, str(world.ca_bundle)),
                          _net(world, diagnosis.net), [diagnosis.road], watch=False)
         mine = execute(world, _run_name("ours-" + diagnosis.id), matrix.EXECUTOR_CELLS, "ours", matrix.build_case(diagnosis.cell, world.ports, str(world.ca_bundle), str(world.geoip)),

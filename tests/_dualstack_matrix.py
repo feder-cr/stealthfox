@@ -396,12 +396,6 @@ def parse_part(text: Optional[str]) -> Tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
-def select_cells(all_cells: Sequence[Cell], part: Tuple[int, int]) -> List[Cell]:
-    """The cells of part ``i`` of ``n``: the cell at place k of the catalogue belongs to part k % n + 1 (disjoint, and together all of them)."""
-    index, total = part
-    return [cell for place, cell in enumerate(all_cells) if place % total + 1 == index]
-
-
 def perimeter(cell: Cell, platform: str) -> Perimeter:
     """What ``platform`` (``linux`` or ``windows``) runs of ``cell``. Windows has the one dual-stack adapter: a cell whose family reference is another network does not run, a cell whose UDP reference is
     another runs without its UDP columns, and each missing configuration says why with the words of ``lab.WINDOWS_WHY_OS``."""
@@ -424,6 +418,174 @@ def perimeter(cell: Cell, platform: str) -> Perimeter:
     return Perimeter(runs, skip, tuple((key, lab.WINDOWS_WHY_OS[key][0], lab.WINDOWS_WHY_OS[key][1]) for key in dict.fromkeys(why)))
 
 
+def needed_references(cell: Cell, perimeter: Perimeter) -> List[Reference]:
+    """The references ``cell`` is read against on a system whose perimeter is ``perimeter``: the family reference, and the UDP one unless the system cannot read the UDP slot."""
+    return [r for r in cell.references if r == cell.ref_family or UDP not in perimeter.skip_slots]
+
+
+def quic_road(reference: Optional[Reference]) -> bool:
+    """Whether UDP reaches the site on the road of ``reference``, the retail run itself or the UDP reference of a cell of ours (``Cell.udp_reference``): its network is one that carries UDP and it has no proxy
+    road (a proxy that carries UDP is read against the network that has it, ``road_references``). Only there can the QUIC connection of an Alt-Svc come, so only there does a visit wait for it."""
+    return reference is not None and reference.road is None and reference.net in UDP_NETWORKS
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the cost of a part, and the division in parts
+
+#: What a run of a browser costs besides its visits, in visits: opening a profile, the launch of the engine (ours: the core's measurement of the exit too) and the close are about as much work as four navigations of
+#: the lab. A count, coarse on purpose: ``plan`` prints the parts, and a measured run of the whole matrix is what corrects this number (never a clock in a test).
+START_VISITS = 4
+#: The visits an executor of this module makes that its workload does not list (``plain``: one; ``preconnect``: the page and the fence).
+EXECUTOR_VISITS = {EXECUTOR_PLAIN: 1, EXECUTOR_PRECONNECT: 2}
+
+
+def run_visits(workload: str, executor: str = EXECUTOR_CELLS, contexts: Sequence[Context] = ()) -> int:
+    """The most visits one run of a browser makes: the destinations of its workload (and of its contexts) times ``1 + h3_visits`` (the extra visits only happen while the answer is not HTTP/3)."""
+    spec = WORKLOADS[workload]
+    listed = len(spec["destinations"]) + sum(len(c.destinations) for c in contexts)
+    return listed * (1 + spec["h3_visits"]) + EXECUTOR_VISITS.get(executor, 0)
+
+
+def diagnosis_runs() -> List[int]:
+    """The visits of each browser run of the diagnoses (``DIAGNOSTICS``: retail; ``PROXY_DIAGNOSES``: ours and retail each)."""
+    return [run_visits(r.workload, r.executor) for r in DIAGNOSTICS] + [run_visits(d.workload) for d in PROXY_DIAGNOSES for _ in range(2)]
+
+
+@dataclass(frozen=True)
+class PartPlan:
+    """One part of the division: its cells (catalogue order), the DISTINCT references they need (retail, run once each), and whether it also runs the diagnoses (``DIAGNOSTICS``, ``PROXY_DIAGNOSES``)."""
+    index: int
+    cells: Tuple[Cell, ...]
+    references: Tuple[Reference, ...]
+    diagnostics: bool = False
+
+    @property
+    def runs(self) -> List[int]:
+        """The visits of each browser run of the part: ours for each cell, retail for each reference, the diagnoses."""
+        return ([run_visits(c.workload, c.executor, c.contexts) for c in self.cells] + [run_visits(r.workload, r.executor) for r in self.references] + (diagnosis_runs() if self.diagnostics else []))
+
+    @property
+    def browser_runs(self) -> int:
+        return len(self.runs)
+
+    @property
+    def visits(self) -> int:
+        return sum(self.runs)
+
+    @property
+    def cost(self) -> int:
+        """The estimated cost, in visits: every run costs its visits and ``START_VISITS``."""
+        return self.visits + START_VISITS * self.browser_runs
+
+
+def plan_parts(all_cells: Sequence[Cell], total: int, platform: str = "linux") -> List[PartPlan]:
+    """The division of the cells of ``platform`` in ``total`` parts: disjoint, together every cell that runs there, the same on every call (no hash, no order of a set).
+
+    A part runs its cells (ours) and, once each, the retail references they ask (``needed_references``: on Windows a cell that does not run there and a reference it does not read there do not count), so
+    cells that ask the same references belong together. The cost of a part is estimated in counts, no clock (``PartPlan.cost``). The algorithm:
+
+    1. the cells that run on ``platform`` are grouped by the set of references they need; the diagnoses are one more group, with no cell;
+    2. the groups are taken the most costly first (ties: the place in the catalogue); the mean cost is that of everything done once, divided by ``total``;
+    3. a group that alone costs more than the mean, and has more than one cell, is cut in two at the middle of its cells' cost and each piece is placed as a group of its own (and cut again if it still costs
+       more than the mean): only then is a reference run in two parts;
+    4. a group goes to the part where it adds the least cost (the references that part already runs are free), among the parts it leaves at or under the mean; when none is, to the part it leaves the cheapest;
+       ties go to the lowest part;
+    5. then, while the costliest part has a cell whose move to another part lowers the larger of the two costs, the best such move is made (ties: the lowest cell, the lowest part).
+
+    The diagnoses are in exactly one part, the one the division gave them.
+    """
+    if total < 1:
+        raise ValueError("the number of parts is %r: it must be at least 1" % total)
+    place = {cell.id: n for n, cell in enumerate(all_cells)}
+    perimeters = {cell.id: perimeter(cell, platform) for cell in all_cells}
+
+    def make(index: int, members: Sequence[Cell], diagnostics: bool) -> PartPlan:
+        ordered = sorted(members, key=lambda c: place[c.id])
+        return PartPlan(index, tuple(ordered), tuple(dict.fromkeys(r for c in ordered for r in needed_references(c, perimeters[c.id]))), diagnostics)
+
+    by_references: Dict[Tuple[Reference, ...], List[Cell]] = {}
+    for cell in all_cells:
+        if perimeters[cell.id].runs:
+            by_references.setdefault(tuple(needed_references(cell, perimeters[cell.id])), []).append(cell)
+    groups: List[Tuple[Cell, ...]] = [tuple(members) for members in by_references.values()]
+    mean = make(0, [c for g in groups for c in g], True).cost / total
+
+    def cost_of(group: Tuple[Cell, ...], diagnostics: bool = False) -> int:
+        return make(0, group, diagnostics).cost
+
+    queue = sorted([(g, False) for g in groups] + [((), True)], key=lambda item: (-cost_of(*item), place[item[0][0].id] if item[0] else len(place)))
+    parts: List[Tuple[List[Cell], bool]] = [([], False) for _ in range(total)]
+
+    def put(group: Tuple[Cell, ...], diagnostics: bool) -> None:
+        if len(group) > 1 and cost_of(group) > mean:
+            costs = [cost_of((c,)) for c in group]
+            running, half = 0, 1
+            for half, cost in enumerate(costs, 1):
+                running += cost
+                if 2 * running >= sum(costs):
+                    break
+            half = min(max(half, 1), len(group) - 1)
+            put(group[:half], False)
+            put(group[half:], False)
+            return
+        scored = []
+        for index, (members, has) in enumerate(parts):
+            before = make(0, members, has).cost
+            after = make(0, list(members) + list(group), has or diagnostics).cost
+            scored.append((after > mean, after - before if after <= mean else after, after, index))
+        index = min(scored)[3]
+        parts[index] = (parts[index][0] + list(group), parts[index][1] or diagnostics)
+
+    for group, diagnostics in queue:
+        put(group, diagnostics)
+
+    def costs_now() -> List[int]:
+        return [make(0, members, has).cost for members, has in parts]
+
+    while True:
+        costs = costs_now()
+        source = costs.index(max(costs))
+        best: Optional[Tuple[int, int, int]] = None
+        for cell in parts[source][0]:
+            rest = [c for c in parts[source][0] if c is not cell]
+            for target in range(total):
+                if target == source:
+                    continue
+                worst = max(make(0, rest, parts[source][1]).cost, make(0, parts[target][0] + [cell], parts[target][1]).cost)
+                if worst < costs[source] and (best is None or (worst, place[cell.id], target) < best):
+                    best = (worst, place[cell.id], target)
+        if best is None:
+            break
+        moved = all_cells[best[1]]
+        parts[source] = ([c for c in parts[source][0] if c is not moved], parts[source][1])
+        parts[best[2]] = (parts[best[2]][0] + [moved], parts[best[2]][1])
+    return [make(index, members, has) for index, (members, has) in enumerate(parts, 1)]
+
+
+def part_plan(all_cells: Sequence[Cell], part: Tuple[int, int], platform: str = "linux") -> PartPlan:
+    """Part ``i`` of ``n`` (``parse_part``) of the division ``plan_parts`` makes for ``platform``."""
+    index, total = part
+    return plan_parts(all_cells, total, platform)[index - 1]
+
+
+def select_cells(all_cells: Sequence[Cell], part: Tuple[int, int], platform: str = "linux") -> List[Cell]:
+    """The cells of part ``i`` of ``n`` that run on ``platform`` (``plan_parts``: disjoint, and together all of them)."""
+    return list(part_plan(all_cells, part, platform).cells)
+
+
+def render_plan(parts: Sequence[PartPlan], platform: str) -> str:
+    """The division as text, for choosing the number of parts: for each part its cells, references, browser runs, most visits and estimated cost, and the total."""
+    lines = []
+    for p in parts:
+        lines.append("part %d/%d (%s): cells=%d references=%d browser_runs=%d max_visits=%d cost=%d%s" % (p.index, len(parts), platform, len(p.cells), len(p.references), p.browser_runs, p.visits, p.cost,
+                                                                                                         " diagnoses" if p.diagnostics else ""))
+        lines.append("    cells: " + (", ".join(c.id for c in p.cells) or "none"))
+        lines.append("    references: " + (", ".join(r.id for r in p.references) or "none"))
+    lines.append("total (%s, %d parts): cells=%d references=%d browser_runs=%d max_visits=%d cost=%d, the most costly part %d, the cheapest %d"
+                 % (platform, len(parts), sum(len(p.cells) for p in parts), sum(len(p.references) for p in parts), sum(p.browser_runs for p in parts), sum(p.visits for p in parts),
+                    sum(p.cost for p in parts), max(p.cost for p in parts), min(p.cost for p in parts)))
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the cases the executors read
 
 def _road_json(r: Optional[Road], ports: Ports) -> Dict[str, Any]:
@@ -442,8 +604,9 @@ def _body(name: str, workload: str, ports: Ports) -> Dict[str, Any]:
 
 
 def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_log: Optional[str] = None) -> Dict[str, Any]:
-    """The case file of ours for ``cell``: the workload, the road, the contexts, the prefs (the DoH provider of the lab where a proxy is used), the declaration, the authority of the lab and its GeoIP database."""
+    """The case file of ours for ``cell``: the workload, whether UDP reaches the site (``quic_road`` of its UDP reference), the road, the contexts, the prefs (the DoH provider of the lab where a proxy is used), the declaration, the authority of the lab and its GeoIP database."""
     case = _body(cell.id, cell.workload, ports)
+    case["quic_road"] = quic_road(cell.udp_reference)
     case["road"] = _road_json(cell.road, ports)
     if cell.contexts:
         case["contexts"] = [{"name": c.name, "road": _road_json(c.road, ports), "destinations": list(c.destinations)} for c in cell.contexts]
@@ -458,8 +621,9 @@ def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_l
 
 
 def build_reference_case(ref: Reference, ports: Ports, ca_bundle: str, site_log: Optional[str] = None) -> Dict[str, Any]:
-    """The case file of the retail run of ``ref``: no declaration, no contexts, the same prefs ours was given where the cell says so, and the authority of the lab (the executor imports it into the retail profile)."""
+    """The case file of the retail run of ``ref``: whether UDP reaches the site (``quic_road``), no declaration, no contexts, the same prefs ours was given where the cell says so, and the authority of the lab (the executor imports it into the retail profile)."""
     case = _body("retail-" + ref.id, ref.workload, ports)
+    case["quic_road"] = quic_road(ref)
     case["road"] = _road_json(ref.road, ports)
     if ref.prefs:
         case["prefs"] = dict(ref.prefs)
@@ -1175,10 +1339,13 @@ def run_context_session(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """``plain --side S --case FILE --echo-port N --out FILE``, ``context-session --case FILE --out FILE`` and ``preconnect --side S --case FILE --site-log FILE --out FILE``: written whatever happened (a crash is in
+    """``plan --parts N --platform linux|windows`` prints the division in N parts (``plan_parts``) and exits; ``plain --side S --case FILE --echo-port N --out FILE``, ``context-session --case FILE --out FILE`` and ``preconnect --side S --case FILE --site-log FILE --out FILE``: written whatever happened (a crash is in
     ``errors``); exit 1 on a crash."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("plan")
+    plan.add_argument("--parts", type=int, required=True)
+    plan.add_argument("--platform", choices=("linux", "windows"), required=True)
     plain = sub.add_parser(EXECUTOR_PLAIN)
     plain.add_argument("--side", choices=cells.SIDES, required=True)
     plain.add_argument("--echo-port", type=int, required=True)
@@ -1190,6 +1357,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         command.add_argument("--case", type=Path, required=True)
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "plan":
+        print(render_plan(plan_parts(cells_catalogue(), args.parts, args.platform), args.platform))
+        return 0
     raw = json.loads(args.case.read_text(encoding="utf-8"))
     side = args.side if args.command in (EXECUTOR_PLAIN, EXECUTOR_PRECONNECT) else "ours"
     record = cells.new_record(side, str(raw.get("name")))
