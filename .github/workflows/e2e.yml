@@ -1740,9 +1740,9 @@ jobs:
             wait "${PIDS[$I]}"
             CODE="$(cat "$RUNNER_TEMP/dualstack-exit-${PARTS[$I]}" 2>/dev/null || echo missing)"
             if [ "$CODE" = "0" ]; then
-              echo "part ${PARTS[$I]}: pytest green"
+              echo "part ${PARTS[$I]}: the matrix is green"
             else
-              echo "part ${PARTS[$I]}: pytest RED (exit $CODE)"
+              echo "part ${PARTS[$I]}: the matrix is RED (exit $CODE)"
               STATUS=1
             fi
           done
