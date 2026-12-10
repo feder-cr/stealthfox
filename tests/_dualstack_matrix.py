@@ -10,12 +10,12 @@ THE CASES (``cells_catalogue``). Each cell is run by OURS in a network of the la
   policies ``v4``, ``v6``, ``v6first``, ``v4first``. TCP and the families are read against the network that has the exit's families (``v4``: cli4, ``v6``: cli6, both: cli46); what travels over UDP (HTTP/3, the
   reflexive WebRTC candidates) against the network that has the road's UDP (a road that carries no UDP, or none over IPv6 where the exit has it: cli46u, whose router drops every datagram). SOCKS4 sends only IPv4
   literals: an exit with IPv4 reads as cli4; an exit with IPv6 only reads as the retail through the same SOCKS4 proxy (the protocol has no IPv6: both fail);
-* the extra cells: the contexts A, B and C, the remote client, E1 and E1-e (WebRTC with the permission), E2 (plain HTTP through an HTTP proxy), E4 (Happy Eyeballs with a forced declaration), and one diagnosis
-  that is reported and never judged.
+* the extra cells: the contexts A, B and C, the remote client, E1 and E1-e (WebRTC with the permission), E2 (plain HTTP through an HTTP proxy), E4 (Happy Eyeballs with a forced declaration), the preconnect through an HTTP proxy, and one diagnosis
+  (the ``:authority`` an HTTP/2 proxy is sent for an IPv6 literal): ours is judged against RFC 3986, retail's is only reported (``PROXY_DIAGNOSES``).
 
 WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
 and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the role is what a page can tell: ``mdns``, ``private``, ``public``), and the checks beside them: ``declaration.v6``, ``atyp.family``, ``doh.types``,
-``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``. An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
+``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``, ``connect.target`` (the preconnect cell: the target of the CONNECT is an address, not a name), ``h2.authority`` (the diagnosis: the raw ``:authority`` is ``[address]:port``). An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
 address, a page cannot tell and neither does this). A value that was not measured is a failure, never an agreement.
 
 THE VISITS. A destination gets the extra visits that look for HTTP/3 (``H3_VISITS``, and one QUIC wait after the first visit) only where UDP reaches the site (``quic_road``: the network of the UDP reference carries UDP and has
@@ -46,6 +46,7 @@ import _dualstack_lab as lab
 import _dualstack_proxies as proxies
 import _dualstack_services as services
 from _doh_servers import DOH_PROVIDER_PREFS
+from invisible_core import constants as core_constants
 from _waits import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -255,12 +256,26 @@ def road_expects_v6(r: Road, family: Reference) -> bool:
     return 6 in lab.client(family.net).families and r.carries_v6
 
 
-def declaration_text(label: str, v6: bool) -> str:
-    """The value of ``STEALTHFOX_WEBRTC_NETWORK`` for a launch in ``label``: its private IPv4 address, ``v6=<0|1>``, and the /64 of its IPv6 address (empty without IPv6), as the engine reads them."""
+#: The first engine whose declaration is ``v4=<address>;v6=<0|1>`` and no more: the engine 74 refuses a third field, the engine 73 reads ``p6`` beside them.
+ENGINE_WITHOUT_P6 = 74
+
+
+def engine_number() -> int:
+    """The number of the engine the installed core is sealed to: the ``N`` of the ``firefox-N`` tag of its ``seal.json`` (``invisible_core.constants.CONTRACT_N``, 0 for a local seal). Never the
+    ``.dist-info`` of the distribution, which can be stale."""
+    return core_constants.CONTRACT_N
+
+
+def declaration_text(label: str, v6: bool, engine: Optional[int] = None) -> str:
+    """The value of ``STEALTHFOX_WEBRTC_NETWORK`` for a launch in ``label``, in the form of ``engine`` (the one the installed core is sealed to when None, ``engine_number``): its private IPv4 address and
+    ``v6=<0|1>``, and for an engine before ``ENGINE_WITHOUT_P6`` also ``p6=<the /64 of its IPv6 address>`` (empty without IPv6), as that engine reads them."""
     home = lab.client(label)
     assert home.v4 is not None and home.v6 is not None
+    text = "v4=%s;v6=%d" % (home.v4.client, 1 if v6 else 0)
+    if (engine_number() if engine is None else engine) >= ENGINE_WITHOUT_P6:
+        return text
     prefix = "%s/64" % ipaddress.ip_interface("%s/64" % home.v6.client).network.network_address if v6 else ""
-    return "v4=%s;v6=%d;p6=%s" % (home.v4.client, 1 if v6 else 0, prefix)
+    return "%s;p6=%s" % (text, prefix)
 
 
 def _ours_proxy_prefs() -> Tuple[Tuple[str, Any], ...]:
@@ -327,13 +342,14 @@ def _extra_cells() -> List[Cell]:
         Cell("proxy-socks5-strict-v4", "strict", "clipx", road=STRICT_ROAD, ref_family=road_references(STRICT_ROAD)[0], prefs=_ours_proxy_prefs(), expect_v6=False,
              checks=("declaration", "atyp", "doh")),
         Cell("preconnect-http-proxy", "preconnect", "clipx", road=PLAIN_ROAD, workload="preconnect", prefs=_ours_proxy_prefs(),
-             ref_family=Reference("cli46", "preconnect", executor=EXECUTOR_PRECONNECT), checks=("preconnect",), executor=EXECUTOR_PRECONNECT),
+             ref_family=Reference("cli46", "preconnect", executor=EXECUTOR_PRECONNECT), checks=("preconnect", "connect-target"), executor=EXECUTOR_PRECONNECT),
     ]
 
 
 @dataclass(frozen=True)
 class ProxyDiagnosis:
-    """Reported, never judged: ours and retail, each through ``road`` in ``net``, visit ``workload``; the report keeps what the proxy recorded of each (``authority_records``)."""
+    """Ours and retail, each through ``road`` in ``net``, visit ``workload``; the report keeps what the proxy recorded of each (``authority_records``). Ours is judged (``judge_diagnosis``); retail's run
+    is only reported, never judged: it is the evidence of a defect of Mozilla's, not a reference."""
     id: str
     net: str
     road: Road
@@ -348,7 +364,8 @@ class ProxyDiagnosis:
         return Reference(self.net, self.workload, road=self.road)
 
 
-#: D<n>: the HTTPS proxy that takes CONNECT inside HTTP/2 is asked, by ours and by retail, for the IPv6 literal of the site: what is the raw ``:authority`` each sends, and what does the proxy make of it?
+#: D<n>: the HTTPS proxy that takes CONNECT inside HTTP/2 is asked, by ours and by retail, for the IPv6 literal of the site. The raw ``:authority`` of ours must be ``[address]:port`` (RFC 3986 section 3.2.2;
+#: ``check_h2_authority``); the one of retail is reported, never judged (it is the case of a defect of Mozilla's).
 PROXY_DIAGNOSES: Tuple[ProxyDiagnosis, ...] = (ProxyDiagnosis("d-h2-authority-of-an-ipv6-literal", "clipx", H2_ROAD, "lit6"),)
 
 
@@ -358,6 +375,18 @@ DIAGNOSTICS: Tuple[Reference, ...] = (Reference("cli46", "hint", prefs=(("networ
 
 def cells_catalogue() -> Tuple[Cell, ...]:
     return tuple(_direct_cells() + _proxy_cells() + _extra_cells())
+
+
+def judged_ids() -> List[str]:
+    """The ids an entry of the file of known differences may name: the cells of the catalogue and the proxy diagnoses (ours is judged there)."""
+    return [c.id for c in cells_catalogue()] + [d.id for d in PROXY_DIAGNOSES]
+
+
+def diagnosis_by_id(diagnosis_id: str) -> ProxyDiagnosis:
+    for diagnosis in PROXY_DIAGNOSES:
+        if diagnosis.id == diagnosis_id:
+            return diagnosis
+    raise KeyError("no diagnosis %r" % diagnosis_id)
 
 
 def cell_by_id(cell_id: str) -> Cell:
@@ -798,7 +827,7 @@ _V6_FIELD = re.compile(r"(?:^|;)v6=([01])(?:;|$)")
 
 
 def declared_v6(value: Optional[str]) -> Optional[int]:
-    """The ``v6`` of a value of ``STEALTHFOX_WEBRTC_NETWORK`` (``v4=<address>;v6=<0|1>;p6=...``), None when there is none or it does not say."""
+    """The ``v6`` of a value of ``STEALTHFOX_WEBRTC_NETWORK`` (``v4=<address>;v6=<0|1>``, and ``;p6=...`` for the engine 73), None when there is none or it does not say."""
     found = _V6_FIELD.search(value or "")
     return int(found.group(1)) if found else None
 
@@ -962,8 +991,86 @@ def check_preconnect(ours: RunData, retail: RunData) -> Optional[Difference]:
 
 
 def authority_records(run: RunData) -> List[Dict[str, Any]]:
-    """What an HTTP/2 proxy recorded of each CONNECT it was sent: the raw ``:authority`` as it arrived, the outcome and the status it answered (the diagnosis D<n>, reported, never judged)."""
+    """What an HTTP/2 proxy recorded of each CONNECT it was sent: the raw ``:authority`` as it arrived, the outcome and the status it answered (the diagnosis D<n>)."""
     return [{"authority": r.get("authority"), "outcome": r.get("outcome"), "status": r.get("status"), "target_kind": r.get("target_kind")} for r in run.proxy_log if r.get("form") == "h2"]
+
+
+H2_COLUMN = "h2.authority"
+BRACKETED, UNBRACKETED, OTHER_FORM = "bracketed", "unbracketed", "other"
+
+
+def _authority_form(raw: Any, address: str, port: int) -> Optional[str]:
+    """``bracketed`` for ``[address]:port``, ``unbracketed`` for ``address:port``, None when ``raw`` is not an authority of ``address`` at ``port`` in either form."""
+    suffix = ":%d" % port
+    if not isinstance(raw, str) or not raw.endswith(suffix):
+        return None
+    host = raw[:-len(suffix)]
+    bracketed = host.startswith("[") and host.endswith("]")
+    try:
+        found = ipaddress.ip_address(host[1:-1] if bracketed else host)
+    except ValueError:
+        return None
+    return (BRACKETED if bracketed else UNBRACKETED) if found == ipaddress.ip_address(address) else None
+
+
+def h2_authority_reading(proxy_log: Sequence[Dict[str, Any]], site_port: int, address: str = lab.SITE6) -> str:
+    """The form of the raw ``:authority`` the HTTP/2 proxy recorded for the first CONNECT to the site's port: ``bracketed``, ``unbracketed``, ``other`` (an authority at that port that is not ``address`` in
+    either form), or unmeasured when the proxy recorded no CONNECT at that port."""
+    at_port = [r.get("authority") for r in proxy_log if r.get("form") == "h2" and isinstance(r.get("authority"), str) and r["authority"].endswith(":%d" % site_port)]
+    for raw in at_port:
+        form = _authority_form(raw, address, site_port)
+        if form is not None:
+            return form
+    return OTHER_FORM if at_port else UNMEASURED
+
+
+def check_h2_authority(proxy_log: Sequence[Dict[str, Any]], site_port: int, address: str = lab.SITE6) -> Optional[Difference]:
+    """The raw ``:authority`` of the CONNECT inside HTTP/2 that ours sent for the IPv6 literal of the site is in the IP-literal form with brackets, ``[address]:port`` (RFC 3986 section 3.2.2). The proxy
+    records the value as it arrived and never corrects it. A value that was not recorded is unmeasured (red), never an agreement. Only the run of ours is read: retail's is reported, never judged."""
+    reading = h2_authority_reading(proxy_log, site_port, address)
+    if reading == BRACKETED:
+        return None
+    if reading == UNMEASURED:
+        return _unmeasured(H2_COLUMN, BRACKETED)
+    return Difference(H2_COLUMN, "%s ours=%s expected=%s" % (H2_COLUMN, reading, BRACKETED))
+
+
+def judge_diagnosis(diagnosis: ProxyDiagnosis, ours: RunData, ports: Ports) -> CellResult:
+    """The difference of ours in a proxy diagnosis against what the RFC says (``check_h2_authority``). There is no retail argument: the run of retail is reported by the report and never reaches the verdict."""
+    result = CellResult(diagnosis.id, [])
+    launch = ours.record.get("launch") or {}
+    if not launch.get("ok"):
+        result.differences.append(Difference("launch", "launch ours=failed:%s expected=ok" % ((launch.get("error") or {}).get("class") or "unknown")))
+        return result
+    found = check_h2_authority(ours.proxy_log, ports.site)
+    result.differences += [found] if found is not None else []
+    result.readings_ours = {H2_COLUMN: h2_authority_reading(ours.proxy_log, ports.site)}
+    return result
+
+
+CONNECT_COLUMN = "connect.target"
+TARGET_LITERAL, TARGET_NAME = "literal", "name"
+
+
+def connect_target_reading(proxy_log: Sequence[Dict[str, Any]], site_port: int) -> str:
+    """What the HTTP proxy recorded as the target of the CONNECTs to the site's port (the page's and the preconnect's: the engine decides once for both): ``name`` if any CONNECT carried a name (the proxy
+    resolves it and chooses the family), ``literal`` if every one carried an address (the browser resolved it), unmeasured when the proxy recorded none."""
+    kinds = {r.get("target_kind") for r in proxy_log if r.get("form") == "connect" and r.get("command") == "CONNECT" and r.get("port") == site_port}
+    if proxies.KIND_NAME in kinds:
+        return TARGET_NAME
+    if kinds & {proxies.KIND_LIT4, proxies.KIND_LIT6}:
+        return TARGET_LITERAL
+    return UNMEASURED
+
+
+def check_connect_target(proxy_log: Sequence[Dict[str, Any]], site_port: int) -> Optional[Difference]:
+    """The CONNECT the HTTP proxy was sent for the connection ahead of a request names an address (the one the browser resolved), not the name of the site. Absent is unmeasured (red)."""
+    reading = connect_target_reading(proxy_log, site_port)
+    if reading == TARGET_LITERAL:
+        return None
+    if reading == UNMEASURED:
+        return _unmeasured(CONNECT_COLUMN, TARGET_LITERAL)
+    return Difference(CONNECT_COLUMN, "%s ours=%s expected=%s" % (CONNECT_COLUMN, reading, TARGET_LITERAL))
 
 
 def address_seen(label: str, family: int) -> str:
@@ -1092,6 +1199,8 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
             found = [check_leak(ours.site_log, cell.net)]
         elif check == "preconnect" and family_run is not None:
             found = [check_preconnect(ours, family_run)]
+        elif check == "connect-target":
+            found = [check_connect_target(ours.proxy_log, ports.site)]
         elif check == "context-zone":
             found = [check_context_zone(ours.extra, zone_of)]
         result.differences += [d for d in found if d is not None]

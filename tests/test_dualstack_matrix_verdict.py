@@ -160,9 +160,30 @@ def test_the_configs_make_every_road_of_the_catalogue_once_and_what_each_kind_ne
 
 
 def test_the_declaration_a_case_forces_is_the_one_the_engine_reads():
-    on, off = m.declaration_text("cli46", True), m.declaration_text("cli46", False)
+    on, off = m.declaration_text("cli46", True, engine=m.ENGINE_WITHOUT_P6 - 1), m.declaration_text("cli46", False, engine=m.ENGINE_WITHOUT_P6 - 1)
     assert on.endswith(";p6=3000:651:46::/64") and on.startswith("v4=%s;v6=1;" % lab.client("cli46").v4.client)
     assert off.endswith(";v6=0;p6=") and m.declared_v6(on) == 1 and m.declared_v6(off) == 0 and m.declared_v6(None) is None and m.declared_v6("nothing") is None
+
+
+def test_the_declaration_of_the_engine_74_has_two_fields_and_no_p6_and_the_engine_73_keeps_its_third():
+    home = lab.client("cli46").v4.client
+    for engine in (m.ENGINE_WITHOUT_P6, m.ENGINE_WITHOUT_P6 + 1):
+        assert m.declaration_text("cli46", True, engine=engine) == "v4=%s;v6=1" % home
+        assert m.declaration_text("cli46", False, engine=engine) == "v4=%s;v6=0" % home
+        assert m.declared_v6(m.declaration_text("cli46", True, engine=engine)) == 1 and m.declared_v6(m.declaration_text("cli46", False, engine=engine)) == 0
+    for engine in (m.ENGINE_WITHOUT_P6 - 1, 73):
+        assert m.declaration_text("cli46", True, engine=engine) == "v4=%s;v6=1;p6=3000:651:46::/64" % home
+        assert m.declaration_text("cli46", False, engine=engine) == "v4=%s;v6=0;p6=" % home
+
+
+def test_the_engine_of_a_declaration_is_the_number_the_installed_core_derives_from_its_seal():
+    from invisible_core import constants, seal
+
+    assert m.engine_number() == constants.CONTRACT_N == seal.active_seal().contract_n and m.engine_number() > 0
+    assert m.declaration_text("cli46", True) == m.declaration_text("cli46", True, engine=constants.CONTRACT_N)
+    assert m.declaration_text("cli46", False) == m.declaration_text("cli46", False, engine=m.engine_number())
+    forced = [c for c in m.cells_catalogue() if c.declaration is not None]
+    assert forced and all(c.declaration.startswith("v4=") and (";p6=" in c.declaration) == (m.engine_number() < m.ENGINE_WITHOUT_P6) for c in forced)
 
 
 PLATFORMS = ("linux", "windows")
@@ -740,9 +761,9 @@ def file_of(*entries: Dict[str, str]) -> Dict[str, Any]:
 
 def test_the_file_of_known_differences_of_the_branch_is_sound():
     raw = m.read_known()
-    assert m.known_problems(raw, IDS, None, "absent") == []
-    assert m.known_problems(raw, IDS, raw, "present") == [], "a file equal to main's is a shortening of it"
-    assert {e["cell"] for e in raw["differences"]} <= set(IDS) and len(raw["differences"]) >= 10
+    assert m.known_problems(raw, m.judged_ids(), None, "absent") == []
+    assert m.known_problems(raw, m.judged_ids(), raw, "present") == [], "a file equal to main's is a shortening of it"
+    assert {e["cell"] for e in raw["differences"]} <= set(m.judged_ids()) and len(raw["differences"]) >= 12
     for e in raw["differences"]:
         assert e["closes"].startswith("74: ") and e["why"].strip(), e
 
@@ -750,15 +771,20 @@ def test_the_file_of_known_differences_of_the_branch_is_sound():
 def test_every_difference_the_file_declares_is_one_the_comparison_can_write():
     """The signature of each entry starts with a column the cell has (or a check it makes), so the entry can be seen."""
     for e in m.read_known()["differences"]:
-        cell = m.cell_by_id(e["cell"])
+        diagnosis = e["cell"] in [d.id for d in m.PROXY_DIAGNOSES]
+        cell = None if diagnosis else m.cell_by_id(e["cell"])
         column = e["signature"].split(" ", 1)[0]
         base = column.split("/")[-1]
         names = {"tcp", "h3", "webrtc"}
-        assert base.split(".")[0] in names | {"declaration", "atyp", "doh", "zone", "order", "leak"}, e
+        assert base.split(".")[0] in names | {"declaration", "atyp", "doh", "zone", "order", "leak", "connect", "h2"}, e
         if base.startswith("declaration"):
             assert "declaration" in cell.checks, e
         if base.startswith("zone.context"):
             assert "context-zone" in cell.checks, e
+        if base.startswith("connect."):
+            assert "connect-target" in cell.checks, e
+        if base.startswith("h2."):
+            assert diagnosis, e
 
 
 @pytest.mark.parametrize("raw, text", [
@@ -859,7 +885,7 @@ def test_the_report_names_each_cell_its_references_and_what_differs():
 
 
 def test_the_known_file_is_a_list_of_cells_the_catalogue_runs_and_every_cell_has_at_most_the_columns_it_reads():
-    runnable = {c.id for c in m.cells_catalogue()}
+    runnable = set(m.judged_ids())
     assert {e["cell"] for e in m.read_known()["differences"]} <= runnable
     assert Path(m.KNOWN_PATH).is_file() and m.KNOWN_RELATIVE == "tests/gates/dualstack_known_differences.json"
 
@@ -899,14 +925,21 @@ def test_the_preconnect_is_what_the_record_of_the_site_says_of_the_name_only_a_p
     assert m.preconnect_reading([{"event": "handshake", "host": name}]) == m.UNMEASURED, "no fence request in the record: it is not complete"
 
 
+def http_connect(kind: Optional[str], port: int = SITE_PORT, form: str = "connect", command: str = "CONNECT") -> Dict[str, Any]:
+    target = {"name": "pre.test", "lit4": str(lab.SITE4), "lit6": str(lab.SITE6), None: None}[kind]
+    return {"proxy": "http-v4first", "type": "http", "command": command, "form": form, "target_kind": kind, "target": target, "port": port, "outcome": "ok"}
+
+
 def test_the_preconnect_cell_is_judged_against_retail_with_the_same_page_and_the_same_presence():
     cell = m.cell_by_id("preconnect-http-proxy")
     assert cell.executor == m.EXECUTOR_PRECONNECT and cell.ref_family == m.Reference("cli46", "preconnect", executor=m.EXECUTOR_PRECONNECT) and m.reads_of("preconnect") == []
     arrived = fenced({"event": "handshake", "host": m.services.PRE_HOST})
     ref = {cell.ref_family.id: m.RunData(record(), site_log=arrived)}
-    judge = lambda log: [d.signature for d in m.judge_cell(cell, m.RunData(record(), site_log=log), ref, fake_ports(), lambda a: None).differences]      # noqa: E731
+    literal = [http_connect("lit6")]
+    judge = lambda log, proxy_log=literal: [d.signature for d in m.judge_cell(cell, m.RunData(record(), site_log=log, proxy_log=proxy_log), ref, fake_ports(), lambda a: None).differences]      # noqa: E731
+    assert "connect-target" in cell.checks
     assert judge(arrived) == [] and judge(fenced()) == ["preconnect.pre ours=none retail=handshake"]
-    assert m.judge_cell(cell, m.RunData(record(), site_log=[]), ref, fake_ports(), lambda a: None).differences[0].unmeasured
+    assert m.judge_cell(cell, m.RunData(record(), site_log=[], proxy_log=literal), ref, fake_ports(), lambda a: None).differences[0].unmeasured
     trusted = record([visit("dual")])
     trusted["tls"] = cells.TLS_RETAIL_CA
     broken = m.control_problems({cell.ref_family.id: m.RunData(trusted, site_log=[])}, [cell.ref_family])
@@ -935,6 +968,98 @@ def test_the_https_proxy_of_the_diagnosis_offers_http2_and_its_raw_authority_is_
                                           {"form": "h2", "authority": "2001:db8::1:443", "outcome": "bad_authority", "status": 400, "target_kind": None},
                                           {"form": "connect", "authority": None, "outcome": "ok"}])
     assert [(r["authority"], r["outcome"], r["status"]) for r in m.authority_records(data)] == [("[2001:db8::1]:443", "ok", 200), ("2001:db8::1:443", "bad_authority", 400)]
+
+
+def h2_record(authority: Optional[str], outcome: str = "ok", status: int = 200) -> Dict[str, Any]:
+    return {"proxy": "https-h2-v6first", "type": "https", "command": "CONNECT", "form": "h2", "authority": authority, "outcome": outcome, "status": status, "target_kind": None, "port": SITE_PORT}
+
+
+LIT6 = str(lab.SITE6)
+H2_SIGNATURE = "h2.authority ours=unbracketed expected=bracketed"
+
+
+@pytest.mark.parametrize("log, signature", [
+    ([h2_record("[%s]:%d" % (LIT6, SITE_PORT))], None),
+    ([h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400)], H2_SIGNATURE),
+    ([h2_record("dual.test:%d" % SITE_PORT)], "h2.authority ours=other expected=bracketed"),
+    ([h2_record("[%s]:%d" % (LIT6, SITE_PORT + 1))], "h2.authority ours=unmeasured expected=bracketed"),
+    ([h2_record(None, "refused_outside_lab", 403)], "h2.authority ours=unmeasured expected=bracketed"),
+    ([{"form": "connect", "target_kind": "lit6", "port": SITE_PORT}], "h2.authority ours=unmeasured expected=bracketed"),
+    ([], "h2.authority ours=unmeasured expected=bracketed"),
+], ids=["bracketed", "unbracketed", "a name", "another port", "no authority", "no h2 record", "no record"])
+def test_the_raw_authority_of_ours_for_the_ipv6_literal_is_the_bracketed_form_and_an_absent_value_is_red(log, signature):
+    found = m.check_h2_authority(log, SITE_PORT)
+    assert (found.signature if found else None) == signature
+    assert found is None or found.unmeasured == signature.endswith("ours=unmeasured expected=bracketed")
+    verdict = m.judge([m.CellResult("d-h2-authority-of-an-ipv6-literal", [found] if found else [])], [], {}, ["d-h2-authority-of-an-ipv6-literal"])
+    assert bool(verdict.red) == (signature is not None)
+
+
+def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_first_record_of_the_literal_decides():
+    expanded = "2001:0db8:0651:0000:0000:0000:0000:0065"
+    assert m.h2_authority_reading([h2_record("[%s]:%d" % (expanded, SITE_PORT))], SITE_PORT) == "bracketed"
+    assert m.h2_authority_reading([h2_record("%s:%d" % (expanded, SITE_PORT))], SITE_PORT) == "unbracketed"
+    both = [h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400), h2_record("[%s]:%d" % (LIT6, SITE_PORT))]
+    assert m.h2_authority_reading(both, SITE_PORT) == "unbracketed" and m.h2_authority_reading(both[::-1], SITE_PORT) == "bracketed"
+    assert m.h2_authority_reading([h2_record("[%s]:%d" % (lab.SITE6, 443))], SITE_PORT) == m.UNMEASURED, "the core's own requests (another port) are not the site's"
+
+
+def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_verdict():
+    import inspect
+
+    diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
+    assert list(inspect.signature(m.judge_diagnosis).parameters) == ["diagnosis", "ours", "ports"], "no retail argument: the retail run is reported and never judged"
+    unbracketed, bracketed = h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400), h2_record("[%s]:%d" % (LIT6, SITE_PORT))
+    ours_bad, ours_good = m.RunData(record(), proxy_log=[unbracketed]), m.RunData(record(), proxy_log=[bracketed])
+    assert [d.signature for d in m.judge_diagnosis(diagnosis, ours_bad, fake_ports()).differences] == [H2_SIGNATURE]
+    assert m.judge_diagnosis(diagnosis, ours_good, fake_ports()).differences == []
+    # the report keeps retail's records (``authority_records``); the verdict is made of ours alone: undeclared is red, declared is not
+    assert m.authority_records(m.RunData(record(), proxy_log=[unbracketed, bracketed])) == [{"authority": "%s:%d" % (LIT6, SITE_PORT), "outcome": "bad_authority", "status": 400, "target_kind": None},
+                                                                                         {"authority": "[%s]:%d" % (LIT6, SITE_PORT), "outcome": "ok", "status": 200, "target_kind": None}]
+    bad = m.judge_diagnosis(diagnosis, ours_bad, fake_ports())
+    assert len(m.judge([bad], [], {}, [diagnosis.id]).red) == 1 and m.judge([bad], [entry(cell=diagnosis.id, signature=H2_SIGNATURE)], {}, [diagnosis.id]).red == []
+    assert m.judge([m.judge_diagnosis(diagnosis, ours_good, fake_ports())], [], {}, [diagnosis.id]).red == []
+    assert m.control_problems({}, [diagnosis.reference]) != [] and diagnosis.reference not in m.references_of(list(m.cells_catalogue())), "the retail run of the diagnosis is no reference of a cell"
+    launched_not = m.judge_diagnosis(diagnosis, m.RunData(record(launch_ok=False)), fake_ports())
+    assert [d.signature for d in launched_not.differences] == ["launch ours=failed:GeoTimezoneError expected=ok"]
+
+
+def test_the_diagnosis_runs_once_for_each_platform_and_its_ids_are_what_the_known_file_may_name():
+    assert "d-h2-authority-of-an-ipv6-literal" in m.judged_ids() and "d-h2-authority-of-an-ipv6-literal" not in IDS
+    for platform in PLATFORMS:
+        for total in (1, 3, 8):
+            assert [p.diagnostics for p in m.plan_parts(m.cells_catalogue(), total, platform)].count(True) == 1, (platform, total)
+    with pytest.raises(KeyError):
+        m.diagnosis_by_id("no-such-diagnosis")
+
+
+@pytest.mark.parametrize("log, signature", [
+    ([http_connect("lit6")], None), ([http_connect("lit4")], None), ([http_connect("lit4"), http_connect("lit6")], None),
+    ([http_connect("name")], "connect.target ours=name expected=literal"),
+    ([http_connect("lit4"), http_connect("name")], "connect.target ours=name expected=literal"),
+    ([], "connect.target ours=unmeasured expected=literal"),
+    ([http_connect("lit6", port=443)], "connect.target ours=unmeasured expected=literal"),
+    ([http_connect("lit6", form="absolute", command="GET")], "connect.target ours=unmeasured expected=literal"),
+    ([http_connect(None)], "connect.target ours=unmeasured expected=literal"),
+], ids=["literal 6", "literal 4", "both literals", "name", "a name among literals", "no record", "another port", "not a CONNECT", "refused target"])
+def test_the_target_of_the_connect_of_the_preconnect_is_an_address_and_an_absent_value_is_red(log, signature):
+    found = m.check_connect_target(log, SITE_PORT)
+    assert (found.signature if found else None) == signature
+    assert found is None or found.unmeasured == signature.endswith("ours=unmeasured expected=literal")
+    cell = m.cell_by_id("preconnect-http-proxy")
+    arrived = fenced({"event": "handshake", "host": m.services.PRE_HOST})
+    ref = {cell.ref_family.id: m.RunData(record(), site_log=arrived)}
+    differences = m.judge_cell(cell, m.RunData(record(), site_log=arrived, proxy_log=log), ref, fake_ports(), lambda a: None).differences
+    assert [d.signature for d in differences] == ([signature] if signature else [])
+
+
+def test_the_two_signatures_of_the_known_file_are_the_ones_the_two_checks_write_and_the_file_names_the_line_of_74():
+    entries = {(e["cell"], e["signature"]): e for e in m.read_known()["differences"]}
+    for cell_id, signature, found in (("d-h2-authority-of-an-ipv6-literal", H2_SIGNATURE, m.check_h2_authority([h2_record("%s:%d" % (LIT6, SITE_PORT), "bad_authority", 400)], SITE_PORT)),
+                                      ("preconnect-http-proxy", "connect.target ours=name expected=literal", m.check_connect_target([http_connect("name")], SITE_PORT))):
+        assert found.signature == signature and not any(ch.isdigit() for ch in signature.split("=", 1)[1].split()[0]), "a signature carries no port"
+        assert entries[(cell_id, signature)]["closes"] == "74: E2" and entries[(cell_id, signature)]["why"].strip()
+    assert "Http2StreamTunnel.cpp:309-312" in entries[("d-h2-authority-of-an-ipv6-literal", H2_SIGNATURE)]["why"]
 
 
 def test_each_declared_difference_is_reported_seen_or_not_seen_even_when_the_rest_is_red():

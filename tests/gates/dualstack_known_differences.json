@@ -59,6 +59,18 @@
       "signature": "h3.h3hint ours=h3/6 retail=h3/4",
       "why": "With IPv6 declared off and Happy Eyeballs on, the HTTPS record of the hint site (alpn h3, ipv6hint) still sends QUIC over IPv6; retail on an IPv4-only network with the same pref reads everything over IPv4.",
       "closes": "74: E4"
+    },
+    {
+      "cell": "d-h2-authority-of-an-ipv6-literal",
+      "signature": "h2.authority ours=unbracketed expected=bracketed",
+      "why": "Inside HTTP/2 the engine 73 builds the :authority of a CONNECT for an IPv6 literal without brackets (Http2StreamTunnel.cpp:309-312 of Firefox 159: GetOrigin() + \":\" + port), where RFC 3986 section 3.2.2 writes an IPv6 literal as [address]:port; a proxy that parses the authority answers 400.",
+      "closes": "74: E2"
+    },
+    {
+      "cell": "preconnect-http-proxy",
+      "signature": "connect.target ours=name expected=literal",
+      "why": "Through an HTTP proxy the engine 73 sends the name of the site in the CONNECT of a connection ahead of a request (the page's preconnect) and the proxy resolves it; the browser must resolve the name itself and send the address it chose.",
+      "closes": "74: E2"
     }
   ]
 }

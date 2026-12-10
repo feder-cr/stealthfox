@@ -341,11 +341,14 @@ def judge_all(measured: Measured) -> Outcome:
     world = measured.world
     zone_of = matrix.zone_reader(world.geoip)
     results = [matrix.judge_cell(cell, measured.ours[cell.id], measured.references, world.ports, zone_of, measured.perimeters[cell.id].skip_slots) for cell in measured.selected]
+    judged = [d for d in matrix.PROXY_DIAGNOSES if d.id in measured.diagnoses]      # the part that has the diagnoses judges ours there; retail's run is only reported
+    results += [matrix.judge_diagnosis(d, measured.diagnoses[d.id][0], world.ports) for d in judged]
     controls = matrix.control_problems(measured.references, measured.reference_list)
     raw = matrix.read_known()
     status, main = matrix.main_known()
-    file_problems = matrix.known_problems(raw, [c.id for c in matrix.cells_catalogue()], main, status)
-    verdict = matrix.judge(results, raw.get("differences", []) if isinstance(raw, dict) else [], measured.perimeters, [c.id for c in measured.selected])
+    file_problems = matrix.known_problems(raw, matrix.judged_ids(), main, status)
+    verdict = matrix.judge(results, raw.get("differences", []) if isinstance(raw, dict) else [], measured.perimeters,
+                           [c.id for c in measured.selected] + [d.id for d in judged])
     return Outcome(measured, controls, verdict, file_problems, results)
 
 
@@ -385,6 +388,7 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
     diagnosis["proxy_diagnoses"] = {name: {"ours": matrix.authority_records(mine), "retail": matrix.authority_records(theirs),
                                            "launch": {"ours": mine.record.get("launch"), "retail": theirs.record.get("launch")},
                                            "visits": {"ours": mine.record.get("visits"), "retail": theirs.record.get("visits")},
+                                           "judged": {"ours": [row for row in outcome.verdict.rows if row["cell"] == name], "retail": "reported, never judged"},
                                            "dns.names": {"ours": matrix.dns_names(mine.dns_log), "retail": matrix.dns_names(theirs.dns_log)}}
                                     for name, (mine, theirs) in measured.diagnoses.items()}
     if measured.world.trap_log is not None:
