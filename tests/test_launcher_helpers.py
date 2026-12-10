@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from invisible_core import get_default_stealth_prefs
+from _lab_egress import an_exit
 from invisible_playwright import InvisiblePlaywright, _cursor
 # ⛔ FROM THE CORE, not through `launcher`. Until 2026-08-29 these three
 # arrived here because the launcher IMPORTED them, not because they were its
@@ -188,14 +189,18 @@ def test_default_context_with_no_language_asked_is_en_us():
 @pytest.mark.unit
 def test_build_env_carries_the_declared_network(declared_engine):
     from invisible_core import network_to_declare
-    env = InvisiblePlaywright(seed=42)._build_env({})
-    assert env["STEALTHFOX_WEBRTC_NETWORK"] == network_to_declare(42)
+    ip = InvisiblePlaywright(seed=42)
+    ip._exit = an_exit()        # what the geo step of __enter__ keeps
+    env = ip._build_env({})
+    assert env["STEALTHFOX_WEBRTC_NETWORK"] == network_to_declare(42, ip._exit)
 
 
 @pytest.mark.unit
 def test_build_env_caller_env_override_wins(monkeypatch, declared_engine):
     monkeypatch.setenv("STEALTHFOX_WEBRTC_NETWORK", "v4=198.51.100.5;v6=1")
-    env = InvisiblePlaywright(seed=42)._build_env({})
+    ip = InvisiblePlaywright(seed=42)
+    ip._exit = an_exit()
+    env = ip._build_env({})
     assert env["STEALTHFOX_WEBRTC_NETWORK"] == "v4=198.51.100.5;v6=1"  # caller wins
 
 
@@ -229,6 +234,7 @@ def test_build_env_never_injects_font_env(declared_engine):
     # must NOT inject any STEALTHFOX_FONTLIST/SYSTEMUI env - even if legacy font
     # prefs are passed - so there is no external font customization channel.
     ip = InvisiblePlaywright(seed=42)
+    ip._exit = an_exit()
     env = ip._build_env({
         "zoom.stealth.font.fontlist": "arial,calibri,segoe ui",
         "zoom.stealth.font.system_ui": "Segoe UI",
@@ -240,6 +246,7 @@ def test_build_env_never_injects_font_env(declared_engine):
 @pytest.mark.unit
 def test_build_env_no_font_keys_when_absent(declared_engine):
     ip = InvisiblePlaywright(seed=42)
+    ip._exit = an_exit()
     env = ip._build_env({})
     assert "STEALTHFOX_FONTLIST" not in env
     assert "STEALTHFOX_SYSTEMUI" not in env

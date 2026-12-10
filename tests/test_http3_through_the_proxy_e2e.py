@@ -52,6 +52,7 @@ import time
 
 import pytest
 
+import _lab_egress
 from _evidence_with_files import FailureEvidenceWithFiles
 from _host_address import this_host_address
 from _waits import wait_until
@@ -107,7 +108,7 @@ def _visits(road, server, monkeypatch, discover, relay=None, trace=None, **launc
     from invisible_core import _geo
     from invisible_playwright import InvisiblePlaywright
 
-    monkeypatch.setattr(_geo, "discover_egress_ip", discover)
+    monkeypatch.setattr(_geo, "_http_get", discover)
     # Failure evidence, only listening: a folder for the engine's own log of this launch, and a list this function fills, visit by visit.
     engine_log = launch.pop("engine_log", None)
     visit_log = launch.pop("visit_log", None)
@@ -267,7 +268,7 @@ def test_a_page_behind_an_http_proxy_reads_h2_on_every_visit_and_never_tries_h3(
             proxy = ProxyToTheServer("http1", doh)
             proxy.target = (host, server.port)
             try:
-                protocols = _visits("http_proxy", server, monkeypatch, lambda *_a, **_k: EXIT_DIRECT, proxy=proxy.proxy)
+                protocols = _visits("http_proxy", server, monkeypatch, _lab_egress.echoes_of(EXIT_DIRECT), proxy=proxy.proxy)
                 connects = [c for c in proxy.connects if c == (host, server.port)]
             finally:
                 proxy.close()

@@ -163,5 +163,16 @@
   "fix": "oss-invisible/playwright@da46984a6964a8a44da3b5d37bc3ad7f1efcad1e",
   "pr": "oss-invisible/playwright#654",
   "added": "2026-12-10"
+ },
+ {
+  "test": "tests/test_a_direct_session_on_a_dual_stack_exit_declares_ipv6_to_the_engine.py::test_a_direct_session_on_an_exit_with_ipv6_declares_it_with_the_prefix_of_the_exit",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the wrapper declared the network of a session from its seed alone, before the exit was measured, so every session declared v6=0 and the engine switched IPv6 off on a dual-stack network where stock Firefox connects over IPv6 first (#651); it now declares network_to_declare(seed, session._exit) after the geo step",
+  "fix": "oss-invisible/playwright@57d47258a682e505e25c13d03dcad7459f8aae6a",
+  "pr": "oss-invisible/playwright#657",
+  "added": "2026-12-10"
  }
 ]

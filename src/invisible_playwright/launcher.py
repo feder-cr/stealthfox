@@ -194,8 +194,8 @@ class InvisiblePlaywright(_session.CommonLaunch):
         self._pin = pin
         self._headless = headless
         self._proxy = proxy
-        # Where a SOCKS5 proxy's UDP exit is measured from ("ip:port" IPv4 literals; None = the two public
-        # defaults). Validated now, kept on the session for the launch AND for every context proxy; a parameter of
+        # Where a SOCKS5 proxy's UDP exit is measured from ("ip:port" for IPv4, "[ipv6]:port" for IPv6; None = the defaults of the
+        # core, DEFAULT_STUN_SERVERS). Validated now, kept on the session for the launch AND for every context proxy; a parameter of
         # this Python launch only: nothing of it is put in the browser's environment, argv, prefs or pipe.
         self._udp_stun_servers = _session.udp_stun_list(udp_stun_servers)
         self._extra_args = list(extra_args or [])
@@ -249,11 +249,10 @@ class InvisiblePlaywright(_session.CommonLaunch):
         # before __enter__ has got anywhere - always finds them.
         self._session_token = SessionToken()
         self._lifetime_guard = guard_for()
-        # Proxy egress IP, discovered at launch (see __enter__): the guard
-        # against drift compares it with the egress now. None without a proxy.
-        self._webrtc_egress_ip: Optional[str] = None
-        #: The host network the engine reads, drawn from the seed.
-        self._network_declared: str = _session.declared_network(self)
+        # The exit (`self._exit`, the core's `Exit`) is measured at launch (see
+        # __enter__) and the guard against drift compares it with the exit now.
+        # The host network the engine reads is declared from it when the
+        # environment is composed (`_session.declared_network`), after the geo step.
         #: When the egress was last rechecked. Starts at 0 rather than at
         #: `time.monotonic()`: the first context must be able to check
         #: right away, because time may already have passed between launch
@@ -275,11 +274,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
         # session keeps the DECISION (a SessionLocale), never a tag of its own.
         _geo = prepare_session_geo(self._timezone, self._proxy, self._locale_requested,
                                    seed=self.seed, udp_stun_servers=self._udp_stun_servers)
-        self._timezone = _geo.timezone
-        self._locale = _geo.locale
-        self._webrtc_egress_ip = _geo.egress_ip
-        self._geolocation = _geo.geolocation_override()
-        self._udp_exit = _geo.udp_exit
+        _session.apply_session_geo(self, _geo)
         # binary_path= never reaches ensure_binary(), so the engine check lives
         # on the resolved executable rather than inside the fetcher.
         executable = resolve_executable(self._binary_path)
@@ -416,7 +411,7 @@ class InvisiblePlaywright(_session.CommonLaunch):
     _MAX_USCITE_NON_MISURABILI = 3
 
     def _assert_uscita_invariata(self) -> None:
-        """Refuses if the egress IP has changed since launch.
+        """Refuses if the exit of the session has changed since launch.
 
         A change mid-session cannot be recovered from: the timezone and the locale were decided from the egress at launch, so
         from that moment the page exits from one place while they describe
@@ -425,24 +420,23 @@ class InvisiblePlaywright(_session.CommonLaunch):
         for the session's duration, that proxy is not sticky and is not fit
         for this purpose.
         """
-        if not self._proxy or not self._webrtc_egress_ip:
+        if not self._proxy or self._exit is None or not self._exit.seen:
             return
         now = time.monotonic()
         if now - self._ultimo_controllo_uscita < self._INTERVALLO_CONTROLLO_USCITA_S:
             return
         self._ultimo_controllo_uscita = now
-        outcome, current = _session.egress_ancora_valido(
-            self._proxy, self._webrtc_egress_ip)
+        outcome, current = _session.egress_ancora_valido(self._proxy, self._exit)
         if outcome == _session.USCITA_DERIVATA:
             raise _session.ProxyEgressDrifted(
-                "the proxy's egress IP changed during the session: "
-                "it was %s at launch, now it is %s. The timezone and the "
-                "locale still describe the first one, so from this moment "
+                "the proxy's exit changed during the session: %s. The "
+                "timezone, the locale and the declared network still "
+                "describe the first one, so from this moment "
                 "the page exits from one place and they say another. "
                 "This proxy does not hold the session sticky for the "
                 "required duration: use one that guarantees it, or "
                 "shorten the session."
-                % (self._webrtc_egress_ip, current))
+                % "; ".join(_session.exit_changes(self._exit, current)))
         if outcome == _session.USCITA_NON_MISURABILE:
             # It is NOT "holding", and that is why there are three outcomes.
             # A probe that fails ONCE is the network; one that always fails

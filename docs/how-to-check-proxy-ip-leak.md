@@ -91,16 +91,17 @@ each one hides:
 | Surface | Positive value to confirm | The false "no leak" it hides |
 |---|---|---|
 | WebRTC | Host masked to `.local`, gathering complete, and with a UDP-capable SOCKS5 proxy a server-reflexive equal to the egress | WebRTC gathered nothing at all |
-| IPv6 | No IPv6 candidate, while the `.local` host candidates still appear | Gathering never ran, so no v6 could appear |
+| IPv6 | With an IPv4-only exit, no IPv6 candidate, while the `.local` host candidates still appear; with a dual-stack exit, an IPv6 srflx equal to the exit's IPv6 address | Gathering never ran, so no v6 could appear |
 | DNS | Resolution happens at the proxy exit, not your local resolver | DNS never resolved |
 | Timezone and locale | Browser clock matches the exit country | Timezone API returned undefined |
 
 - **WebRTC** is the loud one, covered above: host masked to `.local`, gathering complete,
   and the server-reflexive equal to the egress when the proxy carries UDP.
 - **IPv6** leaks past a v4-only proxy in a stock browser when the host has native IPv6 and a
-  candidate carries a global v6 address. No IPv6 candidate is produced here, with or without
-  a proxy. That is an absence you can only trust because the `.local` host candidates prove
-  gathering ran.
+  candidate carries a global v6 address. Here IPv6 follows the exit of the session: with an
+  IPv4-only exit no IPv6 candidate is produced, and that is an absence you can only trust
+  because the `.local` host candidates prove gathering ran; with a dual-stack exit an IPv6
+  candidate is expected, and it is the exit's address, never the machine's.
 - **DNS** should resolve through the proxy, not your local resolver. With a SOCKS proxy
   this is the [remote-DNS behaviour](does-a-proxy-leak-dns-doh-explained.md); confirm
   resolution happens at the exit rather than leaking your ISP's resolver. See
@@ -194,8 +195,9 @@ field:
     assert host_addr.endswith(".local"), f"FAIL: host is a raw LAN IP: {host_addr}"
     assert srflx_addr == egress,         f"FAIL: srflx {srflx_addr} != egress {egress}"
 
-    # No IPv6 candidate should appear, but only trust that because
-    # the host candidates above prove gathering actually ran.
+    # This example assumes an IPv4-only exit: no IPv6 candidate should appear, but only
+    # trust that because the host candidates above prove gathering actually ran.
+    # With a dual-stack exit, expect an IPv6 srflx equal to the exit's IPv6 address.
     assert not any(":" in address(c) for c in candidates), \
         "FAIL: an IPv6 candidate leaked past the proxy"
 
@@ -261,8 +263,9 @@ is correct for such a proxy. If there are no candidates at all, gathering was bl
 is a separate failure.
 
 **Does an IPv6 address leak through an IPv4 proxy?** In a stock browser it can, when the host
-has native IPv6 and the proxy only carries v4. Here no IPv6 candidate is produced, with or
-without a proxy. Confirm none appears while the `.local` host candidates still do, so you
+has native IPv6 and the proxy only carries v4. Here IPv6 follows the exit of the session, so
+behind a v4-only exit no IPv6 candidate is produced, and one that appears is the exit's, never
+the machine's. Confirm none appears while the `.local` host candidates still do, so you
 know gathering ran.
 
 **See also:** [WebRTC leak with a proxy](webrtc-leak-proxy.md) for why the standard fixes

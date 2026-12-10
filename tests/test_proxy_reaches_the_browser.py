@@ -256,11 +256,13 @@ def _geo_declared(monkeypatch):
     from invisible_core import SessionGeo, decide_session_locale
     from invisible_playwright import InvisiblePlaywright
 
-    geo = SessionGeo("America/New_York", "203.0.113.7", latitude=40.7128, longitude=-74.0060,
+    import _lab_egress
+
+    geo = SessionGeo("America/New_York", _lab_egress.an_exit(v4="203.0.113.7"), latitude=40.7128, longitude=-74.0060,
                      locale=decide_session_locale("en-US"))
     monkeypatch.setattr("invisible_playwright.launcher.prepare_session_geo", lambda tz, proxy, locale, **_kw: geo)
     monkeypatch.setattr(InvisiblePlaywright, "_assert_uscita_invariata", lambda self: None)
-    monkeypatch.setattr("invisible_core._geo.discover_egress_ip", lambda *_a, **_k: geo.egress_ip)
+    monkeypatch.setattr("invisible_core._geo._http_get", _lab_egress.echoes_of(geo.exit.v4))
 
 
 @pytest.mark.e2e

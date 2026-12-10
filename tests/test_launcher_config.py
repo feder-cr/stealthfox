@@ -166,6 +166,7 @@ def no_geo_lookup(monkeypatch):
     have to say so.
     """
     from invisible_core import SessionGeo, decide_session_locale
+    from _lab_egress import an_exit
 
     # ONE lookup since invisible-core 36.32.0: the language is decided inside
     # the same call (`SessionGeo.locale`), so there is no second name to stub.
@@ -173,7 +174,7 @@ def no_geo_lookup(monkeypatch):
     # inside __enter__, and stubbing only the geo left these tests at 34 s.
     monkeypatch.setattr("invisible_playwright.launcher.prepare_session_geo",
                         lambda tz, proxy, locale, **_kw: SessionGeo(
-                            "America/New_York", "198.51.100.4",
+                            "America/New_York", an_exit(v4="198.51.100.4"),
                             locale=decide_session_locale("en-US")))
 
 

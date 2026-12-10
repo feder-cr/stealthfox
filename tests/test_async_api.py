@@ -101,7 +101,10 @@ def test_the_async_api_stamps_the_session_token_into_the_browser_env(declared_en
     from invisible_core import process as core_process
     from invisible_playwright.async_api import InvisiblePlaywright as Async
 
+    from _lab_egress import an_exit
+
     session = Async(seed=42)
+    session._exit = an_exit()
     session._session_token = core_process.SessionToken.mint()
     env = session._build_env({})
     assert env.get(core_process.TOKEN_VAR) == session._session_token.value, (

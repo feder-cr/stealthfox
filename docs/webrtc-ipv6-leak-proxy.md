@@ -1,6 +1,6 @@
 ---
 title: "WebRTC IPv6 leak: why a proxy does not stop it"
-description: "A stock browser sends WebRTC's UDP from the machine, not through the proxy, so an IPv6 candidate can still show the machine, and the disableIPv6 pref is not a reliable way to remove it. invisible produces no IPv6 candidate."
+description: "A stock browser sends WebRTC's UDP from the machine, not through the proxy, so an IPv6 candidate can still show the machine, and the disableIPv6 pref is not a reliable way to remove it. invisible declares IPv6 only when the exit has it, and never shows the machine's own address."
 parent: "Network, Proxy and WebRTC"
 grand_parent: "Guides"
 nav_order: 11
@@ -123,9 +123,10 @@ Read the same list from a stock browser on the same host and compare the two, wh
 is the [only reliable way to tell a real value from a spoofed one](how-to-test-bot-detection.md).
 A stock browser behind the same proxy sends WebRTC's UDP from the machine, so its
 list can carry the machine's addresses. The list from invisible_playwright never
-carries an IPv6 line. One known difference: with no proxy, on a machine that has
-both IPv4 and IPv6, a retail browser also shows IPv6 candidates, while
-invisible_playwright shows IPv4 only.
+carries an address of the machine: the host lines are `.local` names. It carries
+an IPv6 line only when the exit of the session has IPv6, as a retail browser on
+that network does. With no proxy, on a machine that has both IPv4 and IPv6, it
+shows IPv6 candidates, as a retail browser does.
 
 The snippet gives up after four seconds. When the proxy cannot carry UDP, gathering
 ends after about eleven seconds, so a run of this snippet returns the host
@@ -136,11 +137,18 @@ candidates only.
 Because the pref is not a reliable way to remove the candidate, invisible_playwright
 does not rely on a pref. The browser does not read
 the machine's network interfaces: each session declares one plausible home network
-(one adapter, one private IPv4 drawn from the seed), and the host candidates are
-`<uuid>.local` mDNS names for that declared network, never an address of the
-machine. No IPv6 candidate, host or srflx, is produced in any session, with or
-without a proxy, and the browser does no AAAA lookups. The global IPv6 address of
-the machine cannot appear in the candidate list.
+(one adapter, one private IPv4 drawn from the seed, and IPv6 when the exit has it),
+and the host candidates are `<uuid>.local` mDNS names for that declared network,
+never an address of the machine. The global IPv6 address of the machine cannot
+appear in the candidate list.
+
+IPv6 follows the exit. The library measures the exit of the session once, on the
+road the session uses: directly from the host when there is no proxy, through the
+proxy when there is one. When the exit has IPv6 the session declares IPv6 and the
+/64 of the exit's address, and name resolution, connections and WebRTC all follow
+that one declaration. When the exit has no IPv6 the session declares none, no
+IPv6 candidate is produced, and the browser does no AAAA lookups. A site sees the
+same family a retail browser on that network would use.
 
 Candidates are produced by Firefox's own ICE code from real STUN and TURN replies.
 No candidate is synthesised and no address is rewritten. What the `typ srflx` line
@@ -148,14 +156,16 @@ shows depends on the proxy. Before launch, and before a context that brings its 
 SOCKS5 proxy, the library measures the proxy: it opens a SOCKS5 UDP ASSOCIATE, sends
 a STUN Binding request through the relay, and compares the address the STUN server
 saw with the proxy's TCP exit. The measurement fits in about three seconds and runs
-in parallel with the exit discovery.
+in parallel with the exit measurement.
 
 - **A SOCKS5 proxy whose UDP relay works and exits from the same address as its
-  TCP.** The STUN datagram goes through the proxy's UDP relay, and the `typ srflx`
-  line is the proxy's exit address.
+  TCP, for every address family the exit has.** The STUN datagram goes through the
+  proxy's UDP relay, and the `typ srflx` line is the proxy's exit address. The
+  verdict is judged per family: an exit that has IPv4 and IPv6 is coherent only
+  when the relay carries both with the same addresses.
 - **A SOCKS5 proxy that cannot carry UDP** (ASSOCIATE refused, relay silent, UDP
-  exits from another address, or a TCP exit that is IPv6), **a SOCKS4 proxy, or an
-  HTTP or HTTPS proxy.** No datagram leaves, neither through the proxy nor from the
+  exits from another address, or an IPv6 exit whose relay carries only IPv4),
+  **a SOCKS4 proxy, or an HTTP or HTTPS proxy.** No datagram leaves, neither through the proxy nor from the
   machine. There is no `typ srflx` line, the host candidates are still there, and
   gathering ends with one `icecandidateerror` 701 for the STUN request after
   about eleven seconds.
@@ -167,17 +177,25 @@ With a proxy set, a datagram never leaves directly from the machine: there is no
 fallback to direct. The caller cannot override the measurement: there is no option
 that forces UDP on, declares a public IP, rewrites a candidate or disables WebRTC.
 
-Run the code block above with a proxy and the IPv6 `typ host` line is not there,
-whichever of the cases applies. What is left is host candidates with mDNS names,
-plus a srflx line only when the proxy's UDP relay works.
+Run the code block above with a proxy and no line carries an address of the machine,
+whichever of the cases applies. What you read is host candidates with mDNS names
+(with IPv6 ones when the exit has IPv6), plus a srflx line only when the proxy's UDP
+relay works for the exit's families.
+
+A context that brings its own SOCKS5 proxy is measured the same way, for its address
+and its UDP relay, but IPv6 is one fact for the whole browser and it is the exit of the
+launch: the declaration is made once, before the browser starts, and a context's proxy
+does not change it. A context whose proxy exits over other families than the launch's
+keeps the launch's IPv6 declaration. The context is not refused.
 
 One case is not supported: a machine that has only IPv6 and no proxy. The launch
 fails with an error.
 
 ## Keep it true when you rotate the exit
 
-The absence of IPv6 candidates holds across every session and every seed. The thing
-that does not hold for free is agreement between the proxy and the rest of the
+That the machine's own address never shows holds across every session and every seed,
+and IPv6 follows the exit of each session: a rotation to an exit with IPv6 declares
+IPv6, one to an IPv4-only exit declares none. The thing that does not hold for free is agreement between the proxy and the rest of the
 identity. When you [rotate to a new exit](how-to-rotate-proxies-playwright.md),
 each proxy is measured on its own, and a `typ srflx` line appears only if the new
 proxy's UDP relay works, with that proxy's exit address. The timezone, locale
@@ -192,18 +210,20 @@ The IPv6 WebRTC leak survives a proxy in a stock browser for a simple reason: th
 browser does not send WebRTC's UDP through the proxy, the leak is on interface
 enumeration that never touches the proxy, and the pref named to stop it,
 `media.peerconnection.ice.disableIPv6`, is not a reliable way to remove IPv6
-candidates. In invisible_playwright the browser never reads the machine's interfaces and
-produces no IPv6 candidate in any session. Read your own candidate list, compare it
-against a stock browser, and confirm there is no IPv6 candidate and that no
-datagram leaves from the machine when a proxy is set.
+candidates. In invisible_playwright the browser never reads the machine's interfaces,
+declares IPv6 only when the exit has it, and no candidate is ever the machine's own
+address. Read your own candidate list, compare it against a stock browser, and
+confirm that no line carries an address of the machine (an IPv6 line is expected only
+when the exit has IPv6) and that no datagram leaves from the machine when a proxy is
+set.
 
 ## Short answers to the questions that lead here
 
 **Does a SOCKS5 proxy stop a WebRTC IPv6 leak?** Not in a stock browser. Its proxy
 setting covers TCP traffic, and an IPv6 candidate comes from local interface
 enumeration that never touches the proxy, so the machine's global IPv6 can still
-appear. In invisible_playwright no IPv6 candidate is produced, with or without a
-proxy.
+appear. In invisible_playwright an IPv6 candidate appears only when the exit has IPv6,
+and it is never the machine's own address.
 
 **Does media.peerconnection.ice.disableIPv6 work?** Do not rely on it. It is not a
 reliable way to remove IPv6 candidates, so read the candidate list: an IPv6 host or
