@@ -836,11 +836,13 @@ def test_every_difference_the_file_declares_is_one_the_comparison_can_write():
         column = e["signature"].split(" ", 1)[0]
         base = column.split("/")[-1]
         names = {"tcp", "h3", "webrtc"}
-        assert base.split(".")[0] in names | {"declaration", "atyp", "doh", "zone", "order", "leak", "connect", "h2"}, e
+        assert base.split(".")[0] in names | {"declaration", "atyp", "doh", "zone", "order", "leak", "connect", "h2", "preconnect"}, e
         if base.startswith("declaration"):
             assert "declaration" in cell.checks, e
         if base.startswith("zone.context"):
             assert "context-zone" in cell.checks, e
+        if base.startswith("preconnect."):
+            assert "preconnect" in cell.checks, e
         if base.startswith("connect."):
             assert "connect-target" in cell.checks, e
         if base.startswith("h2."):
