@@ -1008,3 +1008,64 @@ def test_the_case_carries_the_log_of_the_sites():
     assert parsed()["site_log"] is None and parsed(site_log="services.jsonl")["site_log"] == "services.jsonl"
     with pytest.raises(cells.CaseError, match="site_log"):
         parsed(site_log=3)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the connectivity service of the retail side
+
+CONNECTIVITY_PREF, CAPTIVE_PREF = "network.connectivity-service.enabled", "network.captive-portal-service.enabled"
+
+
+def test_the_retail_profile_has_the_connectivity_and_captive_portal_services_on_as_a_user_firefox_has_them():
+    """Marionette's recommended prefs turn both off (remote/shared/RecommendedPreferences.sys.mjs:372 and :375); the defaults of Firefox 159 are connectivity-service true (modules/libpref/init/all.js:3261) and
+    captive-portal-service true for the desktop browser (browser/app/profile/firefox.js:1492)."""
+    assert cells.RETAIL_RESTORED_PREFS == {CAPTIVE_PREF: True, CONNECTIVITY_PREF: True}
+    retail_prefs = cells.side_prefs("retail", parsed("retail"))
+    assert retail_prefs[CONNECTIVITY_PREF] is True and retail_prefs[CAPTIVE_PREF] is True
+    ours = cells.side_prefs("ours", parsed("ours"))
+    assert CONNECTIVITY_PREF not in ours and CAPTIVE_PREF not in ours, "ours is not driven by Marionette: it keeps its own defaults, and the two prefs are not set in its profile"
+    assert cells.effective_prefs(parsed("retail")).keys() == ours.keys(), "the prefs of both browsers are the same; the two of the retail side are on top of them"
+
+
+def test_the_retail_session_is_launched_with_the_two_prefs_and_the_record_lists_them(monkeypatch):
+    made: Dict[str, Any] = {}
+
+    class Fake(cells.CellRetailSession):
+        def __enter__(self) -> "Fake":
+            made["prefs"] = self.prefs
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(cells, "CellRetailSession", Fake)
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: None)
+    record = cells.new_record("retail", "unit")
+    cells.run_side("retail", parsed("retail"), record)
+    assert made["prefs"][CONNECTIVITY_PREF] is True and made["prefs"][CAPTIVE_PREF] is True
+    assert record["prefs_that_differ"][CONNECTIVITY_PREF] is True and record["prefs_that_differ"][CAPTIVE_PREF] is True
+
+
+def test_ours_is_launched_without_the_two_prefs(monkeypatch):
+    import invisible_playwright
+
+    made: Dict[str, Any] = {}
+
+    class Refusing:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            made["extra_prefs"] = kwargs["extra_prefs"]
+
+        def __enter__(self) -> Any:
+            raise RuntimeError("stop here: only the arguments are read")
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Refusing)
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", parsed("ours"), record)
+    assert CONNECTIVITY_PREF not in made["extra_prefs"] and CAPTIVE_PREF not in made["extra_prefs"] and CONNECTIVITY_PREF not in record["prefs_that_differ"]
+
+
+def test_a_pref_of_the_case_wins_over_the_restored_one():
+    assert cells.side_prefs("retail", parsed("retail", prefs={CONNECTIVITY_PREF: False}))[CONNECTIVITY_PREF] is False

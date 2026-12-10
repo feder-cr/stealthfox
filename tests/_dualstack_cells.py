@@ -93,6 +93,14 @@ MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.per
 #: built-in one, so with the default no browser would ever reach HTTP/3 here and the server would never see a QUIC handshake. A user whose site has a certificate of a built-in root has HTTP/3.
 HTTP3_PREFS = {"network.http.http3.disable_when_third_party_roots_found": False}
 
+#: The prefs of the RETAIL profile only, put back to the value a user's Firefox has. Marionette sets its recommended prefs on the default branch (remote/shared/RecommendedPreferences.sys.mjs), among them
+#: ``network.captive-portal-service.enabled`` false (:372) and ``network.connectivity-service.enabled`` false (:375): a Firefox that is not driven by Marionette has both ON, so the retail side would not ask what
+#: a user's Firefox asks, and with ``DNS_HTTPS`` of the connectivity service never checked it would not decide the way a user's Firefox decides (netwerk/protocol/http/nsHttpChannel.cpp:1062-1069,
+#: ``canUseHTTPSRRonNetwork``: with that check NOT_AVAILABLE and Happy Eyeballs off the browser does not ask the HTTPS record of a site, and with it OK it asks it; the first visit to ``h3hint.test`` is HTTP/3 or HTTP/2 by it). The
+#: values are the defaults of Firefox 159: connectivity service true (modules/libpref/init/all.js:3261), captive portal service true for the desktop browser (browser/app/profile/firefox.js:1492; all.js:3259 says false for
+#: the apps that have no such line). A pref of the user branch (``user.js``) shadows the one Marionette sets on the default branch. Ours is not driven by Marionette and keeps its own defaults.
+RETAIL_RESTORED_PREFS = {"network.captive-portal-service.enabled": True, "network.connectivity-service.enabled": True}
+
 #: The environment variables of the core's process that a case puts in (names from the core, ``REQUESTS_CA_BUNDLE`` is the one of ``requests``).
 CA_BUNDLE_VARIABLE = "REQUESTS_CA_BUNDLE"
 
@@ -245,6 +253,15 @@ def effective_prefs(case: Dict[str, Any]) -> Dict[str, Any]:
         prefs.setdefault(name, value)
     if case["webrtc"] is not None and case["webrtc"]["permission"]:
         for name, value in MEDIA_PREFS.items():
+            prefs.setdefault(name, value)
+    return dict(sorted(prefs.items()))
+
+
+def side_prefs(side: str, case: Dict[str, Any]) -> Dict[str, Any]:
+    """The prefs that differ from the retail default on ``side``: ``effective_prefs`` for both, and for the retail one also ``RETAIL_RESTORED_PREFS`` (what Marionette's recommended prefs changed, put back; a pref of the case wins)."""
+    prefs = dict(effective_prefs(case))
+    if side == "retail":
+        for name, value in RETAIL_RESTORED_PREFS.items():
             prefs.setdefault(name, value)
     return dict(sorted(prefs.items()))
 
@@ -964,7 +981,7 @@ def context_tab(browser: Any, stack: contextlib.ExitStack, road: Dict[str, Any])
 
 def open_retail(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opened:
     executable = retail.retail_executable()
-    prefs = dict(effective_prefs(case))
+    prefs = side_prefs("retail", case)
     prefs.update(retail_road_prefs(case["road"]))
     session = stack.enter_context(CellRetailSession(executable, prefs, RETAIL_CAPABILITIES, case["ca_bundle"]))
     return Opened(RetailTab(session))
@@ -1002,7 +1019,7 @@ OPENERS = {"retail": open_retail, "ours": open_ours, "ours-remote": open_ours_re
 
 def run_side(side: str, case: Dict[str, Any], record: Dict[str, Any]) -> None:
     """Launches the browser of ``side`` and measures; everything it opened is closed when this returns. A launch that fails is ``launch.ok = false`` with the class and message, and no visit."""
-    record["prefs_that_differ"] = effective_prefs(case)
+    record["prefs_that_differ"] = side_prefs(side, case)
     record["road"] = road_record(case["road"])
     record["declaration"] = case["declaration"]
     if side == "retail" and case["ca_bundle"]:

@@ -1520,7 +1520,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
 
 def _launch(side: str, case: Dict[str, Any], record: Dict[str, Any], stack: contextlib.ExitStack) -> Optional[cells.Opened]:
     """The launch of ``run_side`` of the cells (the environment of the case, a launch that fails is a record and no visit)."""
-    record["prefs_that_differ"] = cells.effective_prefs(case)
+    record["prefs_that_differ"] = cells.side_prefs(side, case)
     record["road"] = cells.road_record(case["road"])
     record["declaration"] = case["declaration"]
     if side == "retail" and case["ca_bundle"]:
