@@ -326,7 +326,7 @@ def test_a_declared_exit_is_answered_without_asking_anyone_and_is_forgotten_with
 
 
 def test_the_services_a_proxy_refuses_are_the_services_of_the_core():
-    """The list the proxies refuse (``_socks_servers.EXIT_SERVICES``) covers every host the core asks: a name added to the core without it is red here (the
+    """The list the proxies refuse (``_socks_servers.exit_services()``) covers every host the core asks: a name added to the core without it is red here (the
     addresses of the echoes by literal are read from the core into the list, so they are covered by construction)."""
     from urllib.parse import urlsplit
 
@@ -335,7 +335,8 @@ def test_the_services_a_proxy_refuses_are_the_services_of_the_core():
 
     urls = [url for table in (_geo._NAME_ECHOES, _geo._LITERAL_ECHOES) for group in table.values() for url in group]
     hosts = {urlsplit(url).hostname for url in urls}
-    assert hosts <= set(_socks_servers.EXIT_SERVICES), sorted(hosts - set(_socks_servers.EXIT_SERVICES))
+    covered = set(_socks_servers.exit_services())
+    assert hosts <= covered, sorted(hosts - covered)
 
 
 def test_the_conftest_fails_every_test_after_which_the_world_was_asked():
