@@ -923,3 +923,105 @@ def test_the_portal_records_the_family_the_host_the_path_and_the_whole_query(run
     _portal_get(LOOP6, running.ports["portal"], services.SUCCESS_PATH + "?ipv6")
     seen = [{k: v for k, v in r.items() if k not in ("seq", "ns")} for r in new_records(running, before) if r["service"] == "portal"]
     assert seen == [{"service": "portal", "family": 6, "host": services.PORTAL_HOST, "path": services.SUCCESS_PATH, "query": "?ipv6", "client": lab.client_of_source(LOOP6)}]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the close of a server that ended by itself
+
+class _GoneProcess:
+    """Stands in for ``psutil.Process`` of a process that ended: it exists when it is asked for, and has ended when its children are read."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def children(self, recursive: bool = False) -> List[Any]:
+        import psutil
+
+        raise psutil.NoSuchProcess(self.pid)
+
+
+def test_a_process_that_ends_while_its_tree_is_collected_is_not_an_error(monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(psutil, "Process", _GoneProcess)
+    lab.kill_tree(1)      # NoSuchProcess raised by ``children`` is the end of the process, not a failure of the lab
+
+
+def test_a_child_that_ends_during_the_collection_does_not_stop_the_kill_of_the_others(monkeypatch):
+    import psutil
+
+    killed: List[str] = []
+
+    class Victim:
+        def __init__(self, name: str, gone: bool) -> None:
+            self.name, self.gone = name, gone
+
+        def kill(self) -> None:
+            if self.gone:
+                raise psutil.NoSuchProcess(1)
+            killed.append(self.name)
+
+    class Tree(_GoneProcess):
+        def children(self, recursive: bool = False) -> List[Any]:
+            return [Victim("ended", True), Victim("child", False)]
+
+        def kill(self) -> None:
+            killed.append("root")
+
+    monkeypatch.setattr(psutil, "Process", Tree)
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: ([], []))
+    lab.kill_tree(1)
+    assert killed == ["child", "root"], "the child that ended raised NoSuchProcess and the next ones must still be killed: %s" % killed
+
+
+def test_kill_tree_kills_a_process_and_the_process_it_started(tmp_path):
+    import psutil
+
+    child = "import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']); print(c.pid, flush=True); c.wait()"
+    process = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
+    try:
+        grandchild = int(process.stdout.readline())
+        assert psutil.pid_exists(grandchild)
+        lab.kill_tree(process.pid)
+        process.wait(DEAD_MAN)
+        assert not psutil.pid_exists(grandchild), "the process the server started must be gone with it"
+    finally:
+        lab.kill_tree(process.pid)
+
+
+def test_a_server_that_exits_before_ready_is_reported_with_its_exit_code_and_the_end_of_its_stderr(tmp_path):
+    script = "import sys; sys.stderr.write('Traceback\\nRuntimeError: cannot bind port 80 on the portal address: held by: System'); sys.exit(3)"
+    server = lab.ServerProcess("portal-test", [sys.executable, "-c", script], tmp_path)
+    with pytest.raises(lab.LabError) as raised:
+        server.start(DEAD_MAN)
+    text = str(raised.value)
+    assert "the portal-test server did not report READY" in text and "(exit 3)" in text, text
+    assert text.endswith("cannot bind port 80 on the portal address: held by: System"), "the message ends with the end of the stderr: %s" % text
+    assert server.process is None and server._stderr is None, "the server is closed once it is reported"
+
+
+def test_a_server_with_nothing_on_its_stderr_says_so(tmp_path):
+    server = lab.ServerProcess("quiet", [sys.executable, "-c", "pass"], tmp_path)
+    with pytest.raises(lab.LabError) as raised:
+        server.start(DEAD_MAN)
+    assert str(raised.value).endswith("its stderr ends: (nothing)"), str(raised.value)
+
+
+def test_the_message_of_a_failed_server_keeps_the_end_of_a_long_stderr(tmp_path):
+    server = lab.ServerProcess("long", [sys.executable, "-c", "import sys; sys.stderr.write('x' * 5000 + 'THE END'); sys.exit(1)"], tmp_path)
+    with pytest.raises(lab.LabError) as raised:
+        server.start(DEAD_MAN)
+    said = str(raised.value).split("its stderr ends: ", 1)[1]
+    assert said.endswith("THE END") and len(said) == lab.STDERR_TAIL, "the tail is the last %d characters: %d" % (lab.STDERR_TAIL, len(said))
+
+
+def test_who_holds_on_windows_lists_the_sockets_of_the_port_and_names_each_process(monkeypatch):
+    import _ports
+
+    table = "  Proto  Local Address          Foreign Address        State           PID\n  TCP    0.0.0.0:80             0.0.0.0:0              LISTENING       4\n  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       9\n"
+    asked: List[Any] = []
+    monkeypatch.setattr(_ports, "SOCKET_LISTS", (["netstat", "-ano"],))
+    monkeypatch.setattr(_ports.sys, "platform", "win32")
+    monkeypatch.setattr(_ports, "process_name", lambda pid: {"4": "System"}[pid])
+    monkeypatch.setattr(_ports.subprocess, "run", lambda command, **kwargs: asked.append(command) or subprocess.CompletedProcess(command, 0, table, ""))
+    said = _ports.who_holds(80)
+    assert asked == [["netstat", "-ano"]] and said == "; held by: TCP    0.0.0.0:80             0.0.0.0:0              LISTENING       4 (System)", said

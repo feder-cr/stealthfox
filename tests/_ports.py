@@ -10,6 +10,7 @@ from __future__ import annotations
 import random
 import socket
 import subprocess
+import sys
 from typing import Any, Callable, List, Tuple
 
 TRIES = 200
@@ -17,14 +18,34 @@ TRIES = 200
 DRAW_FROM = (20000, 32767)
 
 
+#: The commands that list the sockets of the machine, in the order they are tried: ``ss`` or ``netstat -lntup`` on Linux, and on Windows ``netstat -ano`` (its ``-l``, ``-u`` and ``-p`` are other options there, and
+#: the last column of its lines is the process id, which ``who_holds`` names).
+SOCKET_LISTS = ((["netstat", "-ano"],) if sys.platform == "win32" else (["ss", "-H", "-lntup"], ["netstat", "-lntup"]))
+
+
+def process_name(pid: str) -> str:
+    """The name of process ``pid`` (the last column of a Windows ``netstat -ano`` line), or "?" when it cannot be said."""
+    try:
+        import psutil
+    except ImportError:
+        return "?"
+    try:
+        return psutil.Process(int(pid)).name()
+    except (ValueError, psutil.Error):
+        return "?"
+
+
 def who_holds(port: int) -> str:
-    """What the machine says about the sockets of `port` (ss, or netstat), for the message of a picker or a trap that found no number."""
-    for command in (["ss", "-H", "-lntup"], ["netstat", "-lntup"]):
+    """What the machine says about the sockets of `port` (ss, or netstat), for the message of a picker or a trap that found no number; on Windows each line is followed by the name of its process (the System
+    process, id 4, is the kernel's HTTP service)."""
+    for command in SOCKET_LISTS:
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             continue
-        lines = [line for line in done.stdout.splitlines() if (":%d " % port) in line]
+        lines = [line.strip() for line in done.stdout.splitlines() if (":%d " % port) in line]
+        if sys.platform == "win32":
+            lines = ["%s (%s)" % (line, process_name(line.split()[-1])) for line in lines]
         return "; held by: " + (" | ".join(lines) if lines else "nothing listed by %s" % command[0])
     return "; no ss or netstat to say who holds it"
 

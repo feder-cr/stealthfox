@@ -55,6 +55,8 @@ TRAP_SCRIPT = HERE / "_dualstack_trap.py"
 
 #: What a server prints, alone on a line, once its sockets are bound and it is listening: the probe waits for this line, never for a time.
 READY_LINE = "READY"
+#: How many characters of the end of a failed server's stderr go into the message of the error.
+STDERR_TAIL = 1500
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- addresses
@@ -399,14 +401,15 @@ def run(argv: Sequence[str], check: bool = True, timeout: float = 120.0) -> "sub
 
 
 def kill_tree(pid: int) -> None:
-    """The process and everything below it, killed; nothing if it is gone already."""
+    """The process and everything below it, killed; nothing if it is gone already, and a process that ends while the tree is being collected is not an error: a server of the lab that exits at
+    once (the case this is called for) is exactly the one that may be gone before ``children`` reads it, and the error to report is its own, not that of the race."""
     import psutil
 
     try:
         root = psutil.Process(pid)
+        victims = root.children(recursive=True) + [root]
     except psutil.Error:
         return
-    victims = root.children(recursive=True) + [root]
     for victim in victims:
         try:
             victim.kill()
@@ -448,12 +451,32 @@ class ServerProcess:
 
     def start(self, seconds: float = 60.0) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._stderr = open(self.folder / ("%s.stderr.txt" % self.name), "w", encoding="utf-8")
+        self._stderr = open(self.stderr_path, "w", encoding="utf-8")
         self.process = subprocess.Popen(self.argv, stdout=subprocess.PIPE, stderr=self._stderr, text=True)
         if not wait_for_line(self.process, READY_LINE, seconds):
-            code = self.process.poll()
+            code = self._exit_code()
             self.stop()
-            raise LabError("the %s server did not report %s (exit %r): %s" % (self.name, READY_LINE, code, (self.folder / ("%s.stderr.txt" % self.name)).read_text(encoding="utf-8")[-600:]))
+            raise LabError(self.failure(code))
+
+    def _exit_code(self, seconds: float = 10.0) -> Optional[int]:
+        """The exit code of a server whose output ended (the process may be a moment from being reaped), None if it still runs after ``seconds`` (a bound, never a pace)."""
+        assert self.process is not None
+        try:
+            return self.process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            return None
+
+    @property
+    def stderr_path(self) -> Path:
+        return self.folder / ("%s.stderr.txt" % self.name)
+
+    def failure(self, code: Optional[int]) -> str:
+        """What a server that did not report ``READY`` says: its exit code and the end of its stderr (read once the server is closed, so every byte it wrote is there)."""
+        try:
+            said = self.stderr_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as failure:
+            said = "(its stderr cannot be read: %s)" % failure
+        return "the %s server did not report %s (exit %r), its stderr ends: %s" % (self.name, READY_LINE, code, said[-STDERR_TAIL:] if said else "(nothing)")
 
     @property
     def pid(self) -> int:
