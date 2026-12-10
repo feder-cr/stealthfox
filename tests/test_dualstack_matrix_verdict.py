@@ -960,6 +960,35 @@ def test_a_cell_that_did_not_launch_is_one_difference_and_its_declared_ones_are_
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the strict relay, the preconnect, the HTTP/2 proxy, the calibration
 
+def test_the_socks5_relay_that_carries_a_family_the_exit_lacks_expects_no_udp_and_is_read_against_the_udp_filtering_network():
+    """The core's rule: the relay is coherent only when it carries every family the exit has and none the exit lacks. ``extra`` carries IPv4 and IPv6 whatever the policy: behind an exit with only
+    IPv4 it is the incoherent relay, the families are those of cli4 and what travels over UDP is read against the network that filters UDP (cli46u), as for a road without UDP."""
+    cell = m.cell_by_id("proxy-socks5-extra-v4")
+    assert cell.road.udp == proxies.UDP_EXTRA and cell.road.policy == proxies.V4 and cell.road.name == "socks5-extra-v4" and cell.expect_v6 is False
+    assert (cell.ref_family, cell.ref_udp) == (m.Reference("cli4", "standard"), m.Reference("cli46u", "standard")) and cell.workload == "standard"
+    assert cell.udp_reference == m.Reference("cli46u", "standard")
+    assert cell.checks == ("declaration", "atyp", "doh")
+    assert m.quic_road(cell.udp_reference) is False and m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb")["quic_road"] is False
+    config = [c for c in m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("c", "k")) if c["name"] == "socks5-extra-v4"]
+    assert len(config) == 1 and config[0]["policy"] == "v4" and proxies.ProxyConfig.from_dict(config[0]).udp == proxies.UDP_EXTRA
+
+
+@pytest.mark.parametrize("policy, expected", [
+    ("v4", (m.Reference("cli4", "standard"), m.Reference("cli46u", "standard"))),
+    ("v6", (m.Reference("cli6", "standard"), m.Reference("cli46u", "standard"))),
+    ("v6first", (m.Reference("cli46", "standard"), None)),
+    ("v4first", (m.Reference("cli46", "standard"), None)),
+])
+def test_the_relay_that_carries_both_families_is_coherent_only_where_the_exit_has_both(policy, expected):
+    assert m.road_references(m.road("socks5", policy, "extra")) == expected
+
+
+@pytest.mark.parametrize("udp", ["both", "strict"])
+@pytest.mark.parametrize("policy, family", [("v4", "cli4"), ("v6", "cli6"), ("v6first", "cli46"), ("v4first", "cli46")])
+def test_the_relay_of_both_and_strict_carries_the_families_of_the_exit_so_udp_is_expected_whatever_the_policy(udp, policy, family):
+    assert m.road_references(m.road("socks5", policy, udp)) == (m.Reference(family, "standard"), None)
+
+
 def test_the_strict_socks5_relay_is_read_like_socks5_both_and_its_ice_must_succeed_on_the_published_engine():
     cell = m.cell_by_id("proxy-socks5-strict-v4")
     assert cell.road.udp == proxies.UDP_STRICT and cell.road.name == "socks5-strict-v4" and cell.expect_v6 is False

@@ -248,7 +248,9 @@ def road_references(r: Road) -> Tuple[Reference, Optional[Reference]]:
         family = Reference("cli4", "standard")
     else:
         family = Reference(FAMILY_NET[r.policy], "standard")
-    if r.kind == proxies.SOCKS5 and r.udp in (proxies.UDP_BOTH, proxies.UDP_STRICT):
+    if r.kind == proxies.SOCKS5 and r.udp in (proxies.UDP_BOTH, proxies.UDP_STRICT):      # they carry the families of the exit policy: the same families as the exit
+        return family, None
+    if r.kind == proxies.SOCKS5 and r.udp == proxies.UDP_EXTRA and r.policy in (proxies.V6FIRST, proxies.V4FIRST):      # extra carries both: coherent only where the exit has both
         return family, None
     if r.kind == proxies.SOCKS5 and r.udp == proxies.UDP_V4 and r.policy == proxies.V4:
         return family, None
@@ -300,6 +302,8 @@ HOME_HTTP_V4 = road(proxies.HTTP, proxies.V4, where=WHERE_CTX)
 STRICT_ROAD = road(proxies.SOCKS5, proxies.V4, proxies.UDP_STRICT)
 H2_ROAD = road(proxies.HTTPS, proxies.V6FIRST, h2=True)
 PLAIN_ROAD = road(proxies.HTTP, proxies.V4FIRST)
+#: A SOCKS5 relay that carries IPv6 although the exit has only IPv4 (the core's rule: coherent only when the relay carries none of the families the exit lacks): no UDP is expected.
+EXTRA_ROAD = road(proxies.SOCKS5, proxies.V4, proxies.UDP_EXTRA)
 NO_UDP_V6_ROAD = road(proxies.SOCKS5, proxies.V6FIRST, proxies.UDP_NONE)
 
 
@@ -354,6 +358,8 @@ def _extra_cells() -> List[Cell]:
              executor=EXECUTOR_PLAIN),
         Cell("proxy-socks5-strict-v4", "strict", "clipx", road=STRICT_ROAD, ref_family=road_references(STRICT_ROAD)[0], prefs=_ours_proxy_prefs(), expect_v6=False,
              checks=("declaration", "atyp", "doh")),
+        Cell("proxy-socks5-extra-v4", "extra", "clipx", road=EXTRA_ROAD, ref_family=road_references(EXTRA_ROAD)[0], ref_udp=road_references(EXTRA_ROAD)[1], prefs=_ours_proxy_prefs(),
+             expect_v6=False, checks=("declaration", "atyp", "doh")),
         Cell("preconnect-http-proxy", "preconnect", "clipx", road=PLAIN_ROAD, workload="preconnect", prefs=_ours_proxy_prefs(),
              ref_family=Reference("cli46", "preconnect", executor=EXECUTOR_PRECONNECT), checks=("preconnect", "connect-target"), executor=EXECUTOR_PRECONNECT),
     ]
