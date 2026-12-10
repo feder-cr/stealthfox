@@ -18,6 +18,9 @@ and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the ro
 ``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``. An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
 address, a page cannot tell and neither does this). A value that was not measured is a failure, never an agreement.
 
+THE VISITS. A destination gets the extra visits that look for HTTP/3 (``H3_VISITS``, and one QUIC wait after the first visit) only where UDP reaches the site (``quic_road``: the network of the UDP reference carries UDP and has
+no proxy road). On cli46u and behind a proxy without a UDP relay HTTP/3 cannot arrive and ``tcp.<dest>`` reads the first visit, so a case there visits each destination once (``extra_visits``).
+
 THE KNOWN DIFFERENCES (``tests/gates/dualstack_known_differences.json``): one entry per difference, ``cell``, ``signature`` (the text ``judge`` recomputes from the records), ``why``, ``closes``. A difference no entry declares
 is red; an entry whose difference is no longer seen is red; the file may only shorten against ``origin/main`` (``known_problems``).
 """
@@ -56,7 +59,8 @@ MAIN_REF = "origin/main"
 UNMEASURED = cells.UNMEASURED
 ABSENT = "absent"
 FAMILY, UDP = "family", "udp"
-#: The visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time).
+#: The visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time). Only a case on a network that carries UDP to the site gets them (``extra_visits``): elsewhere
+#: HTTP/3 cannot arrive (cli46u drops every datagram, a proxy without a UDP relay has no direct road) and ``tcp.<dest>`` reads the first visit, so no visit after the first can change a column.
 H3_VISITS = 3
 SEED = cells.DEFAULT_SEED
 #: Where a proxy is hosted: ``px`` (the namespace of the proxies, the road of ``clipx``) and ``pxa`` (the proxies of context A: reached from the dual-stack home over its extended LAN, leaving by an exit of their own).
@@ -438,16 +442,22 @@ START_VISITS = 4
 EXECUTOR_VISITS = {EXECUTOR_PLAIN: 1, EXECUTOR_PRECONNECT: 2}
 
 
-def run_visits(workload: str, executor: str = EXECUTOR_CELLS, contexts: Sequence[Context] = ()) -> int:
-    """The most visits one run of a browser makes: the destinations of its workload (and of its contexts) times ``1 + h3_visits`` (the extra visits only happen while the answer is not HTTP/3)."""
-    spec = WORKLOADS[workload]
-    listed = len(spec["destinations"]) + sum(len(c.destinations) for c in contexts)
-    return listed * (1 + spec["h3_visits"]) + EXECUTOR_VISITS.get(executor, 0)
+def extra_visits(workload: str, udp: Optional[Reference]) -> int:
+    """The visits MORE than the first one each destination of a case may get: the ``h3_visits`` of its workload where UDP reaches the site (``quic_road`` of ``udp``: the UDP reference of a cell, or the
+    retail run itself), 0 elsewhere. The one place that says it: the case files and the cost of a part read it."""
+    return WORKLOADS[workload]["h3_visits"] if quic_road(udp) else 0
+
+
+def run_visits(workload: str, udp: Optional[Reference], executor: str = EXECUTOR_CELLS, contexts: Sequence[Context] = ()) -> int:
+    """The most visits one run of a browser makes: the destinations of its workload (and of its contexts) times ``1 + extra_visits`` (the extra visits only happen while the answer is not HTTP/3)."""
+    listed = len(WORKLOADS[workload]["destinations"]) + sum(len(c.destinations) for c in contexts)
+    return listed * (1 + extra_visits(workload, udp)) + EXECUTOR_VISITS.get(executor, 0)
 
 
 def diagnosis_runs() -> List[int]:
     """The visits of each browser run of the diagnoses (``DIAGNOSTICS``: retail; ``PROXY_DIAGNOSES``: ours and retail each)."""
-    return [run_visits(r.workload, r.executor) for r in DIAGNOSTICS] + [run_visits(d.workload) for d in PROXY_DIAGNOSES for _ in range(2)]
+    return ([run_visits(r.workload, r, r.executor) for r in DIAGNOSTICS]
+            + [run_visits(d.workload, udp, d.cell.executor) for d in PROXY_DIAGNOSES for udp in (d.cell.udp_reference, d.reference)])
 
 
 @dataclass(frozen=True)
@@ -461,7 +471,8 @@ class PartPlan:
     @property
     def runs(self) -> List[int]:
         """The visits of each browser run of the part: ours for each cell, retail for each reference, the diagnoses."""
-        return ([run_visits(c.workload, c.executor, c.contexts) for c in self.cells] + [run_visits(r.workload, r.executor) for r in self.references] + (diagnosis_runs() if self.diagnostics else []))
+        return ([run_visits(c.workload, c.udp_reference, c.executor, c.contexts) for c in self.cells] + [run_visits(r.workload, r, r.executor) for r in self.references]
+                + (diagnosis_runs() if self.diagnostics else []))
 
     @property
     def browser_runs(self) -> int:
@@ -595,17 +606,17 @@ def _road_json(r: Optional[Road], ports: Ports) -> Dict[str, Any]:
     return {"kind": r.kind, "host": host, "port": port}
 
 
-def _body(name: str, workload: str, ports: Ports) -> Dict[str, Any]:
+def _body(name: str, workload: str, ports: Ports, udp: Optional[Reference]) -> Dict[str, Any]:
     spec = WORKLOADS[workload]
-    case: Dict[str, Any] = {"name": name, "destinations": list(spec["destinations"]), "site_port": ports.site, "hint_port": ports.hint, "h3_visits": spec["h3_visits"], "session": spec["session"]}
+    case: Dict[str, Any] = {"name": name, "destinations": list(spec["destinations"]), "site_port": ports.site, "hint_port": ports.hint, "h3_visits": extra_visits(workload, udp), "session": spec["session"]}
     if spec["webrtc"] is not None:
         case["webrtc"] = {"permission": spec["webrtc"]["permission"], "stun": list(spec["webrtc"]["stun"]), "stun_port": ports.stun}
     return case
 
 
 def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_log: Optional[str] = None) -> Dict[str, Any]:
-    """The case file of ours for ``cell``: the workload, whether UDP reaches the site (``quic_road`` of its UDP reference), the road, the contexts, the prefs (the DoH provider of the lab where a proxy is used), the declaration, the authority of the lab and its GeoIP database."""
-    case = _body(cell.id, cell.workload, ports)
+    """The case file of ours for ``cell``: the workload, whether UDP reaches the site (``quic_road`` of its UDP reference) and with it the extra visits (``extra_visits``), the road, the contexts, the prefs (the DoH provider of the lab where a proxy is used), the declaration, the authority of the lab and its GeoIP database."""
+    case = _body(cell.id, cell.workload, ports, cell.udp_reference)
     case["quic_road"] = quic_road(cell.udp_reference)
     case["road"] = _road_json(cell.road, ports)
     if cell.contexts:
@@ -622,7 +633,7 @@ def build_case(cell: Cell, ports: Ports, ca_bundle: str, geoip_mmdb: str, site_l
 
 def build_reference_case(ref: Reference, ports: Ports, ca_bundle: str, site_log: Optional[str] = None) -> Dict[str, Any]:
     """The case file of the retail run of ``ref``: whether UDP reaches the site (``quic_road``), no declaration, no contexts, the same prefs ours was given where the cell says so, and the authority of the lab (the executor imports it into the retail profile)."""
-    case = _body("retail-" + ref.id, ref.workload, ports)
+    case = _body("retail-" + ref.id, ref.workload, ports, ref)
     case["quic_road"] = quic_road(ref)
     case["road"] = _road_json(ref.road, ports)
     if ref.prefs:

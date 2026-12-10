@@ -222,9 +222,10 @@ def test_the_division_does_not_depend_on_the_hash_seed_of_the_process(platform):
 
 def test_the_cost_of_a_part_is_a_count_of_visits_and_of_starts_of_a_browser():
     assert m.START_VISITS == 4
-    standard = m.run_visits("standard")
-    assert standard == (len(lab.DESTINATIONS) + 1) * (1 + m.H3_VISITS), "each destination: the first visit and the extra ones while it is not HTTP/3"
-    assert m.run_visits("contexts", m.EXECUTOR_CELLS, m.cell_by_id("context-a").contexts) == 2 and m.run_visits("plain", m.EXECUTOR_PLAIN) == 1 and m.run_visits("preconnect", m.EXECUTOR_PRECONNECT) == 2
+    with_udp, without_udp = m.Reference("cli46", "standard"), m.Reference("cli46u", "standard")
+    assert m.run_visits("standard", with_udp) == (len(lab.DESTINATIONS) + 1) * (1 + m.H3_VISITS), "each destination: the first visit and the extra ones while it is not HTTP/3"
+    assert m.run_visits("standard", without_udp) == len(lab.DESTINATIONS) + 1 and m.run_visits("standard", None) == len(lab.DESTINATIONS) + 1, "no UDP to the site: one visit each"
+    assert m.run_visits("contexts", None, m.EXECUTOR_CELLS, m.cell_by_id("context-a").contexts) == 2 and m.run_visits("plain", None, m.EXECUTOR_PLAIN) == 1 and m.run_visits("preconnect", None, m.EXECUTOR_PRECONNECT) == 2
     cell = Cell_("only", ref=m.Reference("cli46", "dual-only"))
     part = m.PartPlan(1, (cell,), (cell.ref_family,))
     assert (part.browser_runs, part.visits, part.cost) == (2, 2, 2 + 2 * m.START_VISITS), "one run of ours and one of retail, one visit each"
@@ -286,6 +287,40 @@ def test_the_case_of_each_reference_says_whether_udp_reaches_the_site(ref):
     case = m.build_reference_case(ref, fake_ports(), "lab-trust.pem")
     assert case["quic_road"] is (ref.net in m.UDP_NETWORKS and ref.road is None)
     assert cells.parse_case(case, "retail")["quic_road"] is case["quic_road"]
+
+
+def planned_visits(case: Dict[str, Any]) -> int:
+    """The visits a case file asks for, read from the file: each destination of it (and of its contexts) once, and ``h3_visits`` more."""
+    listed = len(case["destinations"]) + sum(len(c["destinations"]) for c in case.get("contexts", []))
+    return listed * (1 + case["h3_visits"])
+
+
+@pytest.mark.parametrize("cell", m.cells_catalogue(), ids=IDS)
+def test_a_cell_gets_the_extra_visits_of_its_workload_only_where_udp_reaches_the_site(cell):
+    udp = cell.ref_udp if cell.ref_udp is not None else cell.ref_family
+    case = m.build_case(cell, fake_ports(), "ca.pem", "geoip.mmdb")
+    reaches = udp is not None and udp.net in m.UDP_NETWORKS and udp.road is None
+    assert case["h3_visits"] == (m.WORKLOADS[cell.workload]["h3_visits"] if reaches else 0)
+    assert m.run_visits(cell.workload, cell.udp_reference, cell.executor, cell.contexts) == planned_visits(case) + m.EXECUTOR_VISITS.get(cell.executor, 0), "the plan counts the visits the case makes"
+
+
+@pytest.mark.parametrize("ref", m.references_of(list(m.cells_catalogue())) + [d.reference for d in m.PROXY_DIAGNOSES], ids=lambda r: r.id)
+def test_a_reference_gets_the_extra_visits_of_its_workload_only_where_udp_reaches_the_site(ref):
+    case = m.build_reference_case(ref, fake_ports(), "lab-trust.pem")
+    reaches = ref.net in m.UDP_NETWORKS and ref.road is None
+    assert case["h3_visits"] == (m.WORKLOADS[ref.workload]["h3_visits"] if reaches else 0)
+    assert m.run_visits(ref.workload, ref, ref.executor) == planned_visits(case) + m.EXECUTOR_VISITS.get(ref.executor, 0)
+
+
+def test_the_cost_of_a_part_counts_the_visits_of_the_cases_it_makes():
+    """A part's visits are the sum, over its cells, its references and the diagnoses, of the visits the case files of those runs ask for."""
+    for part in m.plan_parts(m.cells_catalogue(), 5, "linux"):
+        want = [planned_visits(m.build_case(c, fake_ports(), "ca.pem", "g.mmdb")) + m.EXECUTOR_VISITS.get(c.executor, 0) for c in part.cells]
+        want += [planned_visits(m.build_reference_case(r, fake_ports(), "t.pem")) + m.EXECUTOR_VISITS.get(r.executor, 0) for r in part.references]
+        if part.diagnostics:
+            want += [planned_visits(m.build_reference_case(r, fake_ports(), "t.pem")) for r in m.DIAGNOSTICS]
+            want += [planned_visits(case) for d in m.PROXY_DIAGNOSES for case in (m.build_case(d.cell, fake_ports(), "ca.pem", "g.mmdb"), m.build_reference_case(d.reference, fake_ports(), "t.pem"))]
+        assert part.runs == want
 
 
 @pytest.mark.parametrize("cell_id, wait", [
