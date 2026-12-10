@@ -101,11 +101,20 @@ _MAGIC = b"\x21\x12\xa4\x42"
 #  them refuses the question itself (``asks_the_world``), which records it and makes the test fail (``nobody_asked_the_world``), so that a
 #  proxy that forgot to declare is a red with its name and not a flaky green.
 # ----------------------------------------------------------------------------------------------------------------
-#: The hosts of the services of the core that tell a caller its address (``invisible_core._geo._NAME_ECHOES``, asked by name, and
-#: ``_LITERAL_ECHOES``, asked by address through a SOCKS proxy; ``tests/test_a_launch_asks_nobody_on_the_internet_where_it_leaves_from.py`` checks that
-#: this list covers them).
+def _literal_echo_hosts() -> Tuple[str, ...]:
+    """The hosts of the echoes the core asks BY ADDRESS (``invisible_core._geo._LITERAL_ECHOES``), read from the core: the tests keep no copy of an address of a service."""
+    from urllib.parse import urlsplit
+
+    from invisible_core import _geo
+
+    return tuple(urlsplit(url).hostname for urls in _geo._LITERAL_ECHOES.values() for url in urls)
+
+
+#: The hosts of the services of the core that tell a caller its address: the names of ``invisible_core._geo._NAME_ECHOES`` (written here, and
+#: ``tests/test_a_launch_asks_nobody_on_the_internet_where_it_leaves_from.py`` checks that this list covers them) and the addresses of ``_LITERAL_ECHOES``
+#: (read from the core, :func:`_literal_echo_hosts`).
 EXIT_SERVICES = ("api64.ipify.org", "api.ipify.org", "api6.ipify.org", "icanhazip.com", "ipv4.icanhazip.com", "ipv6.icanhazip.com",
-                 "checkip.amazonaws.com", "ifconfig.me", "1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
+                 "checkip.amazonaws.com", "ifconfig.me") + _literal_echo_hosts()
 
 #: ``host:port`` of a proxy of the tests that relays CONNECTs -> the exit it declares. Filled by the proxies themselves.
 _DECLARED_EXITS: Dict[str, str] = {}

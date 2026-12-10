@@ -326,7 +326,8 @@ def test_a_declared_exit_is_answered_without_asking_anyone_and_is_forgotten_with
 
 
 def test_the_services_a_proxy_refuses_are_the_services_of_the_core():
-    """The list the proxies refuse (``_socks_servers.EXIT_SERVICES``) covers every host the core asks: a service added to the core without it is red here."""
+    """The list the proxies refuse (``_socks_servers.EXIT_SERVICES``) covers every host the core asks: a name added to the core without it is red here (the
+    addresses of the echoes by literal are read from the core into the list, so they are covered by construction)."""
     from urllib.parse import urlsplit
 
     import _socks_servers

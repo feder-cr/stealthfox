@@ -15,7 +15,7 @@ This module is that declaration, made once per session by the autouse fixture of
   the lab (``scripts/ci_lab_geoip.py``: one record for every public address that is not one of its six exits) maps to New York, en-US. The same session
   as before on every runner, whatever its address and whatever its network;
 * the question WITH a proxy is answered by the proxy of the lab it goes through, never by a service of the internet. The product asks it HTTPS
-  (``https://api64.ipify.org`` through the proxy by name, or ``https://1.1.1.1`` by literal through a SOCKS proxy), and no proxy of the tests can answer a TLS request as the service: a proxy that FORWARDS for real
+  (``https://api64.ipify.org`` through the proxy by name, or by address through a SOCKS proxy, ``_geo._LITERAL_ECHOES``), and no proxy of the tests can answer a TLS request as the service: a proxy that FORWARDS for real
   (``Socks5TcpOnly``, the gateway of ``tests/_socks_servers.py``, the SOCKS5 server of ``test_proxy_socks_auth_e2e.py``) carried it to the
   internet, and the launch was told the address of whatever machine ran the test, which on a GitHub runner changed (NAT) in the middle of a session:
   ``ProxyEgressDrifted``. Such a proxy DECLARES its exit (``_socks_servers.declare_exit``) and this module answers with it, with no request at all;

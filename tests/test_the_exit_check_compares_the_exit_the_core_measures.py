@@ -22,6 +22,7 @@ import asyncio
 
 import pytest
 
+from _ipv6_documentation import V6_EXIT, V6_EXIT_SAME_NET, V6_OTHER_EXIT, V6_OTHER_PREFIX, V6_PREFIX
 from _lab_egress import an_exit
 from invisible_core import _udp_exit
 from invisible_core._exit import Exit
@@ -33,7 +34,7 @@ pytestmark = pytest.mark.unit
 
 PROXY = {"server": "socks5://127.0.0.1:1"}
 A4, B4 = "203.0.113.7", "198.51.100.9"
-A6, A6_SAME_NET, A6_OTHER_NET = "3fff:0:1:2::abcd", "3fff:0:1:2:9876:5432:10fe:dcba", "3fff:0:1:3::abcd"
+A6, A6_SAME_NET, A6_OTHER_NET = V6_EXIT, V6_EXIT_SAME_NET, V6_OTHER_EXIT
 REGGE, DERIVATA, NON_MISURABILE = _session.USCITA_REGGE, _session.USCITA_DERIVATA, _session.USCITA_NON_MISURABILE
 
 
@@ -74,14 +75,14 @@ def test_a_different_ipv6_prefix_is_a_drift(monkeypatch):
     launched, now = _dual(seen=A4, v6=A6), _dual(seen=A4, v6=A6_OTHER_NET)
     assert _check(monkeypatch, launched, now) == DERIVATA
     assert _session.exit_changes(launched, now) == [
-        "the IPv6 prefix of the exit was 3fff:0:1:2::/64 at launch and is now 3fff:0:1:3::/64"], "only the /64 changed, and the message says so"
+        "the IPv6 prefix of the exit was %s at launch and is now %s" % (V6_PREFIX, V6_OTHER_PREFIX)], "only the /64 changed, and the message says so"
 
 
 def test_an_exit_that_gained_a_family_is_a_drift(monkeypatch):
     """The declared network said v6=1 or v6=0 and the exit now has the other way round: the page would see two networks."""
     assert _check(monkeypatch, _dual(seen=A4, v6=None), _dual(seen=A4, v6=A6)) == DERIVATA
     assert _session.exit_changes(_dual(seen=A4, v6=None), _dual(seen=A4, v6=A6)) == [
-        "the IPv6 prefix of the exit was absent at launch and is now 3fff:0:1:2::/64"]
+        "the IPv6 prefix of the exit was absent at launch and is now %s" % V6_PREFIX]
     assert _check(monkeypatch, _dual(seen=A4, v4=None), _dual(seen=A4, v4=B4)) == DERIVATA, "an IPv4 exit that the launch did not have"
 
 
@@ -93,7 +94,7 @@ def _said(launched, now):
 
 @pytest.mark.parametrize("launched, now, gap", [
     (_dual(seen=A4), _dual(seen=A4, v4=None), "the IPv4 exit was %s at launch and was not measured now" % A4),
-    (_dual(seen=A4), _dual(seen=A4, v6=None), "the IPv6 prefix of the exit was 3fff:0:1:2::/64 at launch and was not measured now"),
+    (_dual(seen=A4), _dual(seen=A4, v6=None), "the IPv6 prefix of the exit was %s at launch and was not measured now" % V6_PREFIX),
 ], ids=["ipv4-missing", "ipv6-missing"])
 def test_a_family_the_launch_had_and_the_remeasurement_did_not_see_is_not_measurable_and_no_drift(monkeypatch, launched, now, gap):
     """One silent echo is the network and not another exit: nothing measured differs, so the session is neither refused as drifted nor said to hold."""
@@ -221,7 +222,7 @@ def _drift(cls, launched, now, monkeypatch):
 @pytest.mark.parametrize("cls", [InvisiblePlaywright, AsyncInvisiblePlaywright])
 @pytest.mark.parametrize("launched, now, said", [
     (_dual(seen=A4), _dual(seen=A4, v4=B4), "IPv4 exit was %s at launch and is now %s" % (A4, B4)),
-    (_dual(seen=A4, v6=A6), _dual(seen=A4, v6=A6_OTHER_NET), "IPv6 prefix of the exit was 3fff:0:1:2::/64 at launch and is now 3fff:0:1:3::/64"),
+    (_dual(seen=A4, v6=A6), _dual(seen=A4, v6=A6_OTHER_NET), "IPv6 prefix of the exit was %s at launch and is now %s" % (V6_PREFIX, V6_OTHER_PREFIX)),
     (_dual(seen=A4), _dual(seen=B4), "address a site sees was %s at launch and is now %s" % (A4, B4)),
 ], ids=["ipv4-exit", "ipv6-prefix", "address-seen"])
 def test_a_drift_raises_and_the_message_says_which_one_changed(monkeypatch, cls, launched, now, said):

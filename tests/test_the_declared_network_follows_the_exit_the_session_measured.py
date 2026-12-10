@@ -22,6 +22,7 @@ import pathlib
 
 import pytest
 
+from _ipv6_documentation import V6_EXIT, V6_PREFIX
 from _lab_egress import an_exit
 from invisible_core import SessionGeo, decide_session_locale
 from invisible_playwright import _session
@@ -34,9 +35,6 @@ pytestmark = pytest.mark.unit
 
 NETWORK = "STEALTHFOX_WEBRTC_NETWORK"
 SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "invisible_playwright"
-#: An IPv6 exit and its /64, in the form the engine reads (the documentation prefix 3fff::/20).
-V6_EXIT = "3fff:0:1:2::abcd"
-V6_PREFIX = "3fff:0:1:2::/64"
 SESSIONS = [InvisiblePlaywright, AsyncInvisiblePlaywright]
 
 
