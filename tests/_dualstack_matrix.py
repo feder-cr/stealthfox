@@ -739,6 +739,17 @@ def _h3_reading(rows: Sequence[Dict[str, Any]]) -> str:
     return "h3/%s" % quic[0].get("family") if quic else "no-h3"
 
 
+def h3_where_reached(udp_ref: Dict[str, str], family_ref: Dict[str, str]) -> Dict[str, str]:
+    """The ``h3.<dest>`` columns of the reference of the UDP, read by one rule with the ones of ours (``_h3_reading``: a destination with no ok visit is ``n/a``): the reference of the UDP is another network
+    than the reference of the families, so it can reach a destination the road of the cell cannot (a proxy whose exit has only IPv6, an IPv4 literal). A destination the family reference did not reach
+    is ``n/a`` in the UDP reference too: nothing about HTTP/3 can be said of a destination no side reached."""
+    out = dict(udp_ref)
+    for column in udp_ref:
+        if column.startswith("h3.") and not column.startswith("h3.sync.") and family_ref.get("tcp." + column[3:]) == "error":
+            out[column] = "n/a"
+    return out
+
+
 def _sync_reading(rows: Sequence[Dict[str, Any]]) -> str:
     """Whether TCP and QUIC used one family: ``same``, ``tcp=<f>,quic=<f>``, ``no-h3`` (nothing came over QUIC), or unmeasured."""
     if not rows or _tcp_reading(rows) == UNMEASURED:
@@ -1199,6 +1210,7 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
         mine = readings(ours.record, dests=dests, sync=cell.sync)
         family_ref = readings(family_run.record, dests=dests, sync=cell.sync)
         udp_ref = readings(udp_run.record, dests=dests, sync=cell.sync)
+        udp_ref = h3_where_reached(udp_ref, family_ref)
         for ctx in cell.contexts:
             prefix = "ctx:%s/" % ctx.name
             mine.update(readings(ours.record, ctx.name, ctx.destinations, prefix, kinds=("tcp",), webrtc=False))

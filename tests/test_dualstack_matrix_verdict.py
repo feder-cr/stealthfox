@@ -674,6 +674,29 @@ def test_a_cell_with_a_reference_of_the_udp_reads_its_columns_against_it():
     assert skipped.reference_problems == [] and [d for d in skipped.differences if d.column.startswith("h3.")] == []
 
 
+def test_a_destination_no_side_reached_reads_n_a_for_http3_on_both_sides():
+    """proxy-http-v6: lit4 and v4only are unreachable behind an exit with only IPv6, for ours and for the retail of the families (cli6); the reference of the UDP is a network that reaches them over TCP and
+    has no HTTP/3 (cli46u), and its ``no-h3`` was compared with the ``n/a`` of ours."""
+    cell = m.cell_by_id("proxy-http-v6")
+    assert cell.ref_family.net == "cli6" and cell.udp_reference.net == "cli46u"
+    unreached = {"lit4": "error", "v4only": "error"}
+    ours = standard_record(**unreached)
+    refs = {"cli6/standard": run(standard_record(**unreached)), "cli46u/standard": run(standard_record())}
+    differences = m.judge_cell(cell, run(ours, declared(1)), refs, fake_ports(), lambda a: None).differences
+    assert [d.signature for d in differences if d.column in ("tcp.lit4", "h3.lit4", "tcp.v4only", "h3.v4only")] == []
+    # a destination the families reference reached keeps its UDP reading: ours that did not reach it differs in both columns
+    reached = {"cli6/standard": run(standard_record()), "cli46u/standard": run(standard_record())}
+    differences = m.judge_cell(cell, run(ours, declared(1)), reached, fake_ports(), lambda a: None).differences
+    assert sorted(d.signature for d in differences if d.column.endswith(".lit4")) == ["h3.lit4 ours=n/a retail=no-h3", "tcp.lit4 ours=error retail=ok/4/h2"]
+
+
+def test_the_h3_of_the_udp_reference_is_n_a_only_where_the_families_reference_did_not_reach_the_destination():
+    udp = {"h3.lit4": "no-h3", "h3.dual": "h3/6", "h3.sync.dual": "same", "tcp.lit4": "ok/4/h2"}
+    family = {"tcp.lit4": "error", "tcp.dual": "ok/6/h2"}
+    assert m.h3_where_reached(udp, family) == {"h3.lit4": "n/a", "h3.dual": "h3/6", "h3.sync.dual": "same", "tcp.lit4": "ok/4/h2"}
+    assert udp["h3.lit4"] == "no-h3", "the readings of the run are not changed"
+
+
 def test_the_context_b_stays_on_ipv4_while_retail_reads_ipv6():
     cell = m.cell_by_id("context-b")
     ours = record([visit("dual", 4, context="dual")])
