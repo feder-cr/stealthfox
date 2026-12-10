@@ -14,8 +14,8 @@ THE CASE (a JSON object; ``parse_case`` is the one place that reads it and refus
 
 * ``name``; ``road``: ``{"kind": "direct"}`` or ``{"kind": "http"|"https"|"socks5"|"socks4", "host", "port", "user"?, "password"?}``;
 * ``destinations``: some of ``dual``, ``v6only``, ``v4only``, ``lit6``, ``lit4`` (``https://<host>:<site_port>/family``) and ``h3hint`` (``https://h3hint.test/family`` at ``hint_port``, no port in the address
-  when it is 443); ``h3_visits``: how many visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time); the visit n asks ``?v=n``;
-  ``quic_road``: whether the network of the case carries UDP to the site (the matrix computes it, ``_dualstack_matrix.quic_road``); only then does the first visit of a destination wait for the QUIC connection of the Alt-Svc;
+  when it is 443); ``h3_visits``: how many visits MORE than the first one a destination may get while the answer is not HTTP/3 (a count, never a time); the visit n asks ``?v=n``, and the log of the sites records that query of each request: it binds a request over QUIC to its visit;
+  ``quic_road``: whether the network of the case carries UDP to the site (the matrix computes it, ``_dualstack_matrix.quic_road``); only then (and with ``h3_visits`` > 0) are the visits of a destination repeated until the log of the sites records a request of the page over QUIC, with one more visit to confirm, whatever the number of visits (``visit_until_quic``);
 * ``webrtc``: null or ``{"permission": bool, "stun": ["name", "lit4", "lit6"], "stun_port": N}``; ``session``: read the zone and the language; ``prefs``: prefs set in BOTH browsers (the retail's profile,
   the ``extra_prefs`` of ours) and recorded in the output; ``declaration``: a value of ``STEALTHFOX_WEBRTC_NETWORK`` for the launch of ours; ``contexts``: more contexts of ours, each with a road of
   its own and its destinations; ``ca_bundle`` and ``geoip_mmdb``: put in the environment of the process of the core (``REQUESTS_CA_BUNDLE``, ``STEALTHFOX_GEOIP_MMDB``); ``seed``: the seed of ours.
@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -75,18 +76,30 @@ RETAIL_CAPABILITIES = {TLS_RETAIL: True}
 GOTO_MS = 60000
 WEBRTC_DEADLINE_S = 90.0
 SETTLE_DEADLINE_S = 30.0
-#: The deadline of the wait for the QUIC connection that an Alt-Svc makes the browser open in the background: the event is a record of the site in the log of the lab, the deadline only ends a hang.
+#: The deadline of the repeated visits that look for the use of QUIC after an Alt-Svc: the event is a request over QUIC in the log of the lab, the deadline only ends a hang.
 QUIC_DEADLINE_S = 30.0
 PAUSE_MS = 200
 #: The query of the document the WebRTC read runs on: the visit number 0, never a visit of the output.
 WEBRTC_VISIT = 0
 
-#: The prefs that give a page the microphone without a prompt and make the devices fake ones: the same in both browsers when the case asks for the permission.
-MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.streams.fake": True}
+#: The prefs that give a page the microphone without a prompt and make the devices fake ones: the same in both browsers when the case asks for the permission. Firefox 159 hides the host addresses
+#: behind mDNS names unless the window is actively capturing or has a persistent permission (``PeerConnectionImpl::GetPrefObfuscateHostAddresses``, PeerConnectionImpl.cpp:4607-4620, through
+#: ``MediaManager::IsActivelyCapturingOrHasAPermission``, MediaManager.cpp:4339-4363); a fake device counts as capturing only with ``media.navigator.permission.fake``
+#: (``DeviceListener::CapturingAudio``, MediaManager.cpp:4952-4957), so without it the stream is granted and every host stays an mDNS name. The page keeps the stream alive (``window.__cellStream``)
+#: from before the connection is made until the gathering ends.
+MEDIA_PREFS = {"media.navigator.permission.disabled": True, "media.navigator.permission.fake": True, "media.navigator.streams.fake": True}
 #: The prefs both browsers always get. Firefox 159 turns HTTP/3 off, and closes the QUIC connection, when the certificate chain of a connection does not end on a built-in root
 #: (``Http3Session::Authenticated``, netwerk/protocol/http/Http3Session.cpp:2791-2808, with ``network.http.http3.disable_when_third_party_roots_found`` true, its default): the root of the lab cannot be a
 #: built-in one, so with the default no browser would ever reach HTTP/3 here and the server would never see a QUIC handshake. A user whose site has a certificate of a built-in root has HTTP/3.
 HTTP3_PREFS = {"network.http.http3.disable_when_third_party_roots_found": False}
+
+#: The prefs of the RETAIL profile only, put back to the value a user's Firefox has. Marionette sets its recommended prefs on the default branch (remote/shared/RecommendedPreferences.sys.mjs), among them
+#: ``network.captive-portal-service.enabled`` false (:372) and ``network.connectivity-service.enabled`` false (:375): a Firefox that is not driven by Marionette has both ON, so the retail side would not ask what
+#: a user's Firefox asks, and with ``DNS_HTTPS`` of the connectivity service never checked it would not decide the way a user's Firefox decides (netwerk/protocol/http/nsHttpChannel.cpp:1062-1069,
+#: ``canUseHTTPSRRonNetwork``: with that check NOT_AVAILABLE and Happy Eyeballs off the browser does not ask the HTTPS record of a site, and with it OK it asks it; the first visit to ``h3hint.test`` is HTTP/3 or HTTP/2 by it). The
+#: values are the defaults of Firefox 159: connectivity service true (modules/libpref/init/all.js:3261), captive portal service true for the desktop browser (browser/app/profile/firefox.js:1492; all.js:3259 says false for
+#: the apps that have no such line). A pref of the user branch (``user.js``) shadows the one Marionette sets on the default branch. Ours is not driven by Marionette and keeps its own defaults.
+RETAIL_RESTORED_PREFS = {"network.captive-portal-service.enabled": True, "network.connectivity-service.enabled": True}
 
 #: The environment variables of the core's process that a case puts in (names from the core, ``REQUESTS_CA_BUNDLE`` is the one of ``requests``).
 CA_BUNDLE_VARIABLE = "REQUESTS_CA_BUNDLE"
@@ -240,6 +253,15 @@ def effective_prefs(case: Dict[str, Any]) -> Dict[str, Any]:
         prefs.setdefault(name, value)
     if case["webrtc"] is not None and case["webrtc"]["permission"]:
         for name, value in MEDIA_PREFS.items():
+            prefs.setdefault(name, value)
+    return dict(sorted(prefs.items()))
+
+
+def side_prefs(side: str, case: Dict[str, Any]) -> Dict[str, Any]:
+    """The prefs that differ from the retail default on ``side``: ``effective_prefs`` for both, and for the retail one also ``RETAIL_RESTORED_PREFS`` (what Marionette's recommended prefs changed, put back; a pref of the case wins)."""
+    prefs = dict(effective_prefs(case))
+    if side == "retail":
+        for name, value in RETAIL_RESTORED_PREFS.items():
             prefs.setdefault(name, value)
     return dict(sorted(prefs.items()))
 
@@ -570,7 +592,7 @@ def read_page(state: Any) -> Dict[str, Any]:
 
 
 def visit_row(context: str, dest: str, n: int, outcome: str, read: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """A visit of the output. ``quic`` is None unless the executor waited for the QUIC connection of the Alt-Svc after it (``wait_for_quic``)."""
+    """A visit of the output. ``quic`` is None unless the visit was made by ``visit_until_quic``: then what the log of the sites says of it (``quic_reading``)."""
     read = read or {}
     return {"context": context, "dest": dest, "n": n, "outcome": outcome, "family": read.get("family"), "protocol": read.get("protocol"), "next_hop": read.get("next_hop"), "quic": None}
 
@@ -637,47 +659,85 @@ def quic_target(case: Dict[str, Any], dest: str) -> Tuple[Optional[str], int]:
     return (lab.NAMES.get(dest), case["site_port"])
 
 
+def _quic_host(wanted: Optional[str], seen: Any) -> bool:
+    """Whether the name a record carries is the one wanted: the server name of a handshake, or the ``:authority`` of a request (it has the port after the name when the port is not 443); any name for a literal."""
+    return wanted is None or seen in (wanted, "") or str(seen).startswith(wanted + ":")
+
+
 def quic_handshake(records: Sequence[Dict[str, Any]], mark: int, host: Optional[str], port: int) -> Optional[Dict[str, Any]]:
     """The first record of a site after ``mark`` that says a QUIC connection of the client reached the port (a handshake or a request over the transport ``quic``), for that name when there is one."""
     for r in records:
         if (int(r.get("seq", 0)) > mark and r.get("service") in ("site", "hint") and r.get("transport") == "quic" and r.get("event") in ("handshake", "request") and r.get("port") == port
-                and (host is None or r.get("host") in (host, ""))):
+                and _quic_host(host, r.get("host"))):
             return r
     return None
 
 
-def wait_for_quic(tab: Tab, case: Dict[str, Any], dest: str, mark: int) -> Dict[str, Any]:
-    """After the FIRST visit of a destination, when it was not HTTP/3 and the network carries UDP to the site (``case["quic_road"]``), until the log of the sites shows the QUIC connection the browser opens in the background because of the Alt-Svc it read (the event, with a deadline: the next
-    visit would otherwise reuse the HTTP/2 connection that is already open). ``{"handshake": bool, "family": 4 | 6 | None}``; the visit that follows is made whether it came or not."""
+def quic_request(records: Sequence[Dict[str, Any]], mark: int, host: Optional[str], port: int, n: int) -> Optional[Dict[str, Any]]:
+    """The record of the site that says the page of the visit ``n`` was served over QUIC: a ``request`` over the transport ``quic`` after ``mark``, at the port, for the path of the echo and the query
+    ``?v=n`` the visit asked (the log of the sites records the query of each request, ``_dualstack_services`` ``_answer``), for that name when there is one (a literal has none: the port says which site)."""
+    for r in records:
+        if (int(r.get("seq", 0)) > mark and r.get("service") in ("site", "hint") and r.get("transport") == "quic" and r.get("event") == "request" and r.get("port") == port
+                and r.get("path") == services.FAMILY_PATH and r.get("query") == "?v=%d" % n and _quic_host(host, r.get("host"))):
+            return r
+    return None
+
+
+def quic_reading(records: Sequence[Dict[str, Any]], first_mark: int, mark: int, host: Optional[str], port: int, n: int) -> Dict[str, Any]:
+    """What the log says of the visit ``n`` (made after ``mark``; ``first_mark`` is the mark before the first visit of the destination): ``request`` (the page was served over QUIC), ``family`` of that request,
+    ``handshake`` (a QUIC connection of the client reached the port since the first visit), ``deadline`` (False here: ``visit_until_quic`` sets it on the visit the deadline ended)."""
+    served = quic_request(records, mark, host, port, n)
+    return {"request": served is not None, "family": served.get("family") if served else None, "handshake": quic_handshake(records, first_mark, host, port) is not None, "deadline": False}
+
+
+def visit_until_quic(tab: Tab, case: Dict[str, Any], record: Dict[str, Any], context: str, dest: str, clock: Callable[[], float] = time.monotonic) -> None:
+    """The visits of a destination on a network that carries UDP: after the first, one more visit, again and again, until the log of the sites records a REQUEST of the page of the visit over QUIC (the
+    browser uses QUIC for a destination only once it has the Alt-Svc in its map and the background QUIC connection is up: the event is the use of QUIC, not the handshake of the connection), then one visit more to confirm.
+    A visit is the stimulus, no pause between two visits, and the visits are not counted (``h3_visits`` only says that the workload looks for HTTP/3). ``QUIC_DEADLINE_S`` from the end of the first visit ends only a hang:
+    the last visit then says ``deadline`` and the destination reads ``no-h3``. A visit that is not ``ok`` ends it at once (a refusal does not change by itself)."""
     host, port = quic_target(case, dest)
     path = Path(case["site_log"])
-    found: Dict[str, Any] = {}
+    first_mark = log_mark(path)
+    rows: List[Dict[str, Any]] = []
 
-    def arrived() -> bool:
-        record = quic_handshake(lab.read_jsonl(path), mark, host, port)
-        found["record"] = record
-        return record is not None
+    def visit() -> Dict[str, Any]:
+        n = len(rows) + 1
+        mark = log_mark(path)
+        row = read_visit(tab, context, dest, n, visit_url(case, dest, n), record["errors"])
+        row["quic"] = quic_reading(lab.read_jsonl(path), first_mark, mark, host, port, n) if row["outcome"] == OUTCOME_OK else None
+        rows.append(row)
+        record["visits"].append(row)
+        return row
 
-    wait_until(arrived, QUIC_DEADLINE_S, tab.pause)
-    record = found.get("record")
-    return {"handshake": record is not None, "family": record.get("family") if record else None}
+    def over() -> bool:
+        row = visit()
+        return row["quic"] is None or row["quic"]["request"]
+
+    if not over():
+        wait_until(over, QUIC_DEADLINE_S, lambda: None, clock)
+    last = rows[-1]
+    if last["quic"] is None:
+        return
+    if last["quic"]["request"]:
+        visit()
+    else:
+        last["quic"]["deadline"] = True
 
 
-def visit_destination(tab: Tab, case: Dict[str, Any], record: Dict[str, Any], context: str, dest: str) -> None:
-    """The visits of one destination (the budget and the confirmation after the first h3 are ``another_visit``). The wait for the QUIC connection of the Alt-Svc is made once, after the first visit, and only
-    where UDP reaches the site (``quic_road``): on a network that carries no UDP the event cannot come, and the later visits are made without waiting."""
+def visit_destination(tab: Tab, case: Dict[str, Any], record: Dict[str, Any], context: str, dest: str, clock: Callable[[], float] = time.monotonic) -> None:
+    """The visits of one destination. Where UDP reaches the site (``quic_road``), the log of the sites is there and the workload looks for HTTP/3 (``h3_visits`` > 0): ``visit_until_quic``, the event decides.
+    Otherwise (a network that carries no UDP: the event cannot come) the visits of the budget ``1 + h3_visits``, the confirmation after the first h3 being ``another_visit``."""
+    if case["site_log"] and case["quic_road"] and case["h3_visits"] > 0:
+        visit_until_quic(tab, case, record, context, dest, clock)
+        return
     seen: List[Tuple[str, Optional[str]]] = []
     budget = 1 + case["h3_visits"]
     while True:
         n = len(seen) + 1
-        mark = log_mark(Path(case["site_log"])) if case["site_log"] else 0
         row = read_visit(tab, context, dest, n, visit_url(case, dest, n), record["errors"])
         seen.append((row["outcome"], row["protocol"]))
-        more = another_visit(seen, budget)
-        if case["site_log"] and case["quic_road"] and n == 1 and more and row["outcome"] == OUTCOME_OK and row["protocol"] != H3:
-            row["quic"] = wait_for_quic(tab, case, dest, mark)
         record["visits"].append(row)
-        if not more:
+        if not another_visit(seen, budget):
             return
 
 
@@ -754,9 +814,31 @@ def _same_address(a: str, b: str) -> bool:
         return False      # two names are not known to be one address
 
 
-def relations_of(parsed: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """What the candidates say of each other, without an address: for each server-reflexive candidate, whether a host candidate has the same address and port; and whether the UDP host candidates
-    of the two families have consecutive ports (None when a family has none to compare)."""
+def public_addresses(clients: Optional[Sequence[Any]] = None) -> Dict[int, Any]:
+    """``{family: {address}}``: the addresses a server of the lab sees of a client over each family (``Client.exit_address``: the router's WAN address for IPv4 behind NAT44, the client's own address for
+    IPv6, which the lab routes without translation). It is the public address of the family that the lab knows, and the one a page can compare a host candidate with."""
+    out: Dict[int, Any] = {4: set(), 6: set()}
+    for c in lab.CLIENTS if clients is None else clients:
+        for family in (4, 6):
+            address = c.exit_address(family)
+            if address is not None:
+                out[family].add(ipaddress.ip_address(address))
+    return out
+
+
+def _is_public(address: str, public: Dict[int, Any]) -> bool:
+    try:
+        parsed = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    return parsed in public[parsed.version]
+
+
+def relations_of(parsed: Sequence[Dict[str, Any]], public: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+    """What the candidates say of each other, without an address: for each server-reflexive candidate, whether a host candidate has the same address and port; whether the UDP host candidates
+    of the two families have consecutive ports (None when a family has none to compare); for each family (``v4``, ``v6``) whether the host candidates are at the public address of that family
+    (``public_addresses``: True when all are, False when one is not, None when there is no host candidate with an address, a name having none) and whether there is a server-reflexive candidate."""
+    public = public_addresses() if public is None else public
     hosts = [c for c in parsed if c["type"] == "host"]
     reflexive = [{"family": _family(c["address"]), "protocol": c["protocol"],
                   "matches_host": any(_same_address(c["address"], h["address"]) and c["port"] == h["port"] for h in hosts)} for c in parsed if c["type"] == "srflx"]
@@ -764,7 +846,12 @@ def relations_of(parsed: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     consecutive: Optional[bool] = None
     if ports[4] and ports[6]:
         consecutive = any(abs(a - b) == 1 for a in ports[4] for b in ports[6])
-    return {"srflx_matches_host": reflexive, "host_udp_ports_consecutive": consecutive}
+    host_is_public: Dict[str, Optional[bool]] = {}
+    for family in (4, 6):
+        addresses = [h["address"] for h in hosts if _family(h["address"]) == family]
+        host_is_public["v%d" % family] = all(_is_public(a, public) for a in addresses) if addresses else None
+    return {"srflx_matches_host": reflexive, "host_udp_ports_consecutive": consecutive, "host_is_public": host_is_public,
+            "has_srflx": {"v%d" % family: any(r["family"] == family for r in reflexive) for family in (4, 6)}}
 
 
 def webrtc_unmeasured(permission: bool) -> Dict[str, Any]:
@@ -894,7 +981,7 @@ def context_tab(browser: Any, stack: contextlib.ExitStack, road: Dict[str, Any])
 
 def open_retail(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opened:
     executable = retail.retail_executable()
-    prefs = dict(effective_prefs(case))
+    prefs = side_prefs("retail", case)
     prefs.update(retail_road_prefs(case["road"]))
     session = stack.enter_context(CellRetailSession(executable, prefs, RETAIL_CAPABILITIES, case["ca_bundle"]))
     return Opened(RetailTab(session))
@@ -932,7 +1019,7 @@ OPENERS = {"retail": open_retail, "ours": open_ours, "ours-remote": open_ours_re
 
 def run_side(side: str, case: Dict[str, Any], record: Dict[str, Any]) -> None:
     """Launches the browser of ``side`` and measures; everything it opened is closed when this returns. A launch that fails is ``launch.ok = false`` with the class and message, and no visit."""
-    record["prefs_that_differ"] = effective_prefs(case)
+    record["prefs_that_differ"] = side_prefs(side, case)
     record["road"] = road_record(case["road"])
     record["declaration"] = case["declaration"]
     if side == "retail" and case["ca_bundle"]:

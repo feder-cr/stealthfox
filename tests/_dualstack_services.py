@@ -24,6 +24,10 @@ exit of the core.
 * THE STUN (:class:`StunServer`): Binding requests (RFC 5389) over UDP on IPv4 and IPv6, ``XOR-MAPPED-ADDRESS`` = the address the request really came from; the record holds the family. It also
   listens at the addresses and ports of the servers of the UDP measurement of the core (``_udp_exit.DEFAULT_STUN_SERVERS``, read when the services start, never written here: a literal is an
   address to hold, a name needs its line in ``STUN_DNS_FAMILIES`` like an echo host does).
+* THE CONNECTIVITY SERVICE OF FIREFOX (``zone_records``, :class:`PortalServer`): Firefox's NetworkConnectivityService asks, once the browser has started, the A and AAAA of ``example.org``, the HTTPS record of
+  ``cloudflare-dns.com`` (its answer decides whether the browser asks the HTTPS record of a site, netwerk/protocol/http/nsHttpChannel.cpp ``canUseHTTPSRRonNetwork``), the A and AAAA of ``ipv4only.arpa`` (the NAT64
+  check) and ``http://firefox-portal-detection.com/success.txt`` (the IPv4 and IPv6 checks, ``?ipv4`` and ``?ipv6``); the captive-portal service of the desktop browser asks ``/generate_204`` of the same host. The zone
+  answers each as the internet does, and the portal server answers HTTP on port 80 at the addresses of ``firefox-portal-detection.com`` (``success\\n`` for ``/success.txt``, 204 for ``/generate_204``).
 * THE ECHOES (:class:`EchoServer`): HTTPS on 443 for each host the installed core asks (``_geo._IP_ECHO_ENDPOINTS``, ``_IPV6_ECHO_ENDPOINTS`` and, when it has it, ``_IPV6_LITERAL_ECHO_ENDPOINTS``,
   read when the services start, never written here), answering the address the request came from as plain text (``ip=`` lines for ``/cdn-cgi/trace``). Which families a host has in DNS is a fact
   of the world, in ``ECHO_DNS_FAMILIES``; a host the core names and the table lacks stops the services (:class:`UnknownEchoHost`) and says which one to add.
@@ -33,7 +37,7 @@ destination itself as its source and the echoes and the STUN would answer their 
 exit of that family (the STUN keeps the real port); without it (Linux, where the namespaces are real) they answer the source address the request really came from. The records hold the family either way.
 
 The port numbers are the system's (port 0, the same number on every address of a service, TCP and UDP together) and are published in ``--ports-file`` (``{"site": N, "hint": 443, "doh": 443,
-"echo": 443, "stun": N, "stun_core_0": P, ...}``, one ``stun_core_<i>`` for each address and port of the core's measurement) before ``READY`` is printed. ``--plan loopback`` is the plan of the unit tests: the same services on 127.0.0.1 and ::1, every port the system's. SIGTERM, SIGINT and
+"echo": 443, "portal": 80, "stun": N, "stun_core_0": P, ...}``, one ``stun_core_<i>`` for each address and port of the core's measurement) before ``READY`` is printed. ``--plan loopback`` is the plan of the unit tests: the same services on 127.0.0.1 and ::1, every port the system's. SIGTERM, SIGINT and
 CTRL_BREAK close everything; the exit code is 1 if a thread outlived the close. ``zone --out FILE`` writes the complete zone (the names of the lab and of the services) as JSON, the file the DNS
 server of ``ds-srv`` is given with ``--zone``: this module imports ``_dualstack_dns``, never the other way round.
 
@@ -82,6 +86,30 @@ STUN4 = lab.v4(198, 51, 100, 131)
 STUN6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x131)
 ECHO4 = lab.v4(198, 51, 100, 77)
 ECHO6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x77)
+#: The names Firefox's connectivity service asks (``network.connectivity-service.*`` in modules/libpref/init/all.js:3261-3266, ``NetworkConnectivityService::RecheckDNS`` for ``ipv4only.arpa``), each answered by the zone:
+#: ``example.org`` (DNSv4 and DNSv6 domain, A and AAAA), ``cloudflare-dns.com`` (DNS_HTTPS domain, an HTTPS record), ``ipv4only.arpa`` (the NAT64 check) and ``firefox-portal-detection.com`` (the IPv4 and IPv6 URLs).
+EXAMPLE_HOST = "example.org"
+HTTPS_CHECK_HOST = "cloudflare-dns.com"
+PORTAL_HOST = "firefox-portal-detection.com"
+NAT64_HOST = "ipv4only.arpa"
+CONNECTIVITY_HOSTS = (EXAMPLE_HOST, HTTPS_CHECK_HOST, PORTAL_HOST, NAT64_HOST)
+#: Where those names lead, in the lab's own range: example.org and cloudflare-dns.com are only resolved by the check (nothing connects to them), the portal host is the server of ``PortalServer``.
+EXAMPLE4 = lab.v4(198, 51, 100, 81)
+EXAMPLE6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x81)
+HTTPS_CHECK4 = lab.v4(198, 51, 100, 82)
+HTTPS_CHECK6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x82)
+PORTAL4 = lab.v4(198, 51, 100, 83)
+PORTAL6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x83)
+#: RFC 7050 section 2.2: ``ipv4only.arpa`` has two A records, 192.0.0.170 and 192.0.0.171, and no AAAA on a network with no NAT64: the answer of the internet.
+NAT64_ADDRESSES = (lab.v4(192, 0, 0, 170), lab.v4(192, 0, 0, 171))
+#: The port of the portal server: the URLs of the service are ``http://`` with no port (RFC 9110 section 4.2.1).
+HTTP_PORT = 80
+#: What the portal host answers. ``/success.txt``: 200 and ``success\n`` as the real service does (the connectivity service reads no status and no body: ``NetworkConnectivityService::OnStopRequest``
+#: takes the request as OK when its status code is not a failure, and ``OnDataAvailable`` discards the data); ``/generate_204``: 204 with no body, which the captive-portal detector (``captivedetect.canonicalURL`` and
+#: the empty ``captivedetect.canonicalContent``, ``CaptiveDetect.sys.mjs`` ``validateContent``) takes as "no portal".
+SUCCESS_PATH = "/success.txt"
+SUCCESS_BODY = b"success\n"
+NO_CONTENT_PATH = "/generate_204"
 LOOPBACK4 = lab.v4(127, 0, 0, 1)
 LOOPBACK6 = lab.v6(0, 0, 0, 0, 0, 0, 0, 1)
 
@@ -222,6 +250,9 @@ class Plan:
     echo_port: int
     #: The (address, port) of each server of the core's UDP measurement: STUN is also served there, at the port the core asks.
     core_stun: Tuple[Tuple[str, int], ...] = ()
+    #: The addresses and the port of the portal server (the connectivity check of Firefox); no address, no portal.
+    portal: Tuple[str, ...] = ()
+    portal_port: int = 0
 
 
 def default_plan(core: Any = None) -> Plan:
@@ -232,13 +263,14 @@ def default_plan(core: Any = None) -> Plan:
     for families, port in names.values():
         measured += [(address, port) for family, address in ((4, STUN4), (6, STUN6)) if family in families]
     return Plan(site=(lab.SITE4, lab.SITE6), site_port=0, hint_port=HTTPS_PORT, stun=(STUN4, STUN6), stun_port=0, doh=(DOH_BOOTSTRAP,), doh_port=DOH_PORT,
-                echo=(ECHO4, ECHO6) + tuple(a for _f, a in literals), echo_port=HTTPS_PORT, core_stun=tuple(dict.fromkeys(measured)))
+                echo=(ECHO4, ECHO6) + tuple(a for _f, a in literals), echo_port=HTTPS_PORT, core_stun=tuple(dict.fromkeys(measured)),
+                portal=(PORTAL4, PORTAL6), portal_port=HTTP_PORT)
 
 
 def loopback_plan() -> Plan:
     """The plan of the unit tests: every service on the two loopbacks and every port the system's."""
     both = (LOOPBACK4, LOOPBACK6)
-    return Plan(site=both, site_port=0, hint_port=0, stun=both, stun_port=0, doh=(LOOPBACK4,), doh_port=0, echo=both, echo_port=0)
+    return Plan(site=both, site_port=0, hint_port=0, stun=both, stun_port=0, doh=(LOOPBACK4,), doh_port=0, echo=both, echo_port=0, portal=both, portal_port=0)
 
 
 def parse_declared_exits(v4: str, v6: str) -> Dict[int, str]:
@@ -271,7 +303,7 @@ def addresses_to_hold(core: Any = None) -> List[Tuple[int, str]]:
     plan = default_plan(core)
     own = {lab.SITE4, lab.SITE6, lab.DNS4, lab.DNS6}
     out: List[Tuple[int, str]] = []
-    for address in plan.stun + plan.doh + plan.echo + tuple(a for a, _port in plan.core_stun):
+    for address in plan.stun + plan.doh + plan.echo + plan.portal + tuple(a for a, _port in plan.core_stun):
         if address not in own and (_family_of_address(address), address) not in out:
             out.append((_family_of_address(address), address))
     return out
@@ -280,12 +312,17 @@ def addresses_to_hold(core: Any = None) -> List[Tuple[int, str]]:
 def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
     """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), pre.test (A, AAAA: the name of the site that only a preconnect names), the DoH
     provider of the tests (A: its address of bootstrap), the echo hosts of the core, each with the families ``ECHO_DNS_FAMILIES`` says, and the names among the STUN servers of its UDP measurement
-    (``STUN_DNS_FAMILIES``), which are answered with the STUN addresses of the lab."""
+    (``STUN_DNS_FAMILIES``), which are answered with the STUN addresses of the lab. Also the four names of the connectivity service of Firefox, answered as the internet answers them: example.org (A, AAAA), cloudflare-dns.com (A,
+    AAAA and an HTTPS record with h3 and h2), firefox-portal-detection.com (A, AAAA: the portal server) and ipv4only.arpa (the two A records of RFC 7050 and no AAAA: no NAT64)."""
     zone: Dict[str, Dict[str, List[str]]] = {
         STUN_HOST: {"A": [STUN4], "AAAA": [STUN6]},
         PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
         HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
         DOH_HOST: {"A": [DOH_BOOTSTRAP]},
+        EXAMPLE_HOST: {"A": [EXAMPLE4], "AAAA": [EXAMPLE6]},
+        HTTPS_CHECK_HOST: {"A": [HTTPS_CHECK4], "AAAA": [HTTPS_CHECK6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (HTTPS_CHECK4, HTTPS_CHECK6)]},
+        PORTAL_HOST: {"A": [PORTAL4], "AAAA": [PORTAL6]},
+        NAT64_HOST: {"A": list(NAT64_ADDRESSES)},
     }
     stun_names, _stun_literals = core_stun(core)
     for host, (families, _port) in stun_names.items():
@@ -556,7 +593,7 @@ def _request_of(head: bytes) -> Tuple[str, str, Dict[str, str]]:
     return parts[0], parts[1] if len(parts) > 1 else "/", headers
 
 
-_REASONS = {200: "OK", 404: "Not Found"}
+_REASONS = {200: "OK", 204: "No Content", 404: "Not Found"}
 
 
 def _tls_server(certificate: Path, key: Path, alpn: Sequence[str]) -> ssl.SSLContext:
@@ -946,6 +983,51 @@ class StunServer:
         return survivors
 
 
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the portal
+
+class PortalServer:
+    """Plain HTTP/1.1 at the addresses of ``firefox-portal-detection.com``: the server the connectivity service and the captive-portal detector of Firefox ask. ``/success.txt`` (any query: the service adds ``?ipv4`` and
+    ``?ipv6``) answers 200 and ``success\\n``; ``/generate_204`` answers 204 with no body; any other path is a 404. The record holds the family, the host, the path and the whole query."""
+
+    def __init__(self, sockets: Dict[Tuple[str, str], socket.socket], record: Callable[[Dict[str, Any]], None], failed: Callable[[str, BaseException], None]) -> None:
+        self._record = record
+        listeners = [s for (_a, kind), s in sockets.items() if kind == "tcp"]
+        self.port: int = listeners[0].getsockname()[1]
+        self._services = [_TcpService("portal", listener, self._serve, failed) for listener in listeners]
+
+    @staticmethod
+    def response(target: str) -> Tuple[int, bytes, List[Tuple[str, str]]]:
+        """The status, body and headers for the request target ``target``."""
+        path = target.split("?", 1)[0]
+        if path == SUCCESS_PATH:
+            return 200, SUCCESS_BODY, [("Content-Type", "text/plain"), ("Content-Length", str(len(SUCCESS_BODY))), ("Cache-Control", "no-cache, no-store, must-revalidate")]
+        if path == NO_CONTENT_PATH:
+            return 204, b"", [("Cache-Control", "no-cache, no-store, must-revalidate")]
+        return 404, b"", [("Content-Length", "0")]
+
+    def _serve(self, connection: socket.socket, peer: Tuple[Any, ...], _track: Track, _token: Any) -> None:
+        source = _unmapped(peer[0])
+        head = _read_head(connection)      # type: ignore[arg-type] - a plain socket reads as the TLS one does
+        if head is None:
+            return
+        _method, target, headers = _request_of(head)
+        path, mark, query = target.partition("?")
+        self._record({"service": "portal", "family": family_of(source), "host": headers.get("host", ""), "path": path, "query": mark + query, "client": lab.client_of_source(source)})
+        status, body, response_headers = self.response(target)
+        lines = "".join("%s: %s\r\n" % (k, v) for k, v in response_headers)
+        connection.sendall(("HTTP/1.1 %d %s\r\n%sConnection: close\r\n\r\n" % (status, _REASONS[status], lines)).encode("latin-1") + body)
+
+    def start(self) -> None:
+        for service in self._services:
+            service.start()
+
+    def stop(self) -> List[str]:
+        survivors: List[str] = []
+        for service in self._services:
+            survivors += service.stop()
+        return survivors
+
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the echoes
 
 class EchoServer:
@@ -1061,6 +1143,10 @@ class Services:
             echo = EchoServer(self._open(plan.echo, ("tcp",), plan.echo_port), *echo_cert, self._record, self._failed, self.declared_exits)
             self._parts.append(echo)
             self.ports["echo"] = echo.port
+            if plan.portal:
+                portal = PortalServer(self._open(plan.portal, ("tcp",), plan.portal_port), self._record, self._failed)
+                self._parts.append(portal)
+                self.ports["portal"] = portal.port
             stun_sockets = self._open(plan.stun, ("udp",), plan.stun_port)
             sockets = list(stun_sockets.values())
             for index, (address, number) in enumerate(plan.core_stun):

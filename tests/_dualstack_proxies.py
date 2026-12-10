@@ -21,9 +21,11 @@ THE LAB ONLY. A literal, or an address the resolver gives, that is not loopback 
 HTTP 403) and never dialled, unless a network of ``allow`` (the constructor parameter, ``--allow FILE``: a JSON list of CIDR networks the lab owns, such as its public exits and the addresses its
 services stand for) holds it: those are added to the two defaults, never instead of them; its text is never written in the record. A UDP datagram to such an address is dropped and recorded the same way.
 
-SOCKS5 UDP (``udp``): ``both`` relays datagrams to IPv4 and IPv6 destinations from the proxy's own exit sockets (one per family); ``v4`` relays only IPv4 ones and drops (and records)
-the datagrams to IPv6 ones; ``none`` refuses UDP ASSOCIATE with reply 0x07. BND.ADDR is the local address of the control connection; the replies come back with the SOCKS5 header and the
-ATYP of their source; the relay lives as long as the control connection. The ``udp`` mode, not the policy, decides which families a datagram may use. ``strict`` relays like ``both``
+SOCKS5 UDP (``udp``): ``both`` relays datagrams to the families the exit policy allows (``preference(policy)``, the rule of the connections: ``v4`` IPv4 only, ``v6`` IPv6 only, ``v4first`` and
+``v6first`` both) from the proxy's own exit sockets (one per family), and drops (and records, ``dropped_family``) a datagram to a family the policy does not allow, so the relay carries exactly the
+families the exit has; ``v4`` relays only IPv4 ones and drops (and records) the datagrams to IPv6 ones; ``extra`` relays IPv4 and IPv6 whatever the policy is (the incoherent relay: it carries
+a family the exit lacks); ``none`` refuses UDP ASSOCIATE with reply 0x07. BND.ADDR is the local address of the control connection; the replies come back with the SOCKS5 header and the
+ATYP of their source; the relay lives as long as the control connection. ``strict`` relays like ``both``
 and applies RFC 1928 section 7: the association is bound to the address and the SOURCE PORT of the client's first datagram, a datagram from another source port (or address) is dropped and
 recorded (``dropped_source``, with ``source_port`` and ``reason``), and a DST.ADDR / DST.PORT that is not zero in the UDP ASSOCIATE limits the association to that source from the first datagram.
 
@@ -77,8 +79,8 @@ HTTP, HTTPS, SOCKS5, SOCKS4 = "http", "https", "socks5", "socks4"
 KINDS = (HTTP, HTTPS, SOCKS5, SOCKS4)
 V4, V6, V6FIRST, V4FIRST = "v4", "v6", "v6first", "v4first"
 POLICIES = (V4, V6, V6FIRST, V4FIRST)
-UDP_BOTH, UDP_V4, UDP_NONE, UDP_STRICT = "both", "v4", "none", "strict"
-UDP_MODES = (UDP_BOTH, UDP_V4, UDP_NONE, UDP_STRICT)
+UDP_BOTH, UDP_V4, UDP_NONE, UDP_STRICT, UDP_EXTRA = "both", "v4", "none", "strict", "extra"
+UDP_MODES = (UDP_BOTH, UDP_V4, UDP_NONE, UDP_STRICT, UDP_EXTRA)
 
 ATYP_V4, ATYP_NAME, ATYP_V6 = 1, 3, 4
 KIND_NAME, KIND_LIT4, KIND_LIT6 = "name", "lit4", "lit6"
@@ -1099,7 +1101,12 @@ class Proxy:
         if frag != 0:
             self._udp_record("out", DROPPED_FRAGMENT, atyp=atyp, host=host, kind=kind, port=port, size=len(payload))
             return
-        allowed = (4, 6) if self.config.udp in (UDP_BOTH, UDP_STRICT) else (4,)
+        if self.config.udp in (UDP_BOTH, UDP_STRICT):
+            allowed = preference(self.config.policy)
+        elif self.config.udp == UDP_EXTRA:
+            allowed = (4, 6)
+        else:
+            allowed = (4,)
         try:
             found = [literal] if literal else self._resolve_name(host)
         except (OSError, ValueError):

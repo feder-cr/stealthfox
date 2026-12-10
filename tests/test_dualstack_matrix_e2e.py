@@ -114,7 +114,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
         stack.callback(linux.teardown)
         linux.build()
         description["linux"] = linux.describe()
-        server_prefix, server_ns = linux.exec_prefix(lab.SERVER_NS), lab.SERVER_NS
+        server_prefix, server_ns = linux.exec_prefix(lab.server_ns()), lab.server_ns()
         prefix_of: Callable[[str], List[str]] = lambda label: linux.exec_prefix(lab.client(label).ns)      # noqa: E731
         extra_services: List[str] = []
     else:
@@ -432,7 +432,7 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> Any:
         pytest.fail(str(failure), pytrace=False)
     with contextlib.ExitStack() as stack:
         try:
-            world = build_world(stack, tmp_path_factory.mktemp("dualstack-matrix"))
+            world = build_world(stack, tmp_path_factory.mktemp("dualstack-matrix-" + lab.ns_prefix()))
         except Exception as failure:      # noqa: BLE001  the lab that was not built is a red run with its words, and the stack tears down what was made
             pytest.fail("the lab was not built, no finding about ours: %s: %s" % (type(failure).__name__, failure), pytrace=False)
         yield run_matrix(world, part), part
