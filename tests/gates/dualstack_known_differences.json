@@ -33,8 +33,8 @@
     {
       "cell": "context-c",
       "signature": "zone.context ours=America/Sao_Paulo expected=Asia/Seoul",
-      "why": "The zone and the language of a context with a proxy of its own are those of the exit of the launch, not of the exit of that proxy.",
-      "closes": "74: contesto C"
+      "why": "The zone and the language of a context with a proxy of its own are those of the exit of the launch, not of the exit of that proxy: the context has no exit fact of its own until the transport of a context carries one (E3 of the 74, designed with E4).",
+      "closes": "74: E3"
     },
     {
       "cell": "e1-permission",
