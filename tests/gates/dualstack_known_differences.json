@@ -1,0 +1,64 @@
+{
+  "differences": [
+    {
+      "cell": "proxy-http-v4first",
+      "signature": "tcp.dual ours=ok/4/h2 retail=ok/6/h2",
+      "why": "Through an HTTP proxy whose exit tries IPv4 first, the name of a dual-stack site goes to the proxy and the proxy chooses the family; retail resolves it itself and prefers IPv6. The browser must resolve the name itself also behind an HTTP proxy and connect by address.",
+      "closes": "74: il browser risolve anche con HTTP"
+    },
+    {
+      "cell": "proxy-https-v4first",
+      "signature": "tcp.dual ours=ok/4/h2 retail=ok/6/h2",
+      "why": "Same as the HTTP proxy: behind an HTTPS proxy whose exit tries IPv4 first the proxy resolves the name and chooses IPv4, where retail prefers IPv6.",
+      "closes": "74: il browser risolve anche con HTTP"
+    },
+    {
+      "cell": "proxy-http-v6",
+      "signature": "declaration.v6 ours=0 expected=1",
+      "why": "Behind an HTTP proxy the session declares no IPv6 even when the exit has it (v6=0): the declaration follows the exit only where the road is proven to carry an IPv6 destination.",
+      "closes": "74: il browser risolve anche con HTTP"
+    },
+    {
+      "cell": "proxy-http-v6",
+      "signature": "tcp.v6only ours=error retail=ok/6/h2",
+      "why": "With v6=0 behind an HTTP proxy the browser never asks for an AAAA record, so a name that has only an AAAA record cannot be reached where retail on an IPv6-only network reaches it.",
+      "closes": "74: il browser risolve anche con HTTP"
+    },
+    {
+      "cell": "context-b",
+      "signature": "ctx:dual/tcp.dual ours=ok/4/h2 retail=ok/6/h2",
+      "why": "The session declares IPv6 once, at launch, from the proxy of the launch (IPv4 only, v6=0): a context created later with a dual-stack proxy of its own stays on IPv4.",
+      "closes": "74: motore"
+    },
+    {
+      "cell": "context-c",
+      "signature": "zone.context ours=America/Sao_Paulo expected=Asia/Seoul",
+      "why": "The zone and the language of a context with a proxy of its own are those of the exit of the launch, not of the exit of that proxy.",
+      "closes": "74: contesto C"
+    },
+    {
+      "cell": "e1-permission",
+      "signature": "webrtc.reflexive +rel:srflx/6/udp/matches_host=False +srflx/udp/6/public",
+      "why": "With the microphone permission on the dual-stack home, ours shows two IPv6 candidates (the host address built from the declared prefix with a random identifier, and the public server-reflexive one); retail shows the public IPv6 host address and no IPv6 server-reflexive candidate, because nICEr prunes it.",
+      "closes": "74: E1"
+    },
+    {
+      "cell": "e1e-permission-no-udp",
+      "signature": "webrtc.host -host/udp/6/public",
+      "why": "With the permission, an exit that has IPv6 and no UDP: retail on the network that drops UDP shows the IPv6 host candidate, ours shows none.",
+      "closes": "74: E1"
+    },
+    {
+      "cell": "e2-plain-http",
+      "signature": "tcp.dual ours=ok/4/h1 retail=ok/6/h1",
+      "why": "A plain http request through an HTTP proxy carries the name to the proxy, which chooses the family (IPv4 first here); the other channels of the browser are resolved by the browser itself.",
+      "closes": "74: E2"
+    },
+    {
+      "cell": "e4-v6off",
+      "signature": "h3.h3hint ours=h3/6 retail=h3/4",
+      "why": "With IPv6 declared off and Happy Eyeballs on, the HTTPS record of the hint site (alpn h3, ipv6hint) still sends QUIC over IPv6; retail on an IPv4-only network with the same pref reads everything over IPv4.",
+      "closes": "74: E4"
+    }
+  ]
+}
