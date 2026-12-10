@@ -34,7 +34,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from _waits import wait_until
 
@@ -79,8 +79,8 @@ DNS6 = v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x53)
 #: The addresses the DNS server listens on and the sites answer on.
 DNS_BINDS = (DNS4, DNS6)
 DNS_PORT = 53
-#: The one fixed port of the echo server, in the lab.
-HTTP_PORT = 8651
+#: The echo server binds port 0 and publishes the port it got (``--ports-file``, read by ``read_echo_port``): no port of the lab is fixed but the DNS port, which a resolver
+#: configuration cannot name.
 
 #: The zone the lab answers for: name -> {record type: [addresses]}. Any other name is NXDOMAIN; any other type of these names is NODATA.
 NAMES = {"dual": "dual.test", "v6only": "v6only.test", "v4only": "v4only.test"}
@@ -170,8 +170,8 @@ def destination_host(key: str) -> str:
     raise KeyError(key)
 
 
-def destination_url(key: str) -> str:
-    return "http://%s:%d/family" % (destination_host(key), HTTP_PORT)
+def destination_url(key: str, port: int) -> str:
+    return "http://%s:%d/family" % (destination_host(key), port)
 
 
 ERROR = "error"
@@ -288,8 +288,16 @@ def dns_argv(namespace: str, log: Path) -> List[str]:
     return argv
 
 
-def echo_argv(log: Path) -> List[str]:
-    return [sys.executable, str(ECHO_SCRIPT), "serve", "--log", str(log), "--port", str(HTTP_PORT)]
+def echo_argv(log: Path, ports_file: Path) -> List[str]:
+    return [sys.executable, str(ECHO_SCRIPT), "serve", "--log", str(log), "--ports-file", str(ports_file)]
+
+
+def read_echo_port(ports_file: Path) -> int:
+    """The port the echo server got, from the file it wrote before it printed ``READY``."""
+    try:
+        return int(json.loads(ports_file.read_text(encoding="utf-8"))["port"])
+    except (OSError, ValueError, KeyError) as failure:
+        raise LabError("the echo server published no port in %s: %s" % (ports_file, failure)) from failure
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- Linux
@@ -414,7 +422,6 @@ ADAPTER_ALIAS = "ds-lab"
 ADAPTER_DESCRIPTION = "Microsoft KM-TEST Loopback Adapter"
 DEVCON_PATTERNS = (r"C:\Program Files (x86)\Windows Kits\10\Tools\*\x64\devcon.exe", r"C:\Program Files (x86)\Windows Kits\10\Tools\x64\devcon.exe")
 LOOPBACK_HARDWARE_ID = "*MSLOOP"
-ONLINE_URL = "https://api.github.com/"
 
 
 def powershell(script: str, check: bool = True, timeout: float = 180.0) -> "subprocess.CompletedProcess[str]":
@@ -429,30 +436,20 @@ def find_devcon() -> Optional[str]:
     return None
 
 
-def online() -> Tuple[bool, str]:
-    """Whether the runner still reaches the internet: any answer of the HTTPS server counts (an error status is an answer), a failure to connect does not."""
-    import urllib.error
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(ONLINE_URL, timeout=30) as reply:
-            return True, "HTTP %d" % reply.status
-    except urllib.error.HTTPError as failure:
-        return True, "HTTP %d" % failure.code
-    except Exception as failure:      # noqa: BLE001  any other failure is "not online", with its words
-        return False, "%s: %s" % (type(failure).__name__, failure)
-
-
 class WindowsLab:
-    """One KM-TEST loopback adapter with the lab's addresses, and a name-resolution policy rule for the zone. ``checks`` is the record of the runner's connectivity after each step."""
+    """One KM-TEST loopback adapter with the lab's addresses, and a name-resolution policy rule for the zone. ``online`` (optional) is the probe's check that the runner is still on the
+    network, returning ``(reachable, detail)``; ``checks`` is the record of it after each step (empty without one)."""
 
-    def __init__(self) -> None:
+    def __init__(self, online: Optional[Callable[[], Tuple[bool, str]]] = None) -> None:
+        self.online = online
         self.checks: List[Dict[str, Any]] = []
         self.nrpt_rule: Optional[str] = None
         self.adapter_made = False
 
     def check_online(self, after: str) -> None:
-        ok, detail = online()
+        if self.online is None:
+            return
+        ok, detail = self.online()
         self.checks.append({"after": after, "online": ok, "detail": detail})
         if not ok:
             raise LabError("the runner is off the network after %s (%s)" % (after, detail))

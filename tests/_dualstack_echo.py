@@ -1,11 +1,11 @@
 """The echo server of the dual-stack lab: an HTTP server that answers with the family the client arrived with.
 
-    python tests/_dualstack_echo.py serve --log FILE [--port N]
+    python tests/_dualstack_echo.py serve --log FILE [--ports-file FILE]
 
 One listening socket on the IPv6 wildcard with IPV6_V6ONLY off, so an IPv4 client and an IPv6 client reach the same socket (an IPv4 client appears as an IPv4-mapped address, and counts
 as 4). ``GET /family`` answers ``{"family": 4}`` or ``{"family": 6}`` as text/plain (a page of JSON would be drawn by the browser's JSON viewer, and the probe reads the text), with
 ``Access-Control-Allow-Origin: *``. Any other path is a 404 with an empty body. The record (``--log``, one JSON object per line) holds the family and the path of each request and never
-the client's address. The server prints ``READY`` alone on a line once it is listening.
+the client's address. The port is chosen by the system (port 0) and published: the server writes ``{"port": N}`` to ``--ports-file`` and prints it, then prints ``READY`` alone on a line once it is listening.
 
 Reusable: :func:`family_of` is the one place that turns a peer address into 4 or 6, and :class:`EchoServer` is the socket and the handler.
 """
@@ -86,9 +86,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve")
     serve.add_argument("--log", type=Path, required=True)
-    serve.add_argument("--port", type=int, default=lab.HTTP_PORT)
+    serve.add_argument("--port", type=int, default=0, help="0 (the default): the system chooses, and the port is published")
+    serve.add_argument("--ports-file", type=Path, help="write {\"port\": N} here before READY")
     args = parser.parse_args(argv)
     server = EchoServer(args.port, lab.JsonLog(args.log))
+    port = server.server_address[1]
+    if args.ports_file is not None:
+        args.ports_file.write_text(json.dumps({"port": port}) + "\n", encoding="utf-8")
+    print(json.dumps({"port": port}), flush=True)
     print(lab.READY_LINE, flush=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -24,7 +24,9 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -44,8 +46,11 @@ MOZ_LOG = "nsNotifyAddr:5,NetlinkService:5,nsHostResolver:5,sync"
 LINK_SERVICE_DEADLINE_S = 30.0
 CASE_DEADLINE_S = 900.0
 #: A process whose command line holds one of these is the lab's (a server, or the retail browser of a case: its profile folder is ``invpw-retail-*``).
+ECHO_PORTS = "echo-port.json"
 LEFTOVER_MARKERS = ("_dualstack_dns.py", "_dualstack_echo.py", "invpw-retail-")
 NOT_MEASURED = "not measured"
+#: The runner is still on the network when any answer comes from this server (an error status is an answer); a failure to connect is not.
+ONLINE_URL = "https://api.github.com/"
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- one client
@@ -73,8 +78,8 @@ def classify(state: Optional[Dict[str, Any]], note: Optional[str]) -> str:
     return str(family) if family in (4, 6) else "unreadable"
 
 
-def visit(driver: Any, key: str) -> Dict[str, Any]:
-    url = lab.destination_url(key)
+def visit(driver: Any, key: str, port: int) -> Dict[str, Any]:
+    url = lab.destination_url(key, port)
     note: Optional[str] = None
     try:
         driver.goto(url)
@@ -97,14 +102,14 @@ def log_lines(folder: Path, label: str) -> Tuple[List[str], List[str]]:
     return [p.name for p in files], lines
 
 
-def retail_case(label: str, out: Path) -> Dict[str, Any]:
+def retail_case(label: str, out: Path, port: int) -> Dict[str, Any]:
     """The five visits of one client, run inside its namespace, and the diagnosis before and after; written to ``case-<label>.json`` and returned."""
     from _retail_reference import RetailDriver, RetailSession, retail_executable
 
     out.mkdir(parents=True, exist_ok=True)
     plan = lab.client(lab.DUAL_STACK if label == lab.LABEL_ON_WINDOWS else label)
     record: Dict[str, Any] = {"client": label, "families": list(plan.families),
-                              "getaddrinfo": {name: lab.resolve_families(name, lab.HTTP_PORT) for name in lab.NAMES.values()}, "results": {}}
+                              "getaddrinfo": {name: lab.resolve_families(name, port) for name in lab.NAMES.values()}, "results": {}}
     os.environ["MOZ_LOG"] = MOZ_LOG
     os.environ["MOZ_LOG_FILE"] = str(out / ("moz-%s.log" % label))
     with RetailSession(retail_executable(), 1.0) as session:
@@ -112,15 +117,15 @@ def retail_case(label: str, out: Path) -> Dict[str, Any]:
         # The browser says "has IPv6: <0|1>" once its link service has read the network; the visits start after that line (or after the deadline, which is recorded).
         record["link_service_line_seen"] = wait_until(lambda: bool(log_lines(out, label)[1]), LINK_SERVICE_DEADLINE_S, lambda: driver.wait_for_timeout(200))
         for key in lab.DESTINATIONS:
-            record["results"][key] = visit(driver, key)
+            record["results"][key] = visit(driver, key, port)
     record["log_files"], record["has_ipv6_lines"] = log_lines(out, label)
     lab.write_json(out / ("case-%s.json" % label), record)
     return record
 
 
-def run_case(label: str, prefix: Sequence[str], out: Path) -> Dict[str, Any]:
+def run_case(label: str, prefix: Sequence[str], out: Path, port: int) -> Dict[str, Any]:
     """``retail-case`` as a child process (in a namespace on Linux, with ``prefix``), closed with its tree at the deadline; its record, or ``{"error": ...}``."""
-    argv = list(prefix) + [sys.executable, str(Path(__file__).resolve()), "retail-case", "--client", label, "--out", str(out)]
+    argv = list(prefix) + [sys.executable, str(Path(__file__).resolve()), "retail-case", "--client", label, "--out", str(out), "--port", str(port)]
     (out / ("case-%s.json" % label)).unlink(missing_ok=True)
     with open(out / ("case-%s.stderr.txt" % label), "w", encoding="utf-8") as stderr:
         process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, text=True)
@@ -135,6 +140,17 @@ def run_case(label: str, prefix: Sequence[str], out: Path) -> Dict[str, Any]:
         tail = (out / ("case-%s.stderr.txt" % label)).read_text(encoding="utf-8", errors="replace")[-800:]
         return {"client": label, "error": "the case exited %s and wrote no record: %s" % (process.returncode, tail)}
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def online() -> Tuple[bool, str]:
+    """Whether the runner still reaches the internet (the probe's check, not the lab's): any answer of the HTTPS server counts, a failure to connect does not."""
+    try:
+        with urllib.request.urlopen(ONLINE_URL, timeout=30) as reply:
+            return True, "HTTP %d" % reply.status
+    except urllib.error.HTTPError as failure:
+        return True, "HTTP %d" % failure.code
+    except Exception as failure:      # noqa: BLE001  any other failure is "not online", with its words
+        return False, "%s: %s" % (type(failure).__name__, failure)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the verdict
@@ -187,7 +203,7 @@ def tally_records(records: Sequence[Dict[str, Any]], fields: Sequence[str]) -> D
 
 def start_servers(prefix: Sequence[str], namespace: str, out: Path) -> List[lab.ServerProcess]:
     servers = [lab.ServerProcess("dns", list(prefix) + lab.dns_argv(namespace, out / "dns-log.jsonl"), out),
-               lab.ServerProcess("echo", list(prefix) + lab.echo_argv(out / "echo-log.jsonl"), out)]
+               lab.ServerProcess("echo", list(prefix) + lab.echo_argv(out / "echo-log.jsonl", out / ECHO_PORTS), out)]
     started: List[lab.ServerProcess] = []
     try:
         for server in servers:
@@ -211,19 +227,19 @@ def build_and_measure(out: Path, diagnosis: Dict[str, Any]) -> Dict[str, Dict[st
             diagnosis["linux"] = linux.describe()
             servers = start_servers(linux.exec_prefix(lab.SERVER_NS), lab.SERVER_NS, out)
             for c in lab.CLIENTS:
-                cases[c.label] = run_case(c.label, linux.exec_prefix(c.ns), out)
+                cases[c.label] = run_case(c.label, linux.exec_prefix(c.ns), out, lab.read_echo_port(out / ECHO_PORTS))
         finally:
             for server in servers:
                 server.stop()
             linux.teardown()
     else:
-        windows = lab.WindowsLab()
+        windows = lab.WindowsLab(online)
         try:
             windows.build()
             servers = start_servers([], lab.LABEL_ON_WINDOWS, out)
             windows.check_online("the servers were started")
             diagnosis["windows"] = windows.diagnose(list(lab.NAMES.values()))
-            cases[lab.LABEL_ON_WINDOWS] = run_case(lab.LABEL_ON_WINDOWS, [], out)
+            cases[lab.LABEL_ON_WINDOWS] = run_case(lab.LABEL_ON_WINDOWS, [], out, lab.read_echo_port(out / ECHO_PORTS))
         finally:
             for server in servers:
                 server.stop()
@@ -305,6 +321,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     case = sub.add_parser("retail-case")
     case.add_argument("--client", required=True)
     case.add_argument("--out", type=Path, required=True)
+    case.add_argument("--port", type=int, required=True, help="the port the echo server published")
     args = parser.parse_args(argv)
     if args.command == "run":
         return run_probe(args.out)
@@ -312,7 +329,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cleanup()
     if args.command == "retail-env":
         return retail_env(args.work)
-    retail_case(args.client, args.out)
+    retail_case(args.client, args.out, args.port)
     return EXIT_PASS
 
 
