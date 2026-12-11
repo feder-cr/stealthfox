@@ -13,7 +13,10 @@ THE CASES (``cells_catalogue``). Each cell is run by OURS in a network of the la
 * the extra cells: the contexts A, B and C, the remote client, E1 and E1-e (WebRTC with the permission), E2 (plain HTTP through an HTTP proxy), E4 (Happy Eyeballs with a forced declaration), the preconnect through an HTTP proxy, and one diagnosis
   (the ``:authority`` an HTTP/2 proxy is sent for an IPv6 literal): ours is judged against RFC 3986, retail's is only reported (``PROXY_DIAGNOSES``).
 
-WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit: the outcome and the family against the reference of the families, the protocol, which is HTTP/3 only where UDP reaches the site, against the reference of the UDP when a cell has one apart), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
+WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit: the outcome and the family against the reference of the families, the protocol, which is HTTP/3 only where UDP reaches the site, against the reference of the UDP when a cell has one apart; for a destination that has an HTTPS record in the zone of the lab, ``HTTPS_DESTINATIONS``, ``h3hint``
+today, only the outcome and the family: Firefox 159 without TRR and without Happy Eyeballs does not wait for the record, so the first visit is h2 or h3 by a race, the same retail reference was h2 in one part and h3 in three of run 48691380194, nsHttpChannel.cpp:8343-8348 sets NS_HTTP_FORCE_WAIT_HTTP_RR only with the TRR, nsHttpConnectionMgr.cpp:1759-1764 holds a transaction only with that flag,
+nsHttpTransaction.cpp:3816 ``if (mActivated)`` discards a record that arrives later; its protocol is the reading ``protocol.<dest>``, reported on both sides and never judged), ``https_rr.<dest>`` (``yes``: an HTTPS question for the name; ``no``: the name is in the log with A or AAAA and no HTTPS; not measured, never an agreement: the name is nowhere in the log although the first visit is ok; read from the lab's DNS where the browser resolves, from the DoH of the core
+behind a SOCKS proxy, against the reference of the families; ``n/a`` on both sides where either first visit failed; not judged behind an HTTP or an HTTPS proxy, where the name goes to the proxy and the channel asks no record for a CONNECT, nsHttpChannel.cpp:8335-8341, ``NAME_AT_PROXY_WHY``), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
 and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the role is what a page can tell: ``mdns``, ``private``, ``public``), ``webrtc.relation.host`` (the host address against the public address
 of each family, read against the reference of the families) and ``webrtc.relation.srflx`` (whether a server-reflexive candidate exists, read against the reference of the UDP), and the checks beside them: ``declaration.v6``, ``atyp.family``, ``doh.types``,
 ``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``, ``connect.target`` (the preconnect cell: the target of the CONNECT is an address, not a name), ``h2.authority.<dest>`` (the diagnosis: the raw ``:authority`` is ``[address]:port`` for the IPv6 literal and for a name that resolves only to IPv6). An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
@@ -61,6 +64,9 @@ MAIN_REF = "origin/main"
 UNMEASURED = cells.UNMEASURED
 ABSENT = "absent"
 FAMILY, UDP = "family", "udp"
+#: The slot of the columns ``https_rr.<dest>``: who asks the lab's DNS for the names of the page. The browser does (directly, and behind a SOCKS proxy through the DoH of the core); behind an HTTP or an HTTPS proxy it does not
+#: (``NAME_AT_PROXY_WHY``), so the slot is not judged there (``unjudged_slots``).
+RESOLVER = "resolver"
 #: The WebRTC columns that are read against the reference of the UDP: the server-reflexive candidates and whether one exists need a road that carries UDP, so a road with none is read against the network that
 #: has none; the host candidates and where they stand (``webrtc.relation.host``) are the machine's and are read against the reference of the families.
 UDP_WEBRTC_COLUMNS = ("webrtc.reflexive", "webrtc.relation.srflx")
@@ -83,6 +89,23 @@ H2_DESTINATIONS = ("lit6", "v6only")
 IPV6_LITERAL_DESTINATIONS = ("lit6",)
 HAPPY_EYEBALLS = (("network.http.happy_eyeballs_enabled", True),)
 FIRST_COMPARED = ("tcp", "h3")
+HTTPS_COLUMN = "https_rr."
+#: Why ``https_rr.<dest>`` is not judged behind an HTTP or an HTTPS proxy. The browser does not resolve the name there: the proxy does, and the channel does not ask for the HTTPS record of a request that goes through CONNECT (Firefox 159,
+#: FIREFOX_159_0_RELEASE 9a2dc53c369c7ae5172018b35988e1d2ffeff402, netwerk/protocol/http/nsHttpChannel.cpp:8334-8344: ``httpsRRAllowed`` needs ``!mConnectionInfo->UsingConnect()`` and a proxy DNS strategy of ORIGIN, nsHttp.cpp:1169-1181), so the lab's
+#: DNS sees no HTTPS question from retail or from ours on such a road.
+NAME_AT_PROXY_WHY = "not judged: the name goes to the proxy (nsHttpChannel.cpp:8335-8341, UsingConnect at 8340)"
+
+
+def destination_host(dest: str) -> str:
+    """The name a destination of the matrix is loaded from: the hint site's own name, or the name (or literal) of the lab."""
+    return services.HINT_HOST if dest == cells.HINT_DESTINATION else lab.destination_host(dest)
+
+
+#: The destinations whose name has an HTTPS record in the zone of the lab (``services.https_record_hosts``, read from the zone and never written by hand). Their first visit is a race in Firefox 159 where the browser has no
+#: TRR and no Happy Eyeballs: the channel does not wait for the record (nsHttpChannel.cpp:8343-8348 sets NS_HTTP_FORCE_WAIT_HTTP_RR only when the TRR is on, nsHttpConnectionMgr.cpp:1759-1764 holds a transaction only with that flag, and
+#: nsHttpTransaction.cpp:3816 ``if (mActivated)`` discards a record that arrives after the activation), so retail itself is h2 or h3 at the first visit from one run to the next (run 48691380194: retail cli46 h2 in part 4 and h3 in
+#: parts 3, 5 and 6). ``tcp.<dest>`` of these judges the outcome and the family only, the protocol is reported (``protocol.<dest>``), and ``https_rr.<dest>`` judges whether the browser asked the record.
+HTTPS_DESTINATIONS = tuple(dest for dest in cells.DESTINATIONS if destination_host(dest) in services.https_record_hosts())
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the data
@@ -739,7 +762,9 @@ def allowed_networks() -> List[str]:
 # ---------------------------------------------------------------------------------------------------------------------------------------------- what a run reads
 
 def slot_of(column: str) -> str:
-    """Which reference a column is read against: what travels over UDP (HTTP/3, the reflexive candidates) against the reference of the UDP, everything else against that of the families (``tcp.<dest>`` too, except its protocol: ``with_udp_protocol``)."""
+    """Which reference a column is read against: what travels over UDP (HTTP/3, the reflexive candidates) against the reference of the UDP, everything else against that of the families (``https_rr.<dest>`` is of the slot ``RESOLVER``, read against that of the families too) (``tcp.<dest>`` too, except its protocol: ``with_udp_protocol``)."""
+    if column.startswith(HTTPS_COLUMN):
+        return RESOLVER
     return UDP if column.startswith("h3.") or column in UDP_WEBRTC_COLUMNS else FAMILY
 
 
@@ -752,12 +777,13 @@ def role_of(address_class: str) -> str:
     return "public"
 
 
-def _tcp_reading(rows: Sequence[Dict[str, Any]]) -> str:
+def _tcp_reading(rows: Sequence[Dict[str, Any]], protocol: bool = True) -> str:
+    """The first visit as ``ok/<family>/<protocol>``, ``error`` or not measured; ``protocol=False`` leaves the protocol out (``ok/<family>``): the destinations that have an HTTPS record (``HTTPS_DESTINATIONS``) do not judge it."""
     if not rows:
         return UNMEASURED
     first = rows[0]
     if first.get("outcome") == cells.OUTCOME_OK:
-        return "ok/%s/%s" % (first.get("family"), first.get("protocol"))
+        return "ok/%s/%s" % (first.get("family"), first.get("protocol")) if protocol else "ok/%s" % first.get("family")
     if str(first.get("outcome", "")).startswith("error:"):
         return "error"
     return UNMEASURED
@@ -789,7 +815,7 @@ def with_udp_protocol(family_ref: Dict[str, str], udp_tcp: Dict[str, str]) -> Di
     is the UDP's. An outcome that is not ``ok`` has no protocol and stays; a first visit of the UDP reference that is not ``ok`` leaves the protocol not measured, which is a failure and never an agreement."""
     out = dict(family_ref)
     for column, value in family_ref.items():
-        if not column.split("/")[-1].startswith("tcp.") or not value.startswith("ok/"):
+        if not column.split("/")[-1].startswith("tcp.") or not value.startswith("ok/") or value.count("/") != 2:      # no protocol in the reading: a destination with an HTTPS record
             continue
         udp = udp_tcp.get(column, ABSENT)
         out[column] = "ok/%s/%s" % (value.split("/")[1], udp.split("/")[2]) if udp.startswith("ok/") else UNMEASURED
@@ -850,7 +876,7 @@ def readings(record: Dict[str, Any], context: str = cells.DEFAULT_CONTEXT, dests
     for dest in dests if dests is not None else list(by_dest):
         rows = sorted(by_dest.get(dest, []), key=lambda r: r.get("n", 0))
         if "tcp" in kinds:
-            out["%stcp.%s" % (prefix, dest)] = _tcp_reading(rows)
+            out["%stcp.%s" % (prefix, dest)] = _tcp_reading(rows, protocol=dest not in HTTPS_DESTINATIONS)
         if "h3" in kinds:
             out["%sh3.%s" % (prefix, dest)] = _h3_reading(rows)
             if sync:
@@ -963,6 +989,35 @@ DNS_TYPES = ("A", "AAAA", "HTTPS")
 def dns_names(dns_log: Sequence[Dict[str, Any]]) -> str:
     """The names a run asked the lab's DNS for with the types of each, in the format of ``doh_names`` (``dual.test:A+AAAA+HTTPS``): the report shows whether an AAAA was asked at all, or an address came from a hint."""
     return _names_asked(dns_log, DNS_TYPES)
+
+
+def https_rr_readings(log: Sequence[Dict[str, Any]], dests: Sequence[str], tcp: Dict[str, str]) -> Dict[str, str]:
+    """``https_rr.<dest>`` for each destination of ``dests`` that has an HTTPS record in the zone: whether the browser asked for the HTTPS record of its name. ``log`` is the lab's DNS where the browser resolves the names
+    (direct), the DoH of the core where a SOCKS proxy carries the session (``resolver_log``). ``yes``: the log has an HTTPS question for the name; ``no``: the name is in the log with A or AAAA and no HTTPS; not measured:
+    the name is nowhere in the log although the first visit (``tcp``, the ``tcp.<dest>`` readings of the same side) is ok, a log that lost the run is a failure and never an agreement (as ``with_udp_protocol`` for a protocol not measured)."""
+    out: Dict[str, str] = {}
+    for dest in (d for d in dests if d in HTTPS_DESTINATIONS):
+        mine = [r for r in log if r.get("name") == destination_host(dest)]
+        out[HTTPS_COLUMN + dest] = ("yes" if any(r.get("type") == "HTTPS" for r in mine) else "no" if any(r.get("type") in ("A", "AAAA") for r in mine)
+                                    else UNMEASURED if str(tcp.get("tcp." + dest, "")).startswith("ok/") else "no")
+    return out
+
+
+def resolver_log(cell: "Cell", run: "RunData", ours: bool) -> List[Dict[str, Any]]:
+    """The questions about names of the run the ``https_rr`` columns are read from: the DoH of the core for ours behind a SOCKS proxy (the core resolves, the browser does not), the lab's DNS everywhere else."""
+    return run.doh_log if ours and cell.road is not None and cell.road.kind in (proxies.SOCKS4, proxies.SOCKS5) else run.dns_log
+
+
+def unjudged_slots(cell: "Cell") -> Tuple[str, ...]:
+    """The slots no system judges for ``cell``: ``RESOLVER`` behind an HTTP or an HTTPS proxy (``NAME_AT_PROXY_WHY``), where the proxy resolves the name and the lab's DNS never sees the HTTPS question of either side."""
+    return (RESOLVER,) if cell.road is not None and cell.road.kind in (proxies.HTTP, proxies.HTTPS) else ()
+
+
+def first_protocol(record: Dict[str, Any], dest: str, context: str = cells.DEFAULT_CONTEXT) -> str:
+    """The protocol of the first visit to ``dest`` (``h2``, ``h3``), ``error`` when it failed, not measured when it was not visited: ``protocol.<dest>``, reported and never judged."""
+    rows = sorted((r for r in record.get("visits") or [] if r.get("context") == context and r.get("dest") == dest), key=lambda r: r.get("n", 0))
+    reading = _tcp_reading(rows)
+    return reading.split("/")[2] if reading.startswith("ok/") else reading
 
 
 def dns_other_types(dns_log: Sequence[Dict[str, Any]]) -> str:
@@ -1288,6 +1343,7 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
                echo_names: Optional[Sequence[str]] = None) -> CellResult:
     """The differences of ``cell`` against its references (``references`` maps a ``Reference.id`` to its run), and what is wrong with the references themselves."""
     result = CellResult(cell.id, [])
+    skip = tuple(skip) + unjudged_slots(cell)
     for ref in cell.references:
         if ref == cell.ref_family or UDP not in skip:      # a system that cannot read the UDP slot does not need its reference
             if references.get(ref.id) is None:
@@ -1325,11 +1381,25 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
             udp_tcp.update(readings(udp_run.record, cells.DEFAULT_CONTEXT, ctx.destinations, prefix, kinds=("tcp",), webrtc=False))
         if UDP not in skip and cell.ref_udp is not None and cell.ref_udp != cell.ref_family:
             family_ref = with_udp_protocol(family_ref, udp_tcp)
+        if RESOLVER not in skip:
+            asked_ours, asked_retail = https_rr_readings(resolver_log(cell, ours, True), dests, mine), https_rr_readings(resolver_log(cell, family_run, False), dests, family_ref)
+            for column in asked_ours:      # a destination that did not load on a side is not read: ``tcp.<dest>`` already carries it, and a name nothing resolved says nothing of the record
+                if "error" in (mine.get("tcp." + column[len(HTTPS_COLUMN):]), family_ref.get("tcp." + column[len(HTTPS_COLUMN):])):
+                    asked_ours[column] = asked_retail[column] = "n/a"
+            mine.update(asked_ours)
+            family_ref.update(asked_retail)
     differences, broken = compare(mine, family_ref, udp_ref, skip)
     result.differences += differences
     result.reference_problems += ["the retail reading %s was not measured" % column for column in broken]
     result.readings_ours = dict(mine)
-    result.readings_retail = {**{k: v for k, v in udp_ref.items() if slot_of(k.split("/")[-1]) == UDP}, **{k: v for k, v in family_ref.items() if slot_of(k.split("/")[-1]) == FAMILY}}
+    result.readings_retail = {**{k: v for k, v in udp_ref.items() if slot_of(k.split("/")[-1]) == UDP}, **{k: v for k, v in family_ref.items() if slot_of(k.split("/")[-1]) in (FAMILY, RESOLVER)}}
+    if cell.executor != EXECUTOR_CONTEXT:      # reported, never compared: the protocol of the first visit to a destination that has an HTTPS record, and where the HTTPS column is not judged, why
+        for dest in (d for d in reads_of(cell.workload) if d in HTTPS_DESTINATIONS):
+            result.readings_ours["protocol." + dest] = first_protocol(ours.record, dest)
+            if family_run is not None:
+                result.readings_retail["protocol." + dest] = first_protocol(family_run.record, dest)
+            if RESOLVER in unjudged_slots(cell):
+                result.readings_ours[HTTPS_COLUMN + dest] = NAME_AT_PROXY_WHY
     result.readings_ours["doh.names"] = doh_names(ours.doh_log)      # shown in the report, never compared
     result.readings_ours.update(dns_report(ours.dns_log))      # shown in the report, never compared
     declared = declared_v6(ours.declared)

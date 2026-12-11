@@ -9,7 +9,7 @@
     },
     {
       "cell": "proxy-http-v4first",
-      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/6/h2",
+      "signature": "tcp.h3hint ours=ok/4 retail=ok/6",
       "why": "Through an HTTP proxy whose exit tries IPv4 first, the name of a dual-stack site goes to the proxy and the proxy chooses the family; retail resolves it itself and prefers IPv6. The browser must resolve the name itself also behind an HTTP proxy and connect by address.",
       "closes": "74: il browser risolve anche con HTTP",
       "until_engine": 74
@@ -23,7 +23,7 @@
     },
     {
       "cell": "proxy-https-v4first",
-      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/6/h2",
+      "signature": "tcp.h3hint ours=ok/4 retail=ok/6",
       "why": "Same as the HTTP proxy: behind an HTTPS proxy whose exit tries IPv4 first the proxy resolves the name and chooses IPv4, where retail prefers IPv6.",
       "closes": "74: il browser risolve anche con HTTP",
       "until_engine": 74
@@ -99,7 +99,7 @@
     },
     {
       "cell": "e4-v6off",
-      "signature": "tcp.h3hint ours=ok/6/h3 retail=ok/4/h3",
+      "signature": "tcp.h3hint ours=ok/6 retail=ok/4",
       "why": "With IPv6 declared off and Happy Eyeballs on, the first connection to the hint site is also made over IPv6, from the ipv6hint of the HTTPS record (HappyEyeballsConnectionAttempt.cpp:181-192 of Firefox 159); retail on an IPv4-only network with the same pref reads it over IPv4.",
       "closes": "74: E4",
       "until_engine": 74
@@ -140,8 +140,8 @@
     },
     {
       "cell": "proxy-socks5-both-v4",
-      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/4/h3",
-      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
       "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     },
     {
@@ -152,8 +152,8 @@
     },
     {
       "cell": "proxy-socks5-strict-v4",
-      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/4/h3",
-      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
       "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     },
     {
@@ -164,8 +164,8 @@
     },
     {
       "cell": "proxy-socks5-v4-v4",
-      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/4/h3",
-      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
       "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     },
     {
@@ -206,7 +206,7 @@
     },
     {
       "cell": "proxy-socks5-both-v6",
-      "signature": "tcp.h3hint ours=error retail=ok/6/h3",
+      "signature": "tcp.h3hint ours=error retail=ok/6",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
@@ -241,6 +241,12 @@
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
     {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "webrtc.reflexive -rel:srflx/6/udp/matches_host=False -srflx/udp/6/public",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 ours does not resolve the name of the STUN server (doh.names none), so it has one server-reflexive IPv6 candidate, answered only by the STUN server given as a literal (srflx/udp/6/px.wan6<-lit6), where retail has two, each answered by the literal and by the name (srflx/udp/6/cli6.lan6<-lit6+name); run 48691380194, part 8.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
       "cell": "proxy-socks5-none-v6",
       "signature": "tcp.dual ours=error retail=ok/6/h2",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
@@ -248,7 +254,7 @@
     },
     {
       "cell": "proxy-socks5-none-v6",
-      "signature": "tcp.h3hint ours=error retail=ok/6/h2",
+      "signature": "tcp.h3hint ours=error retail=ok/6",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
@@ -290,7 +296,7 @@
     },
     {
       "cell": "proxy-socks5-v4-v6",
-      "signature": "tcp.h3hint ours=error retail=ok/6/h2",
+      "signature": "tcp.h3hint ours=error retail=ok/6",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
@@ -356,14 +362,68 @@
     },
     {
       "cell": "proxy-socks5-both-v6first",
-      "signature": "tcp.h3hint ours=ok/6/h2 retail=ok/6/h3",
-      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
       "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     },
     {
       "cell": "proxy-socks5-both-v4first",
-      "signature": "tcp.h3hint ours=ok/6/h2 retail=ok/6/h3",
-      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v6first",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-v4-v4first",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-none-v4",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-none-v6first",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-none-v4first",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-extra-v4",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks4-v4",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks4-v6first",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks4-v4first",
+      "signature": "https_rr.h3hint ours=no retail=yes",
+      "why": "Behind a SOCKS proxy the names of the page are resolved by the DoH of the core, which is asked the A and AAAA records and never the HTTPS record of the site (run 48691380194: the DoH log of ours holds h3hint.test A or A+AAAA only), while retail, direct in the network that has the exit's families, asks it (its DNS log holds h3hint.test A+AAAA+HTTPS, or AAAA+HTTPS on IPv6 only). The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet. The protocol of the first visit is not judged: in Firefox 159 it is decided by a race with the record (nsHttpChannel.cpp:8343-8348, nsHttpTransaction.cpp:3816), so only the question is.",
       "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     }
   ]

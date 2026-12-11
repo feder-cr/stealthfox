@@ -328,6 +328,20 @@ def connectivity_zone() -> Dict[str, Dict[str, List[str]]]:
     }
 
 
+def page_zone_records() -> Dict[str, Dict[str, List[str]]]:
+    """The names of the sites a page of the matrix is loaded from, besides those of ``lab.ZONE_RECORDS``: pre.test (A, AAAA: the name of the site that only a preconnect names) and h3hint.test (A, AAAA and the HTTPS record
+    that says h3 and h2 with the hints of the site). Nothing here depends on the core: ``https_record_hosts`` reads which of the sites carry an HTTPS record from this table."""
+    return {
+        PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
+        HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
+    }
+
+
+def https_record_hosts() -> frozenset:
+    """The names of the sites of a page whose zone has an HTTPS record (``lab.ZONE_RECORDS`` and ``page_zone_records``): the zone the lab's DNS answers from is the one source of which destinations carry one."""
+    return frozenset(host for host, records in {**lab.ZONE_RECORDS, **page_zone_records()}.items() if records.get("HTTPS"))
+
+
 def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
     """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA: its own addresses, ``STUN_NAME4`` and ``STUN_NAME6``, not those of the literals), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), pre.test (A, AAAA: the name of the site that only a preconnect names), the DoH
     provider of the tests (A: its address of bootstrap), the echo hosts of the core, each with the families ``ECHO_DNS_FAMILIES`` says, and the names among the STUN servers of its UDP measurement
@@ -335,8 +349,7 @@ def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
     AAAA and an HTTPS record with h3 and h2), firefox-portal-detection.com (A, AAAA: the portal server) and ipv4only.arpa (the two A records of RFC 7050 and no AAAA: no NAT64)."""
     zone: Dict[str, Dict[str, List[str]]] = {
         STUN_HOST: {"A": [STUN_NAME4], "AAAA": [STUN_NAME6]},
-        PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
-        HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
+        **page_zone_records(),
         DOH_HOST: {"A": [DOH_BOOTSTRAP]},
         **connectivity_zone(),
     }

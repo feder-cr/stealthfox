@@ -16,13 +16,15 @@ Windows runs the cells it can (the dual-stack adapter with the services' ``--dec
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -32,6 +34,7 @@ import pytest
 import _dualstack_cells as cells
 import _dualstack_lab as lab
 import _dualstack_matrix as matrix
+import _dualstack_mozlog as mozlog
 import _dualstack_services as services
 import _lab_egress
 import _retail_reference as retail
@@ -69,6 +72,8 @@ class World:
     description: Dict[str, Any]
     #: The record of the lab's DNS: every question of every client, the core's own before the launch of a browser included (a run begins at its mark).
     dns_log: Optional[Path] = None
+    #: The compressed Firefox logs of the runs of ``mozlog.SELECTED_RUNS`` that ran, by run (an empty list: the run left no file). Diagnosis only.
+    mozlogs: Dict[str, List[Path]] = field(default_factory=dict)
 
     def marks(self) -> Dict[Path, int]:
         return {path: len(lab.read_jsonl(path)) for path in [self.services_log] + self.proxy_logs + ([self.dns_log] if self.dns_log is not None else [])}
@@ -235,6 +240,10 @@ def execute(world: World, run_id: str, executor: str, side: str, case: Dict[str,
     out_file.unlink(missing_ok=True)
     marks = world.marks()
     env = {k: v for k, v in os.environ.items() if k != cells.core_environment.WEBRTC_NETWORK}
+    log_folder = world.work / "mozlog"
+    if mozlog.selected(run_id):
+        log_folder.mkdir(parents=True, exist_ok=True)
+        env.update(mozlog.environment(run_id, log_folder))
     argv = world.prefix(net) + _command(executor, side, case_file, out_file, world)
     value: Optional[str] = None
     why = ""
@@ -252,6 +261,8 @@ def execute(world: World, run_id: str, executor: str, side: str, case: Dict[str,
         finally:
             if watcher is not None:
                 value = watcher.stop()
+    if mozlog.selected(run_id):
+        world.mozlogs[run_id] = mozlog.compress(run_id, log_folder)
     if out_file.is_file():
         record = json.loads(out_file.read_text(encoding="utf-8"))
     else:
@@ -367,6 +378,25 @@ def write_records(measured: Measured, folder: Path) -> None:
         (folder / (_file_name(name) + ".json")).write_text(json.dumps(data.record, indent=2, sort_keys=True, default=list) + "\n", encoding="utf-8")
 
 
+def write_diagnostic_logs(world: World, folder: Path, stem: str) -> Dict[str, Any]:
+    """The Firefox logs of the selected runs (``mozlog``) and the raw log of the DNS trap, copied to ``<stem>.mozlog/`` of the report folder (so into the artifact of the part); what the report says of them: the
+    modules, the runs selected, and for each run that ran its files (or ``no file``). Diagnosis only: a run with no file does not turn anything red."""
+    target = folder / (stem + ".mozlog")
+    target.mkdir(parents=True, exist_ok=True)
+    ran: Dict[str, Any] = {}
+    for run, paths in sorted(world.mozlogs.items()):
+        for path in paths:
+            shutil.copyfile(path, target / path.name)
+        ran[run] = [stem + ".mozlog/" + path.name for path in paths] or mozlog.NO_FILE
+    trap: Any = mozlog.NO_FILE
+    if world.trap_log is not None and world.trap_log.is_file():
+        name = "dns-trap-log.jsonl.gz"
+        with open(world.trap_log, "rb") as source, gzip.open(target / name, "wb") as sink:
+            shutil.copyfileobj(source, sink)
+        trap = stem + ".mozlog/" + name
+    return {"modules": mozlog.MOZ_LOG, "selected": sorted(mozlog.SELECTED_RUNS), "ran": ran, "dns_trap_log": trap}
+
+
 def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
     measured = outcome.measured
     results = {r.cell: r for r in outcome.results}
@@ -398,11 +428,12 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
         diagnosis["queries_at_the_dns_trap"] = len(leaks)
         diagnosis["connectivity_service_queries_at_the_dns_trap"] = len(service)
     perimeter = {cell_id: [list(item) for item in p.why_os] for cell_id, p in measured.perimeters.items() if p.why_os}
-    report = {"part": "%d/%d" % part, "platform": measured.world.platform, "known_file": matrix.KNOWN_RELATIVE, "red": outcome.red, "known": outcome.verdict.known, "cells": report_cells, "os_perimeter": perimeter,
-              "diagnosis": diagnosis}
     folder = _report_folder()
     folder.mkdir(parents=True, exist_ok=True)
     stem = "dualstack-matrix-%s-%s" % (measured.world.platform, _label(part))
+    diagnosis["mozlog"] = write_diagnostic_logs(measured.world, folder, stem)
+    report = {"part": "%d/%d" % part, "platform": measured.world.platform, "known_file": matrix.KNOWN_RELATIVE, "red": outcome.red, "known": outcome.verdict.known, "cells": report_cells, "os_perimeter": perimeter,
+              "diagnosis": diagnosis}
     (folder / (stem + ".json")).write_text(json.dumps(report, indent=2, sort_keys=True, default=list) + "\n", encoding="utf-8")
     write_records(measured, folder / (stem + ".records"))
     path = folder / (stem + ".md")
