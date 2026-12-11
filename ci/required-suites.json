@@ -368,6 +368,22 @@
   "stock_firefox": true
  },
  {
+  "id": "wrapper.e2e.stock_twin.bodies",
+  "giro": "G2",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "min_tests": 1,
+  "exact": true,
+  "tests": [
+   "tests/test_the_response_bodies_the_client_holds_are_not_read_by_a_page_e2e.py"
+  ],
+  "marker": "e2e",
+  "needs_root": false,
+  "note": "One file, one leg. The twin of what a page reads while the client holds the bodies of its responses (one display case), measured against RETAIL Firefox 159 driven by Marionette alone, headed (the leg sets INVPW_RETAIL_FIREFOX to its firefox.exe), the reference first and ours second, one browser at a time, on a local server of the test: storage.estimate() and the cache hit of a resource before and after the page takes 100 responses of 1 MiB must read as on the reference (the duration of 5 cache hits too, against the reference's own range), and the load of a page of 100 scripts of 1 MiB, against the same page with 100 scripts of 1 KiB (5 rounds), must not take longer than the reference's own rounds allow (limits measured in the run). The verdict is 'the same as the reference' (tests/_stock_twin.py, tests/_retail_reference.py); the two records, with every raw time, are kept in invpw-evidence. The file is in no whole-suite row: the reference is installed only for this row's legs."
+ },
+ {
   "id": "wrapper.e2e.fontconfig",
   "giro": "G2",
   "os": [
@@ -407,7 +423,7 @@
   "os": [
    "linux"
   ],
-  "min_tests": 4821,
+  "min_tests": 4844,
   "exact": true,
   "tests": [
    "tests/test_a_162_message_is_read_like_a_161_one.py",
@@ -593,6 +609,7 @@
    "tests/test_set_input_files_payloads.py",
    "tests/test_strict_and_force.py",
    "tests/test_the_argument_does_not_rewrite_the_expression.py",
+   "tests/test_the_bodies_twin_verdicts_see_the_defects.py",
    "tests/test_the_callers_code_runs_once.py",
    "tests/test_the_capture_poll_asks_the_stream_for_a_frame.py",
    "tests/test_the_census_needs_no_package.py",
@@ -728,7 +745,7 @@
   "os": [
    "windows"
   ],
-  "min_tests": 4833,
+  "min_tests": 4856,
   "exact": true,
   "tests": [
    "tests/test_a_162_message_is_read_like_a_161_one.py",
@@ -916,6 +933,7 @@
    "tests/test_set_input_files_payloads.py",
    "tests/test_strict_and_force.py",
    "tests/test_the_argument_does_not_rewrite_the_expression.py",
+   "tests/test_the_bodies_twin_verdicts_see_the_defects.py",
    "tests/test_the_callers_code_runs_once.py",
    "tests/test_the_capture_poll_asks_the_stream_for_a_frame.py",
    "tests/test_the_census_needs_no_package.py",
