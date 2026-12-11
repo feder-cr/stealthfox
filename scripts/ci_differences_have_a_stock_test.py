@@ -37,13 +37,17 @@ THE CHECK
        on the same clause, then difference, deviation or divergence, singular or plural, and nothing is asked of the rest of the sentence ("a declared
        residual difference", "DECLARED RESIDUAL DIFFERENCE.", "a known deviation of the screen"). A difference that is called declared is a difference
        of the browser from something, and from retail or stock whether or not the sentence says so (the case #651 wrote "Declared residual
-       difference: ... shows only IPv4" and named no reference); it needs the reference as any other. A comparison of two builds of ours is written
-       without the adjective. The rules that take a sentence away (below) apply to it as to the others.
+       difference: ... shows only IPv4" and named no reference); it needs the reference as any other. The rules that take a sentence away (below)
+       apply to it as to the others, and two more apply to it alone (NOT occurrences): a sentence that compares two builds of ours, and a sentence
+       that names Playwright.
    A sentence ends at a full stop, an exclamation or a question mark followed by a space or a line break, and at a blank line; shape (1) is also
    cut at a colon or a semicolon. A line break inside a sentence (and a comment leader after it) does not end it; in code it ends it unless the
    lines are one comment or one string, and a Markdown heading is a sentence of its own.
    NOT occurrences: a statement about retail or stock ("stock does not read the adapters", "behaves like stock"); retail or stock in the next
-   sentence (it completes no shape but the bare form, which needs no reference at all); "undeclared differences"; "unlike retail-capture.yml" (a name that goes on with a hyphen or a letter
+   sentence (it completes no shape but the bare form, which needs no reference at all); for the bare form only, a sentence that names a comparison
+   of two builds of ours (the A/B: "A/B", or "our release" together with "our candidate", or "release and candidate"; "the declared differences of
+   the A/B between our release and our candidate") and a sentence that names Playwright (upstream or stock: a difference from Playwright is not one
+   from Firefox retail); "undeclared differences"; "unlike retail-capture.yml" (a name that goes on with a hyphen or a letter
    is another word); a phrase quoted whole ("ours differs from stock"); and a clause that, before the word of difference, states a condition, a
    verdict or a generic rule: when, whenever, if, unless, until, whether, where, se, red, every, any, each, all ("fails when the lists differ from
    retail", "every difference from retail is a leak", "RED, ours differs from stock"); and a negation, the past or a hypothesis that stands next
@@ -159,13 +163,37 @@ MARKER_RE = re.compile("|".join("(?P<m%d>(?<!\\w)(?:%s))" % (i, m[1]) for i, m i
 BARE = ("residual difference", _EN_BARE)
 BARE_RE = re.compile("(?<!\\w)(?:%s)" % BARE[1], re.IGNORECASE)
 MARKER_NAMES = tuple(m[0] for m in MARKERS) + (BARE[0],)
+# The bare form says "a declared difference" and no more, so the sentence it stands in tells what the difference is from. Two sentences are about
+# something else than a difference from Firefox retail, and the bare form does not count there: a comparison of two builds of ours (the A/B: "A/B",
+# or "our release" together with "our candidate", or "release and candidate"), and a difference from Playwright (upstream or stock), which is
+# another product. The shapes that name retail or stock are not touched by either.
+_SENTENCE_END = re.compile(r"[.!?][ \t]*(?:\r?\n|[ \t])|\r?\n[ \t]*\r?\n")
+_BUILDS_OF_OURS = (re.compile(r"(?<![\w/.-])A/B(?![\w/])"),
+                   re.compile(r"(?<![\w-])release[ \t]+and[ \t]+(?:our[ \t]+)?candidate(?![\w-])", re.IGNORECASE),
+                   re.compile(r"(?<![\w-])our[ \t]+release(?![\w-])[\s\S]*?(?<![\w-])our[ \t]+candidate(?![\w-])|"
+                              r"(?<![\w-])our[ \t]+candidate(?![\w-])[\s\S]*?(?<![\w-])our[ \t]+release(?![\w-])", re.IGNORECASE))
+_PLAYWRIGHT = re.compile(r"(?<![\w-])Playwright(?![\w-])", re.IGNORECASE)
+
+
+def sentence_around(text: str, found: re.Match) -> str:
+    """The sentence the match stands in: from the end of the last sentence break before it to the next one after it."""
+    before = [b for b in _SENTENCE_END.finditer(text, max(0, found.start() - 600), found.start())]
+    after = _SENTENCE_END.search(text, found.end())
+    return text[before[-1].end() if before else max(0, found.start() - 600):after.start() + 1 if after else len(text)]
+
+
+def is_about_something_else(text: str, found: re.Match) -> bool:
+    """Does the sentence of a bare match compare two builds of ours or name Playwright: a difference that is not one from Firefox retail?"""
+    sentence = sentence_around(text, found)
+    return _PLAYWRIGHT.search(sentence) is not None or any(rule.search(sentence) for rule in _BUILDS_OF_OURS)
 
 
 def find_markers(text: str) -> list[tuple[re.Match, str]]:
     """Every marker of the text as (match, name), in the order of the text: the shapes that name retail or stock first, then the bare form
-    where it does not overlap one of them."""
+    where it does not overlap one of them and its sentence is not about two builds of ours or about Playwright."""
     named = [(m, MARKER_NAMES[int(m.lastgroup[1:])]) for m in MARKER_RE.finditer(text)]
-    bare = [(m, BARE[0]) for m in BARE_RE.finditer(text) if not any(n.start() < m.end() and m.start() < n.end() for n, _ in named)]
+    bare = [(m, BARE[0]) for m in BARE_RE.finditer(text)
+            if not any(n.start() < m.end() and m.start() < n.end() for n, _ in named) and not is_about_something_else(text, m)]
     return sorted(named + bare, key=lambda pair: pair[0].start())
 # What comes before the marker, in its own clause, can take the claim away: a condition ("fails when the lists differ from retail"), the verdict
 # of a comparison ("RED, ours differs from stock"), a generic statement ("every difference from retail is a leak"), a negation ("no difference

@@ -220,6 +220,7 @@ NOT_OCCURRENCES = (
     ("no", "difference", "from", "retail", "is", "declared"),
     ("RED,", "ours", "differs", "from", "stock"),
     ("this", "differs", "from", "stock", "Playwright"),
+    ("the", "declared", "differences", "of", "the", "A/B", "between", "our", "release", "and", "our", "candidate"),
 )
 
 
@@ -410,7 +411,6 @@ BARE_OCCURRENCES = (    # an adjective and a difference, with no retail or stock
     ("a", "declared", "residual", "difference"),
     ("DECLARED", "RESIDUAL", "DIFFERENCE"),
     ("a", "known", "difference.", "Retail", "shows", "IPv6"),       # retail is in the next sentence: the bare form needs none
-    ("the", "declared", "differences", "of", "the", "A/B", "between", "our", "release", "and", "our", "candidate"),
     ("an", "intentional", "deviation", "of", "the", "screen"),
     ("a", "deliberate", "divergence"),
     ("the", "remaining", "differences", "are", "small"),
@@ -441,6 +441,58 @@ def test_the_bare_form_is_an_occurrence_with_a_marker_of_its_own(tmp_path):
 def test_what_takes_a_sentence_away_takes_the_bare_form_away(tmp_path):
     code, out = run(wrapper_repo(tmp_path, sentences(BARE_NOT_OCCURRENCES)))
     assert code == 0 and "0 occurrences" in out, out
+
+
+BARE_OF_OUR_BUILDS = (     # a comparison of two builds of ours is not a difference from retail: the bare form does not count
+    ("the", "declared", "differences", "of", "the", "A/B", "between", "our", "release", "and", "our", "candidate"),
+    ("a", "known", "difference", "of", "the", "A/B"),
+    ("the", "intentional", "deviations", "between", "our", "release", "and", "our", "candidate"),
+    ("the", "intentional", "deviations", "between", "our", "candidate", "and", "our", "release"),
+    ("the", "declared", "differences", "between", "the", "release", "and", "candidate", "builds"),
+    ("The", "A/B", "lists", "the", "declared", "differences."),
+)
+BARE_NEAR_OUR_BUILDS = (   # the sentence does not name a comparison of two builds of ours: still a bare occurrence
+    ("a", "declared", "difference", "between", "our", "release", "and", "the", "previous", "one"),
+    ("a", "known", "difference", "of", "our", "candidate"),
+    ("a", "known", "deviation", "of", "the", "file", "a/b"),
+    ("a", "known", "difference.", "The", "A/B", "compares", "our", "release", "and", "our", "candidate"),     # the A/B is in the next sentence
+    ("the", "known", "difference", "of", "the", "release", "or", "the", "candidate"),
+)
+BARE_OF_PLAYWRIGHT = (     # the sentence is about Playwright, which is another product: the bare form does not count
+    ("a", "deliberate", "divergence", "from", "upstream", "Playwright"),
+    ("a", "known", "difference", "from", "playwright"),
+    ("the", "declared", "deviation", "of", "this", "client,", "which", "Playwright", "does", "not", "have"),
+)
+BARE_NEAR_PLAYWRIGHT = (   # Playwright is not named in the sentence of the bare form: still an occurrence
+    ("a", "deliberate", "divergence", "from", "upstream.", "Playwright", "does", "the", "same"),
+    ("Playwright", "is", "the", "reference.", "A", "known", "difference", "remains"),
+    ("a", "known", "difference", "from", "playwright-core-ish", "names"),                # a word that goes on with a hyphen is another word
+    ("a", "known", "difference", "from", "retail", "and", "from", "Playwright"),           # a sentence that names retail keeps its own marker
+)
+
+
+def test_a_bare_difference_between_two_builds_of_ours_is_no_occurrence(tmp_path):
+    code, out = run(wrapper_repo(tmp_path, sentences(BARE_OF_OUR_BUILDS)))
+    assert code == 0 and "0 occurrences" in out, out
+
+
+def test_a_bare_difference_in_a_sentence_that_does_not_compare_two_builds_of_ours_is_an_occurrence(tmp_path):
+    code, out = run(wrapper_repo(tmp_path, sentences(BARE_NEAR_OUR_BUILDS)))
+    assert code == 1 and out.count('"%s" is declared with no' % BARE) == len(BARE_NEAR_OUR_BUILDS), out
+    for i in range(len(BARE_NEAR_OUR_BUILDS)):
+        assert "docs/n%d.md:1:" % i in out, (i, out)
+
+
+def test_a_bare_difference_in_a_sentence_that_names_playwright_is_no_occurrence(tmp_path):
+    code, out = run(wrapper_repo(tmp_path, sentences(BARE_OF_PLAYWRIGHT)))
+    assert code == 0 and "0 occurrences" in out, out
+
+
+def test_a_bare_difference_in_a_sentence_that_does_not_name_playwright_is_an_occurrence(tmp_path):
+    code, out = run(wrapper_repo(tmp_path, sentences(BARE_NEAR_PLAYWRIGHT)))
+    assert code == 1 and out.count("is declared with no") == len(BARE_NEAR_PLAYWRIGHT), out
+    for i in range(len(BARE_NEAR_PLAYWRIGHT)):
+        assert "docs/n%d.md:1:" % i in out, (i, out)
 
 
 def test_a_raise_and_a_why_part_say_no_bare_difference(tmp_path):
@@ -530,7 +582,7 @@ def test_a_listed_file_that_is_missing_or_not_json_or_has_no_list_cannot_be_chec
     assert code == 2 and "is not a list of {file, list}" in out, out
 
 
-PINNED_SHA256 = "0ca5c974c4f1db395f3bab52c0cde42aa0563b078d408a2586d5f72841e71bb4"
+PINNED_SHA256 = "b3b8516f42c188d3f163722b7d8d8731483721e260e12b3361b04612847e32a1"
 
 
 def test_the_script_of_this_repository_is_the_pinned_copy_of_the_reference():

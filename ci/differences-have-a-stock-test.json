@@ -6,13 +6,6 @@
   ],
   "debt": [
     {
-      "file": "CHANGELOG.md",
-      "marker": "residual difference",
-      "nth": 1,
-      "closes": "74: da assegnare (CHANGELOG, differenze note da Playwright stock)",
-      "why": "The section 'Known differences from stock Playwright' lists four differences (the url of a popup that turns into a download, the url of a frame of another site at DOMContentLoaded, the click time with the library client, the back-forward cache) measured by hand against Playwright's own Firefox; no test in a round compares them with stock Playwright as its declared expectation."
-    },
-    {
       "file": "ci/required-suites.json",
       "marker": "residual difference",
       "nth": 1,
@@ -48,13 +41,6 @@
       "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
     },
     {
-      "file": "scripts/ci_ab_host.py",
-      "marker": "residual difference",
-      "nth": 3,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
-    },
-    {
       "file": "scripts/ci_ab_network.py",
       "marker": "residual difference",
       "nth": 1,
@@ -76,27 +62,6 @@
       "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
     },
     {
-      "file": "scripts/ci_ab_network.py",
-      "marker": "residual difference",
-      "nth": 4,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
-    },
-    {
-      "file": "scripts/ci_ab_network.py",
-      "marker": "residual difference",
-      "nth": 5,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
-    },
-    {
-      "file": "scripts/ci_ab_network.py",
-      "marker": "residual difference",
-      "nth": 6,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
-    },
-    {
       "file": "scripts/ci_ab_oracle.py",
       "marker": "residual difference",
       "nth": 1,
@@ -107,20 +72,6 @@
       "file": "scripts/ci_ab_oracle.py",
       "marker": "residual difference",
       "nth": 2,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
-    },
-    {
-      "file": "scripts/ci_ab_oracle.py",
-      "marker": "residual difference",
-      "nth": 3,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
-    },
-    {
-      "file": "tests/data/ab_host_aa/45088980743-linux/SOURCES.md",
-      "marker": "residual difference",
-      "nth": 1,
       "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
       "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
     },
@@ -207,13 +158,6 @@
       "nth": 1,
       "closes": "74: da assegnare (finestra massimizzata, scarto di un pixel)",
       "why": "The docstring of the e2e test says that, away from scale 1.0, the offset of the events may differ from retail by one pixel; no `stock-test:` reference names the test that holds this as its declared expectation."
-    },
-    {
-      "file": "tests/test_the_network_oracle_declares_an_intended_difference.py",
-      "marker": "residual difference",
-      "nth": 1,
-      "closes": "74: da assegnare (il pm decide se la forma nuda esclude il confronto tra due build nostre)",
-      "why": "This sentence is about the A/B between two builds of ours (the published set against the candidate, ci/ab-*-expected.json), not about retail or stock; the bare form 'declared difference' flags it with no retail in the sentence. The sentence is left as written; whether the rule exempts a comparison of two builds of ours is for the pm to decide."
     },
     {
       "file": "tests/test_webgpu_adapter_is_declared_e2e.py",
