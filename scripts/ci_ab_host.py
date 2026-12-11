@@ -2132,7 +2132,7 @@ def judge(a: dict, b: dict, expected: list | None = None, a_a: bool = False, pla
             shows = bool(hit) if entry.get("category") == "file" else any(d["leaf"] == "proc." + entry.get("name", "") for d in hit)
             if not shows:
                 stale.append(entry)
-                problems.append("the declared difference %r (%s) does not show in this run: it is stale, remove it"
+                problems.append("the declared difference of the A/B %r (%s) does not show in this run: it is stale, remove it"
                                 % (entry.get("id", entry.get("name")), entry.get("reason", "")))
             for d in hit:
                 differences.remove(d)
