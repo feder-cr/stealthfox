@@ -56,7 +56,7 @@ on:
           - ubuntu-24.04
           - windows-latest
       input74:
-        description: "yes: the input-74 hunt (7 Windows shards); empty: the hunts above"
+        description: "yes: the input-74 hunt (7 Windows shards); diag: only the diagnostic shards 1-5; empty: the hunts above"
         required: false
         default: ""
 
@@ -104,7 +104,8 @@ jobs:
       fail-fast: false
       max-parallel: 7
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        # with input74=diag only the diagnostic shards 1-5 run
+        shard: ${{ fromJSON(inputs.input74 == 'diag' && '[1, 2, 3, 4, 5]' || '[1, 2, 3, 4, 5, 6, 7]') }}
     defaults:
       run:
         shell: bash

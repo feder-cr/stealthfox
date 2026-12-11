@@ -9,17 +9,19 @@ Only for the hunt branch hunt/input-74, never shipped. omni.ja is the one next t
   * modules/juggler/protocol/PageHandler.js: every mouse event Juggler hands to the widget, with its chrome point and the <browser> origin used.
 The diagnostic only reads, and writes only to the trace of Juggler (INVISIBLE_JUGGLER_TRACE_DIR).
 
-The jar of Mozilla (optimized) is not readable by zipfile: it is extracted with unzip, or with 7-Zip, into a temporary folder, the two files are changed, and the
-folder is written back as a stored (not deflated) archive, first to omni.ja.new, checked, then moved over omni.ja.
+The jar of Mozilla (optimized) is not readable by zipfile (the central directory is at the beginning, after a 4-byte preload size): it is read by a reader in
+pure Python (no unzip, no 7-Zip) into a temporary folder, the two files are changed, and the folder is written back as a stored (not deflated) archive, first
+to omni.ja.new, checked, then moved over omni.ja.
 """
 import hashlib
 import os
 import pathlib
 import shutil
-import subprocess
+import struct
 import sys
 import tempfile
 import zipfile
+import zlib
 
 CURSOR = "modules/juggler/StealthCursor.js"
 HANDLER = "modules/juggler/protocol/PageHandler.js"
@@ -106,26 +108,57 @@ def sha256(path):
 
 
 def extract(omni, dest):
-    """unzip first, then 7-Zip. The optimized jar has extra bytes at its beginning: unzip warns and extracts anyway (rc 1, or rc 2 "compensating";
-    measured on engine 73: all 2756 files extracted with rc 2), so rc 0-2 are accepted as long as the two files to change are there."""
-    tries = []
-    unzip = shutil.which("unzip")
-    if unzip:
-        tries.append(("unzip", [unzip, "-q", "-o", str(omni), "-d", str(dest)], (0, 1, 2)))
-    seven = "C:/Program Files/7-Zip/7z.exe"
-    if not os.path.exists(seven):
-        seven = shutil.which("7z")
-    if seven:
-        tries.append(("7z", [seven, "x", "-y", "-o" + str(dest), str(omni)], (0,)))
-    for name, cmd, ok in tries:
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode in ok and (dest / CURSOR).is_file() and (dest / HANDLER).is_file():
-            print("extracted with", name, "rc", r.returncode)
-            return
-        print(name, "did not work: rc", r.returncode, (r.stderr or r.stdout)[-300:], file=sys.stderr)
-        shutil.rmtree(dest, ignore_errors=True)
-        dest.mkdir()
-    fail("omni.ja could not be extracted with unzip or 7z, or %s / %s are missing" % (CURSOR, HANDLER))
+    """Read the optimized jar of Mozilla (mozpack/mozjar.py, JarWriter.finish) in pure Python and write its files under dest.
+
+    Layout: 4 bytes (little endian) of preload size; from offset 4 the central directory entries (signature 0x02014b50, 46 fixed bytes + name + extra +
+    comment) whose offsets, absolute in the file, point at the local headers; an end of central directory; then the local headers (0x04034b50, 30 fixed bytes
+    + name + extra) each followed by its data; and a last end of central directory (0x06054b50), the one read here. A normal jar (central directory at
+    its end) reads the same way. Compression 8 (deflate) or 0 (stored); crc32 and sizes are checked against the central directory."""
+    data = omni.read_bytes()
+    eocd = data.rfind(b"PK\x05\x06")
+    if eocd < 0 or eocd + 22 > len(data):
+        fail("%s: no end of central directory" % omni)
+    entries = struct.unpack_from("<H", data, eocd + 10)[0]
+    cdir_offset = struct.unpack_from("<I", data, eocd + 16)[0]
+    pos = cdir_offset
+    root = dest.resolve()
+    files = 0
+    for _ in range(entries):
+        if data[pos:pos + 4] != b"PK\x01\x02":
+            fail("%s: bad central directory entry at %d" % (omni, pos))
+        (_, _, _, _, method, _, _, crc, csize, usize, nlen, elen, clen) = struct.unpack_from("<4sHHHHHHIIIHHH", data, pos)
+        offset = struct.unpack_from("<I", data, pos + 42)[0]
+        name = data[pos + 46:pos + 46 + nlen].decode("utf-8")
+        pos += 46 + nlen + elen + clen
+        if data[offset:offset + 4] != b"PK\x03\x04":
+            fail("%s: bad local header of %s at %d" % (omni, name, offset))
+        lnlen, lelen = struct.unpack_from("<HH", data, offset + 26)
+        start = offset + 30 + lnlen + lelen
+        raw = data[start:start + csize]
+        if len(raw) != csize:
+            fail("%s: %s is truncated" % (omni, name))
+        if method == 8:
+            d = zlib.decompressobj(-15)
+            body = d.decompress(raw) + d.flush()
+        elif method == 0:
+            body = raw
+        else:
+            fail("%s: %s has the compression method %d" % (omni, name, method))
+        if len(body) != usize or zlib.crc32(body) & 0xFFFFFFFF != crc:
+            fail("%s: %s does not match the size or crc32 of the central directory" % (omni, name))
+        if name.endswith("/"):
+            continue
+        if name.startswith(("/", "\\")) or ".." in name.replace("\\", "/").split("/") or ":" in name.split("/")[0]:
+            fail("%s: unsafe name %r" % (omni, name))
+        out = (dest / name).resolve()
+        if root not in out.parents:
+            fail("%s: %r leaves the folder" % (omni, name))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(body)
+        files += 1
+    if not ((dest / CURSOR).is_file() and (dest / HANDLER).is_file()):
+        fail("%s / %s are missing from omni.ja" % (CURSOR, HANDLER))
+    print("extracted", files, "files in pure Python")
 
 
 def patch(path, old, new, what):
