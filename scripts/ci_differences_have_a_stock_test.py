@@ -8,7 +8,11 @@ shows. That test is in a round, and the gap is its declared expectation. The cas
 
     python <this script> [--root <repo>] [--config <file>] [--main-ref origin/main] [--inventory]
 
-THIS FILE IS THE SAME TEXT IN EVERY REPOSITORY. What differs is in the repository's own configuration, `ci/differences-have-a-stock-test.json`
+THIS FILE IS THE SAME TEXT IN EVERY REPOSITORY.
+THE REFERENCE COPY is the one in the core (`oss-invisible/core`, `scripts/ci_differences_have_a_stock_test.py`); the wrapper (`scripts/ci_differences_have_a_stock_test.py`)
+and the series (`tools/differences_have_a_stock_check.py`) each carry a copy of it, and the test of each repository pins the sha256 of its own copy; a change is made in
+the core and copied byte for byte into the other two, with the sha256 in the three tests updated.
+What differs is in the repository's own configuration, `ci/differences-have-a-stock-test.json`
 (or `tools/differences-have-a-stock-test.json`, the first that exists): its `rule` says which decision file is printed in every problem line
 (the check refuses, exit 2, when that file is not in the repository), its `kind` says how that repository's rounds are read and the rest of the
 file says where they are. Nothing in this script names a repository. One function, `report`, builds every line the check prints; where the

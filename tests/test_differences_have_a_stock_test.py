@@ -461,3 +461,18 @@ def test_a_listed_file_that_is_missing_or_not_json_or_has_no_list_cannot_be_chec
         assert code == 2 and "the check cannot run" in out and "is not a list" in out, (label, out)
     code, out = run(exceptions_repo(tmp_path / "shape", {"exceptions": []}, exception_files=[{"file": EXCEPTIONS}]))
     assert code == 2 and "is not a list of {file, list}" in out, out
+
+
+PINNED_SHA256 = "4708ea1823c10b4068c0e58a31956e579f0593c84b6e21e5f6e13fc08c6d1c53"
+
+
+def test_the_script_of_this_repository_is_the_pinned_copy_of_the_reference():
+    import hashlib
+
+    found = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+    assert found == PINNED_SHA256, (
+        "the script of this repository is not the pinned copy: the reference copy is `scripts/ci_differences_have_a_stock_test.py` in the core "
+        "(`oss-invisible/core`); a change is made there and copied byte for byte into the wrapper (`scripts/ci_differences_have_a_stock_test.py`) "
+        "and the series (`tools/differences_have_a_stock_check.py`), and PINNED_SHA256 is updated in the test of each of the three repositories "
+        f"(found {found})"
+    )
