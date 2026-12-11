@@ -145,12 +145,17 @@ def an_exit(*, verdict: Optional[str] = None, v4: Optional[str] = "203.0.113.7",
     return Exit(v6 or v4, v4, v6, probe, None)
 
 
-def lab_database_bytes() -> bytes:
-    """The GeoIP database of the lab, from ``scripts/ci_lab_geoip.py`` (the same bytes on every run)."""
+def lab_geoip() -> Any:
+    """The module ``scripts/ci_lab_geoip.py`` (its ``NETWORKS`` table is where the addresses of the lab's exits are)."""
     spec = importlib.util.spec_from_file_location("ci_lab_geoip_of_the_tests", ROOT / "scripts" / "ci_lab_geoip.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.build_bytes()
+    return module
+
+
+def lab_database_bytes() -> bytes:
+    """The GeoIP database of the lab, from ``scripts/ci_lab_geoip.py`` (the same bytes on every run)."""
+    return lab_geoip().build_bytes()
 
 
 def use_the_lab_database(patch: Any, directory: Path, environ: Optional[Dict[str, str]] = None) -> Optional[Path]:
