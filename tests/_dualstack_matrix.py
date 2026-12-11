@@ -303,6 +303,10 @@ ENGINE_WITHOUT_P6 = 74
 #: The first engine whose core takes an IPv6 STUN server (``[ip]:port``) in ``udp_stun_servers`` and writes it to ``stealthfox.network.exit_stun_servers``: the cells that ask it launch ours with the lab's STUN over
 #: IPv4 and over IPv6 from this engine on, and as before (no ``udp_stun_servers``) before it, where the core refuses an IPv6 literal.
 ENGINE_WITH_STUN6 = 74
+#: The first engine whose HTTP/2 CONNECT names an origin the browser does not replace with an address it resolved as Mozilla's expression does (engine source commit 0510a2bbec, netwerk/protocol/http/StealthConnectTarget.cpp,
+#: ``StealthConnectAuthorityOf``: the origin is returned unchanged; Firefox 159 netwerk/protocol/http/Http2StreamTunnel.cpp:309-312 builds ``GetOrigin() + ":" + port``, so an IPv6 literal is written without brackets, the
+#: same as retail). Only an address resolved through the proxy is written as an RFC 3986 authority (bracketed). Before it the engine writes the literal unbracketed and puts the name of a destination in the authority.
+ENGINE_WITH_MOZILLA_AUTHORITY = 74
 
 
 def engine_number() -> int:
@@ -423,7 +427,8 @@ class ProxyDiagnosis:
 
 
 #: D<n>: the HTTPS proxy that takes CONNECT inside HTTP/2 is asked, by ours and by retail, for the IPv6 literal of the site and for a name that resolves only to IPv6. The raw ``:authority`` of ours must be
-#: ``[address]:port`` for both (RFC 3986 section 3.2.2; ``check_h2_authority``: the address is the one the browser resolved); the one of retail is reported, never judged (it is the case of a defect of Mozilla's).
+#: ``[address]:port`` (RFC 3986 section 3.2.2; ``check_h2_authority``: the address is the one the browser resolved) for the name, and for the literal before ``ENGINE_WITH_MOZILLA_AUTHORITY``; from that engine on the literal is
+#: written as Mozilla's expression builds it, unbracketed like retail (``h2_expected_form``). The one of retail is reported, never judged (it is the case of a defect of Mozilla's: port-08 of the series, a defect that is also in stock Firefox gets no patch).
 PROXY_DIAGNOSES: Tuple[ProxyDiagnosis, ...] = (ProxyDiagnosis("d-h2-authority-of-an-ipv6-literal", "clipx", H2_ROAD, "h2-authority"),)
 
 
@@ -1210,17 +1215,29 @@ def h2_authority_readings(proxy_log: Sequence[Dict[str, Any]], site_port: int) -
     return {"lit6": lit6, "v6only": v6only}
 
 
-def check_h2_authority(proxy_log: Sequence[Dict[str, Any]], site_port: int) -> List[Difference]:
-    """For each destination of ``H2_DESTINATIONS`` the raw ``:authority`` of the CONNECT inside HTTP/2 that ours sent is in the IP-literal form with brackets, ``[address]:port`` (RFC 3986 section 3.2.2), the
-    address being the one the browser resolved. The proxy records the value as it arrived and never corrects it. A value that was not recorded is unmeasured (red), never an agreement. Only the run of
-    ours is read: retail's is reported, never judged."""
+def h2_expected_form(destination: str, engine: Optional[int] = None) -> str:
+    """The form the raw ``:authority`` of ours is expected in for ``destination`` at ``engine`` (the one the installed core is sealed to when None, ``engine_number``). The name that resolves only to IPv6 is the address
+    the browser resolved through the proxy: ``bracketed`` at every engine. The IPv6 literal of the site is an origin the browser does not replace: before ``ENGINE_WITH_MOZILLA_AUTHORITY`` it is expected ``bracketed``; from it
+    on it is ``unbracketed``, the origin as Mozilla's expression builds it (Firefox 159 Http2StreamTunnel.cpp:309-312, ``GetOrigin() + ":" + port``; engine source commit 0510a2bbec, StealthConnectTarget.cpp,
+    ``StealthConnectAuthorityOf``), the same as retail."""
+    if destination == "lit6" and (engine_number() if engine is None else engine) >= ENGINE_WITH_MOZILLA_AUTHORITY:
+        return UNBRACKETED
+    return BRACKETED
+
+
+def check_h2_authority(proxy_log: Sequence[Dict[str, Any]], site_port: int, engine: Optional[int] = None) -> List[Difference]:
+    """For each destination of ``H2_DESTINATIONS`` the raw ``:authority`` of the CONNECT inside HTTP/2 that ours sent is in the form ``h2_expected_form`` gives at ``engine``: the IP-literal form with brackets,
+    ``[address]:port`` (RFC 3986 section 3.2.2), the address being the one the browser resolved (the name that resolves only to IPv6 at every engine, the literal of the site before ``ENGINE_WITH_MOZILLA_AUTHORITY``),
+    and the origin unchanged, ``address:port`` as retail writes it, for the literal from that engine on. The proxy records the value as it arrived and never corrects it. A value that was not recorded is
+    unmeasured (red), never an agreement. Only the run of ours is read: retail's is reported, never judged."""
     out: List[Difference] = []
     for destination, reading in h2_authority_readings(proxy_log, site_port).items():
         column = "%s.%s" % (H2_COLUMN, destination)
+        expected = h2_expected_form(destination, engine)
         if reading == UNMEASURED:
-            out.append(_unmeasured(column, BRACKETED))
-        elif reading != BRACKETED:
-            out.append(Difference(column, "%s ours=%s expected=%s" % (column, reading, BRACKETED)))
+            out.append(_unmeasured(column, expected))
+        elif reading != expected:
+            out.append(Difference(column, "%s ours=%s expected=%s" % (column, reading, expected)))
     return out
 
 

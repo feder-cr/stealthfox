@@ -1371,7 +1371,8 @@ def named(port: int = SITE_PORT) -> Dict[str, Any]:
 ], ids=["both bracketed", "73: unbracketed literal and a name", "the literal bracketed and the name not resolved", "the name not visited", "both unbracketed", "another name", "only another name",
         "no record of the name", "no record of the literal", "other ports", "no authority", "no h2 record", "no record"])
 def test_the_raw_authority_of_ours_is_the_bracketed_form_for_the_literal_and_for_the_name_and_an_absent_value_is_red(log, signatures):
-    found = m.check_h2_authority(log, SITE_PORT)
+    """The engine 73: the literal is expected bracketed as well (the engine 74 writes it as Mozilla does, see the test of the engine 74 below)."""
+    found = m.check_h2_authority(log, SITE_PORT, engine=73)
     assert [d.signature for d in found] == signatures
     assert [d.unmeasured for d in found] == [sig.endswith("ours=unmeasured expected=bracketed") for sig in signatures]
     diagnosis = "d-h2-authority-of-an-ipv6-literal"
@@ -1380,6 +1381,42 @@ def test_the_raw_authority_of_ours_is_the_bracketed_form_for_the_literal_and_for
     assert all("ours=unmeasured" not in sig or any(sig in line and "unmeasured" in line for line in verdict.red) for sig in signatures)
     declared = [entry(cell=diagnosis, signature=sig) for sig in signatures if "unmeasured" not in sig]
     assert len(m.judge([m.CellResult(diagnosis, list(found))], declared, {}, [diagnosis]).red) == sum("unmeasured" in sig for sig in signatures)
+
+
+UNMEASURED_LIT6_74 = "h2.authority.lit6 ours=unmeasured expected=unbracketed"
+LIT6_BRACKETED_74 = "h2.authority.lit6 ours=bracketed expected=unbracketed"
+
+
+@pytest.mark.parametrize("log, signatures", [
+    ([bare(), bracketed()], []),
+    ([bare(), bare()], ["h2.authority.v6only ours=unbracketed expected=bracketed"]),
+    ([bracketed(), bracketed()], [LIT6_BRACKETED_74]),
+    ([bracketed(), named()], [LIT6_BRACKETED_74, V6ONLY_NAME]),
+    ([bare(), named()], [V6ONLY_NAME]),
+    ([bare(), h2_record("dual.test:%d" % SITE_PORT)], ["h2.authority.v6only ours=other expected=bracketed"]),
+    ([h2_record("dual.test:%d" % SITE_PORT)], ["h2.authority.lit6 ours=other expected=unbracketed", "h2.authority.v6only ours=other expected=bracketed"]),
+    ([bare()], [UNMEASURED_V6ONLY]),
+    ([named()], [UNMEASURED_LIT6_74, V6ONLY_NAME]),
+    ([bare(port=SITE_PORT + 1), bracketed(port=443)], [UNMEASURED_LIT6_74, UNMEASURED_V6ONLY]),
+    ([], [UNMEASURED_LIT6_74, UNMEASURED_V6ONLY]),
+], ids=["literal unbracketed and name bracketed", "both unbracketed", "both bracketed", "literal bracketed and a name", "literal unbracketed and a name", "another name", "only another name",
+        "no record of the name", "no record of the literal", "other ports", "no record"])
+def test_the_raw_authority_of_the_engine_74_is_the_origin_as_mozilla_writes_it_for_the_literal_and_the_bracketed_form_for_the_resolved_name(log, signatures):
+    """Engine source commit 0510a2bbec (StealthConnectTarget.cpp, StealthConnectAuthorityOf): an origin the browser does not replace is returned unchanged, as Firefox 159 Http2StreamTunnel.cpp:309-312 builds it
+    (``GetOrigin() + ":" + port``, no brackets, the same as retail); only an address resolved through the proxy is written as an RFC 3986 authority."""
+    found = m.check_h2_authority(log, SITE_PORT, engine=74)
+    assert [d.signature for d in found] == signatures
+    assert [d.unmeasured for d in found] == ["ours=unmeasured" in sig for sig in signatures]
+    assert m.check_h2_authority(log, SITE_PORT, engine=75) == found and m.ENGINE_WITH_MOZILLA_AUTHORITY == 74
+    assert [m.h2_expected_form(d, 74) for d in m.H2_DESTINATIONS] == ["unbracketed", "bracketed"] and [m.h2_expected_form(d, 73) for d in m.H2_DESTINATIONS] == ["bracketed", "bracketed"]
+
+
+def test_the_expected_authority_is_the_one_of_the_engine_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
+    for number, expected in ((73, "bracketed"), (74, "unbracketed")):
+        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        assert m.h2_expected_form("lit6") == expected and m.h2_expected_form("v6only") == "bracketed"
+        assert [d.signature for d in m.check_h2_authority([bracketed(), bracketed()], SITE_PORT)] == ([] if number == 73 else [LIT6_BRACKETED_74])
+        assert [d.signature for d in m.check_h2_authority([bare(), bracketed()], SITE_PORT)] == ([LIT6_UNBRACKETED] if number == 73 else [])
 
 
 def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_destinations_are_told_apart_by_the_order_of_the_records():
@@ -1394,8 +1431,10 @@ def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_destinat
     assert "A" not in lab.ZONE_RECORDS[V6ONLY] and m.WORKLOADS["h2-authority"]["destinations"] == list(m.H2_DESTINATIONS) == ["lit6", "v6only"]
 
 
-def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_verdict():
+def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_verdict(monkeypatch):
     import inspect
+
+    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 73)
 
     diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
     assert list(inspect.signature(m.judge_diagnosis).parameters) == ["diagnosis", "ours", "ports"], "no retail argument: the retail run is reported and never judged"
@@ -1415,6 +1454,24 @@ def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_v
     assert m.control_problems({}, [diagnosis.reference]) != [] and diagnosis.reference not in m.references_of(list(m.cells_catalogue())), "the retail run of the diagnosis is no reference of a cell"
     launched_not = m.judge_diagnosis(diagnosis, m.RunData(record(launch_ok=False)), fake_ports())
     assert [d.signature for d in launched_not.differences] == ["launch ours=failed:GeoTimezoneError expected=ok"]
+
+
+def test_the_diagnosis_of_the_engine_74_judges_the_literal_unbracketed_and_the_known_differences_of_the_engine_73_no_longer_apply(monkeypatch):
+    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 74)
+    diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
+    good = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bare(), bracketed()]), fake_ports())
+    assert good.differences == [] and good.readings_ours == {"h2.authority.lit6": "unbracketed", "h2.authority.v6only": "bracketed"}
+    assert m.judge([good], [], {}, [diagnosis.id]).red == []
+    old = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bracketed(), named()]), fake_ports())
+    assert [d.signature for d in old.differences] == [LIT6_BRACKETED_74, V6ONLY_NAME]
+    # the entries of the engine 73 (until_engine 74) do not cover the engine 74: both are red there, and the literal unbracketed is no longer a difference to declare
+    known = [e for e in m.read_known()["differences"] if e["cell"] == diagnosis.id]
+    assert {e["signature"] for e in known} == {LIT6_UNBRACKETED, V6ONLY_NAME} and all(e["until_engine"] == 74 for e in known)
+    assert len(m.judge([old], known, {}, [diagnosis.id], engine=74).red) >= 2
+    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 73)
+    bad73 = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bare(), named()]), fake_ports())
+    assert [d.signature for d in bad73.differences] == [LIT6_UNBRACKETED, V6ONLY_NAME]
+    assert m.judge([bad73], known, {}, [diagnosis.id], engine=73).red == []
 
 
 def test_the_diagnosis_runs_once_for_each_platform_and_its_ids_are_what_the_known_file_may_name():
@@ -1449,7 +1506,7 @@ def test_the_target_of_the_connect_of_the_preconnect_is_an_address_and_an_absent
 def test_the_signatures_of_the_known_file_are_the_ones_the_checks_write_and_the_file_names_the_line_of_74():
     entries = {(e["cell"], e["signature"]): e for e in m.read_known()["differences"]}
     h2 = "d-h2-authority-of-an-ipv6-literal"
-    written = [(h2, d.signature) for d in m.check_h2_authority([bare(), named()], SITE_PORT)] + [("preconnect-http-proxy", m.check_connect_target([http_connect("name")], SITE_PORT).signature)]
+    written = [(h2, d.signature) for d in m.check_h2_authority([bare(), named()], SITE_PORT, engine=73)] + [("preconnect-http-proxy", m.check_connect_target([http_connect("name")], SITE_PORT).signature)]
     assert written == [(h2, LIT6_UNBRACKETED), (h2, V6ONLY_NAME), ("preconnect-http-proxy", "connect.target ours=name expected=literal")]
     for key in written:
         assert not any(ch.isdigit() for ch in key[1].split("=", 1)[1].split()[0]), "a signature carries no port"
