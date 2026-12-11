@@ -1104,3 +1104,77 @@ def test_ours_is_launched_without_the_two_prefs(monkeypatch):
 
 def test_a_pref_of_the_case_wins_over_the_restored_one():
     assert cells.side_prefs("retail", parsed("retail", prefs={CONNECTIVITY_PREF: False}))[CONNECTIVITY_PREF] is False
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the Firefox log of the selected runs (diagnosis)
+
+def test_the_selected_runs_of_the_firefox_log_are_four_and_named_as_the_runs_are(tmp_path):
+    import _dualstack_mozlog as mozlog
+    import _dualstack_matrix as matrix
+    import test_dualstack_matrix_e2e as e2e
+
+    assert mozlog.SELECTED_RUNS == {"ours-proxy-socks5-both-v4", "ours-direct-cli46", "ours-remote-cli46", "retail-cli46_standard"}
+    cell_ids = {c.id for c in matrix.cells_catalogue()}
+    assert {r[len("ours-"):] for r in mozlog.SELECTED_RUNS if r.startswith("ours-")} <= cell_ids, "a selected cell that is not in the catalogue is never logged"
+    assert e2e._run_name("retail-" + matrix.Reference("cli46", "standard").id) in mozlog.SELECTED_RUNS
+    assert mozlog.MOZ_LOG.split(",") == ["timestamp", "sync", "nsHttp:5", "nsHostResolver:5", "TRR:5"] and "rotate" not in mozlog.MOZ_LOG
+
+
+def test_a_run_that_is_not_selected_gets_no_log_variable_and_a_selected_one_a_file_of_its_own(tmp_path):
+    import _dualstack_mozlog as mozlog
+
+    assert mozlog.environment("ours-direct-cli4", tmp_path) == {} and mozlog.environment("retail-cli46_hint", tmp_path) == {}
+    env = mozlog.environment("ours-direct-cli46", tmp_path)
+    assert env["MOZ_LOG"] == mozlog.MOZ_LOG
+    name = Path(env["MOZ_LOG_FILE"]).name
+    assert name == "mozlog-ours-direct-cli46.%PID.moz.log", "the side and the cell are in the name, and Firefox puts the id of each process where %PID is"
+    assert Path(env["MOZ_LOG_FILE"]).parent == tmp_path
+    assert mozlog.environment("retail-cli46_standard", tmp_path)["MOZ_LOG_FILE"].endswith("mozlog-retail-cli46_standard.%PID.moz.log")
+
+
+def test_the_core_lets_the_log_variables_through_to_the_engine():
+    import _dualstack_mozlog as mozlog
+    from invisible_core import _engine_env
+
+    env = {"MOZ_LOG": mozlog.MOZ_LOG, "MOZ_LOG_FILE": "x.%PID.moz.log", "MOZ_DISABLE_SOCKET_PROCESS": "1", "PATH": "p"}
+    kept = _engine_env.without_the_hosts(env)
+    assert kept == {"MOZ_LOG": mozlog.MOZ_LOG, "MOZ_LOG_FILE": "x.%PID.moz.log", "PATH": "p"}, "the two variables arrive, the host's other MOZ_ variables do not"
+
+
+def test_every_file_of_a_run_is_compressed_and_only_that_runs(tmp_path):
+    import gzip
+    import _dualstack_mozlog as mozlog
+
+    (tmp_path / "mozlog-ours-direct-cli46.11.moz.log").write_bytes(b"main\n" * 100)
+    (tmp_path / "mozlog-ours-direct-cli46.12.moz.log").write_bytes(b"socket\n")
+    (tmp_path / "mozlog-ours-direct-cli46.13.moz.log.child-1").write_bytes(b"child\n")
+    (tmp_path / "mozlog-ours-remote-cli46.21.moz.log").write_bytes(b"other run\n")
+    made = mozlog.compress("ours-direct-cli46", tmp_path)
+    assert [p.name for p in made] == ["mozlog-ours-direct-cli46.11.moz.log.gz", "mozlog-ours-direct-cli46.12.moz.log.gz", "mozlog-ours-direct-cli46.13.moz.log.child-1.gz"]
+    assert gzip.open(made[0]).read() == b"main\n" * 100
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.endswith(".gz")) == ["mozlog-ours-remote-cli46.21.moz.log"], "the originals are gone, the other run's file is not touched"
+    assert mozlog.compress("ours-direct-cli46", tmp_path) == [], "a second call finds nothing to compress"
+    assert mozlog.compress("retail-cli46_standard", tmp_path) == [], "a run with no file is an empty list, not an error"
+
+
+def test_the_report_says_which_file_each_selected_run_made_or_no_file_and_keeps_the_raw_trap_log(tmp_path):
+    import gzip
+    import json
+    import _dualstack_mozlog as mozlog
+    import test_dualstack_matrix_e2e as e2e
+
+    work, report = tmp_path / "work", tmp_path / "report"
+    (work / "mozlog").mkdir(parents=True)
+    (work / "mozlog" / "mozlog-ours-direct-cli46.7.moz.log").write_bytes(b"line\n")
+    made = mozlog.compress("ours-direct-cli46", work / "mozlog")
+    trap = work / "trap-log.jsonl"
+    trap.write_text('{"name": "a.test"}\n', encoding="utf-8")
+    world = e2e.World("linux", work, None, work / "ca", work / "geo", lambda net: [], work / "s.jsonl", [], trap, {}, None, {"ours-direct-cli46": made, "retail-cli46_standard": []})
+    said = e2e.write_diagnostic_logs(world, report, "dualstack-matrix-linux-1of4")
+    assert said["ran"] == {"ours-direct-cli46": ["dualstack-matrix-linux-1of4.mozlog/mozlog-ours-direct-cli46.7.moz.log.gz"], "retail-cli46_standard": mozlog.NO_FILE}
+    assert said["dns_trap_log"] == "dualstack-matrix-linux-1of4.mozlog/dns-trap-log.jsonl.gz" and said["modules"] == mozlog.MOZ_LOG
+    folder = report / "dualstack-matrix-linux-1of4.mozlog"
+    assert gzip.open(folder / "mozlog-ours-direct-cli46.7.moz.log.gz").read() == b"line\n"
+    assert json.loads(gzip.open(folder / "dns-trap-log.jsonl.gz").read())["name"] == "a.test"
+    world.trap_log = None
+    assert e2e.write_diagnostic_logs(world, report, "dualstack-matrix-windows-1of3")["dns_trap_log"] == mozlog.NO_FILE
