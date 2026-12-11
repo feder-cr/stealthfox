@@ -1512,6 +1512,8 @@ def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the
         wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6/%s" % first: bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
                   "doh.types ours=none expected=A+AAAA": bootstrap, "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}
         wanted.update({"h3.%s ours=n/a retail=%s" % (dest, h3): bootstrap for dest in ("dual", "h3hint", "v6only")})
+        if cell == "proxy-socks5-both-v6":      # run 48691380194, part 8 (webrtc.stun): ours does not resolve the STUN name, so its one srflx6 is answered by the literal only, retail's two by the literal and the name
+            wanted["webrtc.reflexive -rel:srflx/6/udp/matches_host=False -srflx/udp/6/public"] = bootstrap
         assert declared[cell] == wanted, cell
     for cell in ("proxy-http-v6", "proxy-https-v6"):
         assert declared[cell] == {"webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}, cell

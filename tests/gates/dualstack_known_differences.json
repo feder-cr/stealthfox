@@ -241,6 +241,12 @@
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
     {
+      "cell": "proxy-socks5-both-v6",
+      "signature": "webrtc.reflexive -rel:srflx/6/udp/matches_host=False -srflx/udp/6/public",
+      "why": "Behind a SOCKS5 proxy whose exit has only IPv6 ours does not resolve the name of the STUN server (doh.names none), so it has one server-reflexive IPv6 candidate, answered only by the STUN server given as a literal (srflx/udp/6/px.wan6<-lit6), where retail has two, each answered by the literal and by the name (srflx/udp/6/cli6.lan6<-lit6+name); run 48691380194, part 8.",
+      "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
+    },
+    {
       "cell": "proxy-socks5-none-v6",
       "signature": "tcp.dual ours=error retail=ok/6/h2",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
