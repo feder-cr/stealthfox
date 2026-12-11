@@ -36,7 +36,7 @@ THE CHECK
    is another word); a phrase quoted whole ("ours differs from stock"); and a clause that, before the word of difference, states a condition, a
    verdict or a generic rule: when, whenever, if, unless, until, whether, where, se, red, every, any, each, all ("fails when the lists differ from
    retail", "every difference from retail is a leak", "RED, ours differs from stock"); and a negation, the past or a hypothesis that stands next
-   to the word of difference: no, not, never, nothing, without, nessun, nessuno, nessuna, was, were, would, with at most 3 words between it and the
+   to the word of difference: no, not, never, nothing, without, was, were, would, with at most 3 words between it and the
    marker, the words separated only by spaces or by a line break and a comment leader, and no punctuation between ("no difference from retail",
    "it does not differ from retail", "it was the only divergence from stock"; with a comma between, or 4 words, the sentence is read as it
    stands: in "not met, the rows differ from stock" the negation no longer reaches the marker); in Markdown, a sentence under the `**Why.**` or `**Don't.**`
@@ -151,7 +151,7 @@ MARKER_NAMES = tuple(m[0] for m in MARKERS)
 _CLAUSE_START = re.compile(r"[.!?:;][ \t]*(?:\r?\n|[ \t])|\r?\n[ \t]*\r?\n")
 _NO_CLAIM = re.compile(r"(?<![\w-])(?:when|whenever|if|unless|until|whether|where|red|every|any|each|all|se)(?![\w-])", re.IGNORECASE)
 _NEXT_SEP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*(?:(?:/{2,3}|/\*|#|\*)[ \t]*)?)"
-_NO_CLAIM_NEXT = re.compile(r"(?<![\w-])(?:no|not|never|nothing|without|nessun[oa]?|was|were|would)(?![\w-])(?:%s[\w-]+){0,3}%s?$" % (_NEXT_SEP, _NEXT_SEP),
+_NO_CLAIM_NEXT = re.compile(r"(?<![\w-])(?:no|not|never|nothing|without|was|were|would)(?![\w-])(?:%s[\w-]+){0,3}%s?$" % (_NEXT_SEP, _NEXT_SEP),
                             re.IGNORECASE)
 
 
