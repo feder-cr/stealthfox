@@ -55,8 +55,8 @@ def test_the_fake_stun_answers_an_ipv6_mapped_address_on_ipv4_and_on_ipv6():
         stun.close()
     try:
         stun6 = FakeStun(V6_EXIT, bind_host="::1")
-    except OSError as exc:                       # no IPv6 loopback on this machine: the IPv4 half above is the whole test
-        pytest.skip("no IPv6 loopback (%s)" % exc)
+    except OSError as exc:                       # this test stands on an IPv6 loopback: a machine without one is a machine the lab cannot run on
+        pytest.fail("this machine has no usable IPv6 loopback (::1), which the fake STUN server of an IPv6 exit listens on in this test: %s" % exc)
     try:
         assert _mapped_of(_ask(socket.AF_INET6, stun6.address[:2], _binding(txid)), txid) == V6_EXIT
     finally:
@@ -88,12 +88,20 @@ def test_the_relay_of_a_gateway_with_an_ipv6_exit_carries_an_ipv6_destination_an
             answer = _ask(socket.AF_INET, relay, request)
             assert answer[:4] == b"\x00\x00\x00\x04" and socket.inet_ntop(socket.AF_INET6, answer[4:20]) == V6_STUN_NUMBER, "the answer is not framed as from the IPv6 literal"
             assert _mapped_of(answer[22:], txid) == V6_EXIT
-            # A datagram to another IPv6 destination goes nowhere.
+            # A datagram to another IPv6 destination goes nowhere. The proof is an event, not a pause: the relay reads one socket in order, so once the answer to a
+            # second datagram (the IPv6 STUN literal, which it does carry) is here, the first one has been routed. The gateway refused and recorded it, and no
+            # answer to it is waiting on the socket.
+            txid2 = bytes(range(24, 36))
             other = (b"\x00\x00\x00\x04" + socket.inet_pton(socket.AF_INET6, V6_OTHER_EXIT) + struct.pack("!H", STUN_PORT) + _binding(txid))
+            again = (b"\x00\x00\x00\x04" + socket.inet_pton(socket.AF_INET6, V6_STUN_NUMBER) + struct.pack("!H", STUN_PORT) + _binding(txid2))
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                client.settimeout(0.5)
+                client.settimeout(5)
                 client.sendto(other, relay)
-                with pytest.raises(socket.timeout):
+                client.sendto(again, relay)
+                assert _mapped_of(client.recv(2048)[22:], txid2) == V6_EXIT, "the first datagram was answered, or the answer is not the second's"
+                assert (V6_OTHER_EXIT, STUN_PORT) in gateway.guard.refused("udp"), gateway.guard.refused("udp")
+                client.setblocking(False)
+                with pytest.raises(BlockingIOError):
                     client.recv(2048)
         finally:
             control.close()
