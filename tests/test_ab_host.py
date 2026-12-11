@@ -260,7 +260,7 @@ def test_nothing_is_excused_there_is_no_list_of_noise():
 
 
 # -
-# The declared differences.
+# The declared differences of the A/B.
 
 #: The host only rows of the A/B of Linux (candidate run 47107160488, tests/data/ab_host_linux/diff-47107160488.json): 104 leaves, the same in each of its 5 seeds.
 HOST_ONLY_LINUX_ROWS = 104
@@ -2481,7 +2481,7 @@ def with_system(fp, per_launch):
 
 
 def _no_declared_differences(tmp_path):
-    """A unit case hands in its own declared differences (none), never the rows of the real ci/ab-host-expected.json."""
+    """A unit case hands in its own declared differences of the A/B (none), never the rows of the real ci/ab-host-expected.json."""
     path = tmp_path / "no-declared-differences.json"
     path.write_text(json.dumps({"format": host.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
     return path
@@ -2921,7 +2921,7 @@ def test_the_staged_package_is_a_copy_of_the_whole_tree_with_its_links_and_a_lef
 
 
 # -
-# The graphics probe is `gfxtest`: the declared difference names the real process, and covers what only that process touched.
+# The graphics probe is `gfxtest`: the declared difference of the A/B names the real process, and covers what only that process touched.
 
 GFX_PCI = ["/sys/bus/pci", "/sys/bus/pci/"]
 GFX_ONLY = {path: ["gfxtest"] for path in GFX_PCI}
@@ -4107,14 +4107,14 @@ def test_the_row_of_the_graphics_probe_is_stale_when_the_published_engine_no_lon
     a, b = footprint("firefox-70", kinds=without), a_candidate_without_gfxtest()
     report = judge(a, b, expected=expected())
     assert report["verdict"] == "red" and report["stale"] == ["gfxtest-69"] and report["declared"] == [] and report["differences"] == []
-    assert report["problems"] == ["the declared difference 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
+    assert report["problems"] == ["the declared difference of the A/B 'gfxtest-69' (%s) does not show in this run: it is stale, remove it" % GFXTEST_ROW["reason"]]
     again = judge(a, b, expected=host.load_expected(RUN_ROWS))
     assert "gfxtest" not in {r["name"] for r in host.load_expected(RUN_ROWS)} and again["declared"] == [] and again["differences"] == [], "the file declares nothing about the graphics probe"
     assert again["stale"] == [r["id"] for r in host.load_expected(RUN_ROWS) if r["os"] == "linux"], "what the file declares for Linux is the host only rows, and a run without their paths says each is stale: the graphics probe is not among them"
 
 
 # -
-# The declared difference in the other direction (the published engine does not have it, the candidate does), and the `file` rows by leaf.
+# The declared difference of the A/B in the other direction (the published engine does not have it, the candidate does), and the `file` rows by leaf.
 
 GPU_ROW = {"id": "gpu-windowed", "os": "linux", "category": "proc", "name": "gpu", "published": "absent", "candidate": "present", "reason": "real window, decided 01/12"}
 WIN_FILE_ROWS = [
