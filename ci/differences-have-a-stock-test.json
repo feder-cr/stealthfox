@@ -27,6 +27,13 @@
       "why": "A host-only row: our firefox.exe differs from retail in its resources and no page reads them. The row is written by hand (the retail derivation refuses a path retail windowed does not read), so no test has this difference as its expected outcome against retail."
     },
     {
+      "file": "tests/test_ab_host.py",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: da assegnare (riga solo host del confronto sull'host)",
+      "why": "The test pins the reason of the same host-only row (our firefox.exe differs from retail in its resources); the comparison with retail that makes the row an expectation is not written."
+    },
+    {
       "file": "tests/fakeweb/JOURNEY.md",
       "marker": "difference from retail",
       "nth": 1,
@@ -60,10 +67,6 @@
     {
       "path": "scripts/ci_ab_oracle.py",
       "why": "The page oracle: it compares the dumps of the published engine with those of the candidate; its declared differences are the rows that say how a release differs from the published set, never a difference from retail or stock."
-    },
-    {
-      "path": "tests/test_ab_host.py",
-      "why": "The tests of the host oracle: their declared differences are those of the comparison between the published engine and the candidate (two builds of ours); the `host only` reason it writes (a retail difference of the resources of firefox.exe) is the row of tests/data/ab_host_expected_firefox_72.json, whose entry stays in the debt."
     },
     {
       "path": "tests/test_ab_host_e2e.py",

@@ -602,7 +602,6 @@ EXPECTED_EXCLUDED = {
     "scripts/ci_ab_host.py": ["scripts/ci_ab_host.py"],
     "scripts/ci_ab_network.py": ["scripts/ci_ab_network.py"],
     "scripts/ci_ab_oracle.py": ["scripts/ci_ab_oracle.py"],
-    "tests/test_ab_host.py": ["tests/test_ab_host.py"],
     "tests/test_ab_host_e2e.py": ["tests/test_ab_host_e2e.py"],
     "tests/test_ab_oracle_declared_differences.py": ["tests/test_ab_oracle_declared_differences.py"],
 }
