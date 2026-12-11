@@ -162,6 +162,9 @@ jobs:
 
       - name: Loop until it catches one
         if: inputs.ab_network_webrtc_seed == ''
+        # Under the 300 minutes of the job, so that a loop that hangs still leaves the step that uploads the evidence (e2e run 48707505879, job 149722355039:
+        # a step in_progress at the end of its job leaves no log and no evidence).
+        timeout-minutes: 290
         env:
           PYTHONUNBUFFERED: "1"
           INVPW_TEST_WATCHDOG_FILE: evidence/e2e-watchdog.log
@@ -177,9 +180,10 @@ jobs:
           captured=0
           for n in $(seq 1 "$runs"); do
             log="evidence/runs/run_$(printf '%02d' "$n").log"
+            guard="evidence/runs/memory-guard_$(printf '%02d' "$n").log"
             t0=$(date +%s)
             set +e
-            "${PRE[@]}" python -u scripts/run_e2e.py "$FF" > "$log" 2>&1
+            python scripts/e2e_memory_guard.py --log "$guard" -- "${PRE[@]}" python -u scripts/run_e2e.py "$FF" > "$log" 2>&1
             code=$?
             set -e
             dur=$(( $(date +%s) - t0 ))

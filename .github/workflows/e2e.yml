@@ -205,6 +205,11 @@ jobs:
       - name: The files of this part (the row of the suite, in ci/required-suites.json)
         run: python scripts/ci_verdict.py args --required ci/required-suites.json --suite "wrapper.e2e.suite.linux.${{ matrix.part }}" --os linux > "$RUNNER_TEMP/e2e_args.txt"
       - name: Run this part of the e2e under a virtual display, without the root ones
+        # The step has its own timeout, under the 40 minutes of the job, and the run goes through the memory guard (scripts/e2e_memory_guard.py): in run 48707505879
+        # (job 149722355039, `e2e (windows, part 2)`) the job went past its 40 minutes, this step was still in_progress when the job ended, its log never existed and the
+        # steps with `if: always()` (watchdog, junit, invpw-evidence) never started. Now a stuck part ends at 30 minutes and those steps still run, and a machine
+        # with no memory left is a red with its log (invpw-evidence/memory-guard.log) and not a hang.
+        timeout-minutes: 30
         # PYTHONUNBUFFERED, and it is not a nicety. Without it Python block-buffers
         # stdout when it is a pipe, and this step printed NOTHING for 39 minutes
         # before the 40-minute timeout killed it on 2026-08-04: a run with no
@@ -228,7 +233,7 @@ jobs:
           # Xvfb regenerates when its last client leaves and also closes a client already accepted that has not finished its connection setup: that browser
           # reads the end of the connection and prints only "Error: cannot open display: :99" (run 48680630126, job 149630503456, the second launch of
           # test_the_fingerprint_library_visitorid_is_stable_across_launches while another worker's browser on the same :99 was closing).
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python -u scripts/run_e2e.py "$FF" "${ARGS[@]}"
+          python scripts/e2e_memory_guard.py --log "$RUNNER_TEMP/invpw-evidence/memory-guard.log" -- xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python -u scripts/run_e2e.py "$FF" "${ARGS[@]}"
 
       # THE ROOT SUITE, AS THE GATE RUNS IT (wrapper.e2e.udp.exit in ci/required-suites.json). Seven e2e need root: the exit of the lab is a documentation
       # address (198.51.100.9) added to `lo` with `ip addr add`. Collected here as the runner user they ERRORED (run 43262636367: "cannot hold 198.51.100.9
@@ -586,12 +591,17 @@ jobs:
       - name: The files of this part (the row of the suite, in ci/required-suites.json)
         run: python scripts/ci_verdict.py args --required ci/required-suites.json --suite "wrapper.e2e.suite.windows.${{ matrix.part }}" --os windows > "$RUNNER_TEMP/e2e_args.txt"
       - name: Run this part of the e2e
+        # The step has its own timeout, under the 40 minutes of the job, and the run goes through the memory guard (scripts/e2e_memory_guard.py): in run 48707505879
+        # (job 149722355039, this leg, part 2) the job went past its 40 minutes, this step was still in_progress when the job ended, its log never existed and the
+        # steps with `if: always()` (watchdog, junit, invpw-evidence) never started. Now a stuck part ends at 30 minutes and those steps still run, and a machine
+        # with no memory left is a red with its log (invpw-evidence/memory-guard.log) and not a hang.
+        timeout-minutes: 30
         env:
           PYTHONUNBUFFERED: "1"
           INVPW_TEST_WATCHDOG_FILE: ${{ runner.temp }}/e2e-watchdog.log
         run: |
           mapfile -t ARGS < <(tr -d '\r' < "$RUNNER_TEMP/e2e_args.txt")
-          python -u scripts/run_e2e.py "$FF" "${ARGS[@]}"
+          python scripts/e2e_memory_guard.py --log "$RUNNER_TEMP/invpw-evidence/memory-guard.log" -- python -u scripts/run_e2e.py "$FF" "${ARGS[@]}"
       - name: The leg ran with the pinned GeoIP database
         if: always()
         run: |
