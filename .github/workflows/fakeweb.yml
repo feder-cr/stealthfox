@@ -130,14 +130,14 @@ jobs:
       - name: Profile P2, stock first and ours second, on a reused routed page
         if: matrix.profile == 'p2'
         run: |
-          PREFIX=""; [ "$RUNNER_OS" = Linux ] && PREFIX="xvfb-run -a"
-          $PREFIX python -u scripts/run_fakeweb.py --profile p2 --binary "$FF" --repetitions 10 --out fakeweb-p2.json
+          PREFIX=(); [ "$RUNNER_OS" = Linux ] && PREFIX=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset")
+          "${PREFIX[@]}" python -u scripts/run_fakeweb.py --profile p2 --binary "$FF" --repetitions 10 --out fakeweb-p2.json
       - name: Profile P4, stock first and ours second, three walks of the journey
         if: matrix.profile == 'p4'
         run: |
-          PREFIX=""; [ "$RUNNER_OS" = Linux ] && PREFIX="xvfb-run -a"
+          PREFIX=(); [ "$RUNNER_OS" = Linux ] && PREFIX=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset")
           set +e
-          $PREFIX python -u scripts/run_fakeweb.py --profile p4 --binary "$FF" --repetitions 3 --moz-log-dir fakeweb-p4-moz-log --out fakeweb-p4.json 2>&1 | tee fakeweb-p4.log
+          "${PREFIX[@]}" python -u scripts/run_fakeweb.py --profile p4 --binary "$FF" --repetitions 3 --moz-log-dir fakeweb-p4-moz-log --out fakeweb-p4.json 2>&1 | tee fakeweb-p4.log
           python scripts/fakeweb_p4_report.py journey fakeweb-p4.json > fakeweb-p4-summary.md
           rc=$?
           cat fakeweb-p4-summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -154,9 +154,9 @@ jobs:
       - name: Profile P4, the types of the requests of stock and of ours (one traced walk each)
         if: matrix.profile == 'p4' && always()
         run: |
-          PREFIX=""; [ "$RUNNER_OS" = Linux ] && PREFIX="xvfb-run -a"
+          PREFIX=(); [ "$RUNNER_OS" = Linux ] && PREFIX=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset")
           set +e
-          $PREFIX python -u scripts/run_fakeweb.py --profile p4 --binary "$FF" --repetitions 1 --trace --out fakeweb-p4-trace.json 2>&1 | tee fakeweb-p4-trace.log
+          "${PREFIX[@]}" python -u scripts/run_fakeweb.py --profile p4 --binary "$FF" --repetitions 1 --trace --out fakeweb-p4-trace.json 2>&1 | tee fakeweb-p4-trace.log
           python scripts/fakeweb_p4_report.py trace fakeweb-p4-trace.json > fakeweb-p4-trace-summary.md
           rc=$?
           cat fakeweb-p4-trace-summary.md >> "$GITHUB_STEP_SUMMARY"
