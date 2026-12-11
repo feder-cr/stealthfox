@@ -162,14 +162,13 @@ def test_a_file_of_rows_has_its_format_and_no_name_of_who_decided_and_no_local_p
     assert not any(name in path.read_text(encoding="utf-8").lower() for name in ("decided_by", "c:\\", "/home/"))
 
 
-def test_the_visits_of_the_recorded_runs_are_the_five_seeds_each_at_its_own_dpr():
-    assert RUN_VISITS == ((1.0, 0), (1.0, 2), (1.0, 4), (1.25, 6), (1.5, 63))
-
-
 @pytest.mark.parametrize("path", [FILE, RUN_ROWS], ids=["live", "run"])
 def test_the_rows_are_for_visits_that_a_run_makes(path):
     from persona_cover import load_visits
 
+    if path == RUN_ROWS:
+        # the visits of the recorded runs are the five seeds, each at its own dpr
+        assert RUN_VISITS == ((1.0, 0), (1.0, 2), (1.0, 4), (1.25, 6), (1.5, 63))
     # the live rows are judged against the visits the live sets make (ci/persona-seeds.json); the rows of the recorded runs against the visits those runs made
     live = {(dpr, seed) for kind in ("candidate", "final") for seed, dpr in load_visits(kind)}
     visits = live if path == FILE else set(RUN_VISITS)
