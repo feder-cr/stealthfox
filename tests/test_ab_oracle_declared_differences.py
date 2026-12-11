@@ -31,7 +31,6 @@ ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / "ci" / "ab-oracle-expected.json"  # the live file: the differences of the next release
 RUN_ROWS = ROOT / "tests" / "data" / "ab_oracle_expected_runs_46227711139_46792115974.json"  # the rows of runs 46227711139 and 46792115974, as recorded
 SMALL = {1.0: 3, 1.25: 3, 1.5: 3}
-CANDIDATE_SET = tuple(ab.select_visits())  # what a run visits by default: seeds 0, 2, 4, 6 and 63, each at its own DPR
 
 #: The 24 DIFF lines of the A/B of both systems in run 46227711139 (identical on Linux and Windows).
 TODAY = """\
@@ -76,6 +75,9 @@ DIFF seed 63 dpr 1.5 leaf surface.systemColors.SelectedItem: firefox-70 "rgb(0, 
 """
 _LINE = re.compile(r"^DIFF seed (\d+) dpr ([\d.]+) leaf (\S+): firefox-70 (.*) \| candidate (.*)$")
 DIFFS = [(int(m[1]), float(m[2]), m[3], json.loads(m[4]), json.loads(m[5])) for m in map(_LINE.match, (TODAY + COLORS).splitlines())]
+#: The visits those runs made (seeds 0, 2, 4, 6 and 63, each at its own DPR), read from their recorded DIFF lines, not from the live ci/persona-seeds.json: the set of the
+#: next run changes with the core's pool, the data of these runs does not. Every visit of a run has its systemColors lines, so none is missing from the lines.
+RUN_VISITS = tuple(sorted({(dpr, seed) for seed, dpr, _leaf, _published, _candidate in DIFFS}, key=lambda visit: visit[1]))
 
 
 def _put(items: dict, leaf: str, value) -> None:
@@ -99,7 +101,7 @@ def _visit(seed: int, side: int | None) -> dict:
 
 
 def dumps(side: int) -> dict:
-    return {(dpr, seed): _visit(seed, side) for dpr, seed in CANDIDATE_SET}
+    return {(dpr, seed): _visit(seed, side) for dpr, seed in RUN_VISITS}
 
 
 def rows(os_name: str) -> list:
@@ -111,7 +113,7 @@ def small_floor(monkeypatch):
     monkeypatch.setattr(ab, "MIN_LEAVES", SMALL)
 
 
-def judge(published, candidate, os_name="linux", declared=None, expected=CANDIDATE_SET):
+def judge(published, candidate, os_name="linux", declared=None, expected=RUN_VISITS):
     return ab.judge(published, candidate, [], expected=expected, declared=declared, os_name=os_name)
 
 
@@ -160,11 +162,17 @@ def test_a_file_of_rows_has_its_format_and_no_name_of_who_decided_and_no_local_p
     assert not any(name in path.read_text(encoding="utf-8").lower() for name in ("decided_by", "c:\\", "/home/"))
 
 
+def test_the_visits_of_the_recorded_runs_are_the_five_seeds_each_at_its_own_dpr():
+    assert RUN_VISITS == ((1.0, 0), (1.0, 2), (1.0, 4), (1.25, 6), (1.5, 63))
+
+
 @pytest.mark.parametrize("path", [FILE, RUN_ROWS], ids=["live", "run"])
 def test_the_rows_are_for_visits_that_a_run_makes(path):
     from persona_cover import load_visits
 
-    visits = {(dpr, seed) for kind in ("candidate", "final") for seed, dpr in load_visits(kind)}
+    # the live rows are judged against the visits the live sets make (ci/persona-seeds.json); the rows of the recorded runs against the visits those runs made
+    live = {(dpr, seed) for kind in ("candidate", "final") for seed, dpr in load_visits(kind)}
+    visits = live if path == FILE else set(RUN_VISITS)
     for row in ab.load_expected(path):
         assert (row["dpr"], row["seed"]) in visits, "%s names a visit that no seed set makes: it could never show, and never be stale" % row["id"]
 
@@ -224,12 +232,18 @@ def _write(directory: Path, name: str, engine: str, visits: dict) -> None:
     ab.write_json(directory / name, ab.pack(engine, visits))
 
 
+@pytest.fixture
+def the_runs_visits(monkeypatch):
+    """The command line asks `select_visits` for the visits to compare; these tests judge the recorded runs, so it answers with the visits those runs made, not the live set's."""
+    monkeypatch.setattr(ab, "select_visits", lambda *args, **kwargs: list(RUN_VISITS))
+
+
 def _run(directory: Path, capsys, *argv) -> tuple:
     rc = ab.main(["compare", "--engine-tag", "firefox-70", str(directory), *argv])
     return rc, capsys.readouterr().out
 
 
-def test_the_rows_are_applied_to_the_a_b_from_the_files_and_never_to_the_a_a(tmp_path, monkeypatch, capsys):
+def test_the_rows_are_applied_to_the_a_b_from_the_files_and_never_to_the_a_a(tmp_path, monkeypatch, capsys, the_runs_visits):
     monkeypatch.setattr(ab, "EXPECTED_FILE", RUN_ROWS)
     _write(tmp_path, "dump-70.json", "firefox-70", dumps(0))
     _write(tmp_path, "dump-candidate.json", "candidate", dumps(1))
@@ -244,7 +258,7 @@ def test_the_rows_are_applied_to_the_a_b_from_the_files_and_never_to_the_a_a(tmp
     assert out.count("DIFF seed") == 36 and "DECLARED" not in out
 
 
-def test_the_a_b_from_the_files_is_red_on_the_old_command_line_data_without_the_rows_and_names_the_stale_one_with_them(tmp_path, monkeypatch, capsys):
+def test_the_a_b_from_the_files_is_red_on_the_old_command_line_data_without_the_rows_and_names_the_stale_one_with_them(tmp_path, monkeypatch, capsys, the_runs_visits):
     empty = tmp_path / "none.json"
     empty.write_text(json.dumps({"format": ab.EXPECTED_FORMAT, "differences": []}), encoding="utf-8")
     monkeypatch.setattr(ab, "EXPECTED_FILE", empty)
@@ -301,9 +315,9 @@ def test_a_run_applies_the_rows_of_its_leg_to_the_a_b_only_and_a_published_engin
         return lambda *args, **kwargs: (next(queue), [])
 
     monkeypatch.setattr(ab, "_dump_visits", fake([dumps(0), dumps(0), dumps(1)]))
-    assert ab.run_ab("win-x86_64", tmp_path / "out", "firefox-70", ("pub", None), "cand", tmp_path / "s.json", list(CANDIDATE_SET)) == 0
+    assert ab.run_ab("win-x86_64", tmp_path / "out", "firefox-70", ("pub", None), "cand", tmp_path / "s.json", list(RUN_VISITS)) == 0
     assert len(json.loads((tmp_path / "out" / "diff.json").read_text(encoding="utf-8"))["declared"]) == 36
     assert json.loads((tmp_path / "out" / "diff-a-a.json").read_text(encoding="utf-8"))["declared"] == []
     monkeypatch.setattr(ab, "_dump_visits", fake([dumps(0), dumps(1)]))  # the published engine against itself reads what the candidate reads
-    assert ab.run_ab("linux-x86_64", tmp_path / "out2", "firefox-70", ("pub", None), "cand", tmp_path / "s.json", list(CANDIDATE_SET)) == 2
+    assert ab.run_ab("linux-x86_64", tmp_path / "out2", "firefox-70", ("pub", None), "cand", tmp_path / "s.json", list(RUN_VISITS)) == 2
     assert "BROKEN CONTROL" in capsys.readouterr().out
