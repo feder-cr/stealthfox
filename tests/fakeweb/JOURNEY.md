@@ -20,7 +20,7 @@ search results hold a KEEPALIVE fetch until step 13 (step 12): a client that doe
 is red there. The page starts that fetch from a task after `load`, never while it is parsed (the commit of a document can be
 told after a request started during parsing, on the reference Juggler too): the step tests the rule, not that race.
 
-## Known difference in our favour
+## Known difference from stock Firefox, in our favour
 
 A fetch that the page aborts can end on stock Firefox without a `requestfinished` and without a `requestfailed` event: it
 stays in flight for ever and holds `networkidle` back. Our client closes such a fetch with `requestfailed`. This is kept as
