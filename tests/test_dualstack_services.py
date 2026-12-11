@@ -300,7 +300,7 @@ def test_an_https_record_with_a_parameter_it_does_not_know_is_refused_with_the_w
 
 def test_the_zone_names_of_the_services_carry_the_records_the_matrix_needs():
     zone = services.build_zone()
-    assert set(zone[services.STUN_HOST]) == {"A", "AAAA"} and zone[services.STUN_HOST]["A"] == [services.STUN4] and zone[services.STUN_HOST]["AAAA"] == [services.STUN6]
+    assert set(zone[services.STUN_HOST]) == {"A", "AAAA"} and zone[services.STUN_HOST]["A"] == [services.STUN_NAME4] and zone[services.STUN_HOST]["AAAA"] == [services.STUN_NAME6]
     hint = zone[services.HINT_HOST]
     assert hint["A"] == [lab.SITE4] and hint["AAAA"] == [lab.SITE6]
     priority, target, params = read_https(dns.encode_https(hint["HTTPS"][0]))
@@ -446,13 +446,80 @@ def test_the_stun_answers_with_the_address_the_request_came_from(running, addres
     mapped = read_xor_mapped(response, transaction)
     assert mapped == (address, source[1]), "XOR-MAPPED-ADDRESS must be the address and port the request came from, %s:%d; the server said %s:%d" % (address, source[1], mapped[0], mapped[1])
     assert [{k: v for k, v in r.items() if k != "seq"} for r in new_records(running, before) if r["service"] == "stun"] == [
-        {"service": "stun", "family": FAMILY_OF[address], "client": "unknown", "ns": "unit"}]
+        {"service": "stun", "family": FAMILY_OF[address], "client": "unknown", "ns": "unit", "via": "lit%d" % FAMILY_OF[address], "port": source[1], "mapped": "other"}]
 
 
 def test_the_stun_does_not_answer_what_is_not_a_binding_request():
     assert services.binding_response(b"\x00\x01" + b"\x00" * 6, (LOOP4, 1)) is None, "a datagram shorter than a STUN header"
     assert services.binding_response(b"\x00\x02\x00\x00" + b"\x21\x12\xa4\x42" + b"\x00" * 12, (LOOP4, 1)) is None, "another method"
     assert services.binding_response(b"\x00\x01\x00\x00" + b"\x00" * 16, (LOOP4, 1)) is None, "no magic cookie"
+
+
+def test_stun_test_has_addresses_of_its_own_that_the_lab_holds_and_the_stun_listens_on_at_the_port_of_the_literals():
+    named = (services.STUN_NAME4, services.STUN_NAME6)
+    others = {services.STUN4, services.STUN6, services.ECHO4, services.ECHO6, services.EXAMPLE4, services.EXAMPLE6, services.HTTPS_CHECK4, services.HTTPS_CHECK6, services.PORTAL4, services.PORTAL6,
+              lab.SITE4, lab.SITE6, lab.DNS4, lab.DNS6, DOH_BOOTSTRAP}
+    assert not set(named) & others and len(set(named)) == 2, "the addresses of the name are the name's alone"
+    assert [ipaddress.ip_address(a).version for a in named] == [4, 6]
+    zone = services.build_zone()
+    assert zone[services.STUN_HOST] == {"A": [services.STUN_NAME4], "AAAA": [services.STUN_NAME6]}
+    assert services.STUN_NAME4 not in (services.STUN4, services.STUN6) and services.STUN_NAME6 not in (services.STUN4, services.STUN6)
+    assert services.default_plan().stun == (services.STUN4, services.STUN6) + named, "the STUN listens at the literals and at the addresses of the name, one port for all"
+    assert {(4, services.STUN_NAME4), (6, services.STUN_NAME6)} <= set(services.addresses_to_hold()), "the lab holds them (the server namespace on Linux, the adapter on Windows)"
+    assert zone[services.STUN_HOST]["A"] != [services.STUN4] and zone[services.STUN_HOST]["AAAA"] != [services.STUN6], "the name no longer leads to the literals"
+
+
+def test_the_services_open_the_stun_at_the_literals_and_at_the_addresses_of_the_name_at_one_port(tmp_path, monkeypatch):
+    _need_ipv6_loopback()
+    asked: List[Tuple[Tuple[str, ...], Tuple[str, ...], int]] = []
+    real = services.open_sockets
+
+    def spy(addresses, kinds, port):
+        if services.STUN_NAME4 in addresses:
+            asked.append((tuple(addresses), tuple(kinds), port))
+            addresses = list(dict.fromkeys(LOOP6 if ":" in a else LOOP4 for a in addresses))      # the lab's addresses are not the machine's: the spy binds the loopbacks instead
+        return real(addresses, kinds, port)
+
+    monkeypatch.setattr(services, "open_sockets", spy)
+    plan = dataclasses.replace(services.loopback_plan(), stun=services.default_plan().stun, stun_port=0)
+    group = services.Services(plan, tmp_path / "services", namespace="unit")
+    group.start()
+    try:
+        assert asked == [((services.STUN4, services.STUN6, services.STUN_NAME4, services.STUN_NAME6), ("udp",), 0)], "one open of the four addresses at one port: %s" % asked
+    finally:
+        assert group.stop() == []
+
+
+def _is_address(value: Any) -> bool:
+    try:
+        ipaddress.ip_address(str(value))
+        return True
+    except ValueError:
+        return False
+
+
+def test_the_record_of_the_stun_carries_the_server_of_the_page_the_source_port_and_the_class_of_the_answer_and_no_address(tmp_path, monkeypatch):
+    monkeypatch.setattr(services, "STUN_NAME4", LOOP4)
+    records: List[Dict[str, Any]] = []
+    on_name, on_literal = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+    on_name.bind((LOOP4, 0))
+    on_literal.bind(("127.0.0.2", 0))
+    server = services.StunServer([on_name, on_literal], records.append)
+    server.start()
+    try:
+        for target, via in ((on_name, "name"), (on_literal, "lit4")):
+            transaction, response, source = stun_request(LOOP4 if via == "name" else "127.0.0.2", target.getsockname()[1])
+            assert read_xor_mapped(response, transaction) == (source[0], source[1])
+            record = records[-1]
+            assert record["via"] == via and record["port"] == source[1] and record["mapped"] == "other", "via %s: %s" % (via, record)
+            assert not any(ipaddress.ip_address(str(v)) for v in record.values() if _is_address(v)) and "127.0.0" not in json.dumps(record), "no address in a record: %s" % record
+    finally:
+        assert server.stop() == []
+    assert [r["via"] for r in records] == ["name", "lit4"]
+    # the class is the one the cells give a candidate's address: a private address of the plan reads as the plan names it
+    client = lab.CLIENTS[0].v4.client
+    assert services._classifier()(client) == "%s.lan4" % lab.CLIENTS[0].label
+    assert services.via_of(services.STUN_NAME6) == "name" and services.via_of(services.STUN6) == "lit6" and services.via_of(services.STUN4) == "lit4"
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the echoes

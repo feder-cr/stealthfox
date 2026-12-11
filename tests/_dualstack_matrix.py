@@ -197,6 +197,8 @@ class RunData:
     doh_log: List[Dict[str, Any]] = field(default_factory=list)
     #: The questions the browser (and the core before it) put to the lab's DNS during the run: ``name``, ``type`` and the rest of ``_dualstack_dns``'s record. Shown in the report, never compared.
     dns_log: List[Dict[str, Any]] = field(default_factory=list)
+    #: The records of the lab's STUN written during the run (``service`` ``stun``: ``via``, ``port``, ``mapped``). Shown in the report (``stun_sources``), never compared.
+    stun_log: List[Dict[str, Any]] = field(default_factory=list)
     proxy_log: List[Dict[str, Any]] = field(default_factory=list)
     extra: Dict[str, Any] = field(default_factory=dict)
 
@@ -989,6 +991,30 @@ def dns_report(dns_log: Sequence[Dict[str, Any]]) -> Dict[str, str]:
     return {"dns.names": dns_names(dns_log), "dns.other_types": dns_other_types(dns_log)}
 
 
+def stun_sources(record: Dict[str, Any], stun_log: Sequence[Dict[str, Any]]) -> str:
+    """Which ICE server of the page answered each server-reflexive candidate of ``record``, joined with ``|`` in the order of the candidates: ``srflx/<protocol>/<family>/<class><-<vias>``, the ``vias`` being the sorted
+    distinct ``via`` (``name``, ``lit4``, ``lit6``) of the records of the STUN whose ``mapped`` is the class of the candidate and whose ``port`` is its port, joined with ``+``; ``<-?`` when no record is such;
+    ``none`` when the run has no server-reflexive candidate. Two candidates of the same class and port (the same mapping told twice, by two servers) read the same: every answer that could be theirs is named.
+    Reported, never compared: the page cannot read the server of a candidate, only the lab can."""
+    tokens: List[str] = []
+    for candidate in (record.get("webrtc") or {}).get("candidates") or []:
+        if candidate.get("type") != "srflx":
+            continue
+        vias = sorted({str(r.get("via")) for r in stun_log if r.get("mapped") == candidate.get("address_class") and r.get("port") == candidate.get("port")})
+        tokens.append("srflx/%s/%s/%s<-%s" % (candidate.get("protocol"), candidate.get("family") or "-", candidate.get("address_class"), "+".join(vias) or "?"))
+    return "|".join(tokens) or "none"
+
+
+def stun_report(cell: Cell, ours: RunData, references: Dict[str, RunData], skip: Sequence[str] = ()) -> Optional[Dict[str, str]]:
+    """``{"ours": ..., "retail": ...}`` of ``stun_sources`` for the cell: ours, and the retail run of the reference of the UDP (that of the families when the cell does not read the slot of the UDP, as ``judge_cell`` does);
+    None when the cell has no WebRTC record. Reported, never compared: it enters no reading, no difference and no verdict."""
+    if not isinstance(ours.record.get("webrtc"), dict):
+        return None
+    udp = cell.udp_reference
+    run = references.get(cell.ref_family.id) if UDP in skip and cell.ref_family is not None else references.get(udp.id) if udp is not None else None
+    return {"ours": stun_sources(ours.record, ours.stun_log), "retail": stun_sources(run.record, run.stun_log) if run is not None else "-"}
+
+
 def check_doh(doh_log: Sequence[Dict[str, Any]], declared: Optional[int]) -> Optional[Difference]:
     """Through a SOCKS proxy the names of the PAGE go to the lab's DoH: type A always, type AAAA if and only if the session declares IPv6. The lookups of the ICE servers (a STUN name) are not the page's
     and are not judged here; ``doh_names`` shows them in the report."""
@@ -1566,6 +1592,10 @@ def render_markdown(report: Dict[str, Any]) -> str:
     if asked:
         lines += ["", "Names our browser asked the lab's DNS (reported, never judged):", "", "| cell | dns.names | dns.other_types |", "|---|---|---|"]
         lines += ["| %s | %s | %s |" % (cell_id, ours["dns.names"],ours.get("dns.other_types", "-")) for cell_id, ours in asked]
+    stun = [(cell_id, item["webrtc.stun"]) for cell_id, item in report["cells"].items() if item.get("webrtc.stun")]
+    if stun:
+        lines += ["", "STUN server of each server-reflexive candidate (reported, never judged):", "", "| cell | ours | retail |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % (cell_id, both["ours"].replace("|", "\\|"), both["retail"].replace("|", "\\|")) for cell_id, both in stun]
     lines += ["", "Diagnosis (reported, never judged):", "", "```json", json.dumps(report["diagnosis"], indent=2, sort_keys=True), "```", ""]
     return "\n".join(lines)
 
