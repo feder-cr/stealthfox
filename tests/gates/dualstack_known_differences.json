@@ -8,8 +8,22 @@
       "until_engine": 74
     },
     {
+      "cell": "proxy-http-v4first",
+      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/6/h2",
+      "why": "Through an HTTP proxy whose exit tries IPv4 first, the name of a dual-stack site goes to the proxy and the proxy chooses the family; retail resolves it itself and prefers IPv6. The browser must resolve the name itself also behind an HTTP proxy and connect by address.",
+      "closes": "74: il browser risolve anche con HTTP",
+      "until_engine": 74
+    },
+    {
       "cell": "proxy-https-v4first",
       "signature": "tcp.dual ours=ok/4/h2 retail=ok/6/h2",
+      "why": "Same as the HTTP proxy: behind an HTTPS proxy whose exit tries IPv4 first the proxy resolves the name and chooses IPv4, where retail prefers IPv6.",
+      "closes": "74: il browser risolve anche con HTTP",
+      "until_engine": 74
+    },
+    {
+      "cell": "proxy-https-v4first",
+      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/6/h2",
       "why": "Same as the HTTP proxy: behind an HTTPS proxy whose exit tries IPv4 first the proxy resolves the name and chooses IPv4, where retail prefers IPv6.",
       "closes": "74: il browser risolve anche con HTTP",
       "until_engine": 74
@@ -125,16 +139,34 @@
       "closes": "74: E4"
     },
     {
+      "cell": "proxy-socks5-both-v4",
+      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/4/h3",
+      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
       "cell": "proxy-socks5-strict-v4",
       "signature": "doh.types ours=A+AAAA expected=A",
       "why": "With v6=0 declared the resolver of the page asks the DoH for the AAAA record of a name that has no A record (v6only.test) after the question for A, where the declaration of IPv4 only expects A alone.",
       "closes": "74: E4"
     },
     {
+      "cell": "proxy-socks5-strict-v4",
+      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/4/h3",
+      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
       "cell": "proxy-socks5-v4-v4",
       "signature": "doh.types ours=A+AAAA expected=A",
       "why": "With v6=0 declared the resolver of the page asks the DoH for the AAAA record of a name that has no A record (v6only.test) after the question for A, where the declaration of IPv4 only expects A alone.",
       "closes": "74: E4"
+    },
+    {
+      "cell": "proxy-socks5-v4-v4",
+      "signature": "tcp.h3hint ours=ok/4/h2 retail=ok/4/h3",
+      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     },
     {
       "cell": "proxy-socks5-none-v4",
@@ -216,7 +248,7 @@
     },
     {
       "cell": "proxy-socks5-none-v6",
-      "signature": "tcp.h3hint ours=error retail=ok/6/h3",
+      "signature": "tcp.h3hint ours=error retail=ok/6/h2",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
@@ -258,7 +290,7 @@
     },
     {
       "cell": "proxy-socks5-v4-v6",
-      "signature": "tcp.h3hint ours=error retail=ok/6/h3",
+      "signature": "tcp.h3hint ours=error retail=ok/6/h2",
       "why": "Behind a SOCKS5 proxy whose exit has only IPv6 the DoH provider of the session is found at its one IPv4 bootstrap address, which that exit cannot reach, so no name resolves: the first visit of the browser fails where retail on an IPv6-only network reads the page over IPv6.",
       "closes": "74: il bootstrap del DoH segue le famiglie dell'uscita (oggi solo IPv4, core prefs.py:468)"
     },
@@ -321,6 +353,18 @@
       "signature": "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns",
       "why": "On an exit with IPv6 only ours still declares a private IPv4 address for the machine, so it gathers two host candidates more than a retail Firefox at a home that has only IPv6 (a TCP one and a UDP one, both hidden behind an mDNS name).",
       "closes": "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
+    },
+    {
+      "cell": "proxy-socks5-both-v6first",
+      "signature": "tcp.h3hint ours=ok/6/h2 retail=ok/6/h3",
+      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    },
+    {
+      "cell": "proxy-socks5-both-v4first",
+      "signature": "tcp.h3hint ours=ok/6/h2 retail=ok/6/h3",
+      "why": "Behind a SOCKS5 proxy whose relay carries UDP ours reaches HTTP/3 only from the second visit, by the Alt-Svc of the first answer, and never asks the HTTPS record (alpn h3) of the site, which retail asks and uses to go HTTP/3 at the first visit. The condition that keeps the record from being asked behind a SOCKS proxy is not proven yet.",
+      "closes": "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
     }
   ]
 }

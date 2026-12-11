@@ -121,6 +121,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
         windows = lab.WindowsLab()
         stack.callback(lambda: lab.WindowsLab.teardown(windows.nrpt_rule))
         windows.build()
+        description["windows"] = windows.state()
         server_prefix, server_ns = [], lab.LABEL_ON_WINDOWS
         prefix_of = lambda label: []      # noqa: E731
         home = lab.client(lab.DUAL_STACK)
@@ -262,7 +263,7 @@ def execute(world: World, run_id: str, executor: str, side: str, case: Dict[str,
     for path in world.proxy_logs:
         proxy_records += [r for r in world.since(marks, path) if r.get("proxy") in names]
     return matrix.RunData(record=record, declared=value, site_log=[r for r in site if r.get("service") in ("site", "hint")], echo_log=[r for r in site if r.get("service") == "echo"],
-                          doh_log=[r for r in site if r.get("service") == "doh"], dns_log=world.since(marks, world.dns_log) if world.dns_log is not None else [],
+                          doh_log=[r for r in site if r.get("service") == "doh"], stun_log=[r for r in site if r.get("service") == "stun"], dns_log=world.since(marks, world.dns_log) if world.dns_log is not None else [],
                           proxy_log=proxy_records, extra=dict(record.get("extra") or {}))
 
 
@@ -377,6 +378,7 @@ def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
         ours = measured.ours[cell.id]
         report_cells[cell.id] = {"references": [r.id for r in cell.references] or ["(none: measured against the plan of the lab)"], "status": "RED" if bad else "declared" if rows else "same",
                                  "rows": rows, "readings_ours": result.readings_ours, "readings_retail": result.readings_retail, "declared_v6": matrix.declared_v6(ours.declared),
+                                 "webrtc.stun": matrix.stun_report(cell, ours, measured.references, measured.perimeters[cell.id].skip_slots),      # reported, never judged
                                  "prefs_that_differ": ours.record.get("prefs_that_differ"), "launch": ours.record.get("launch"), "errors": ours.record.get("errors")}
     diagnosis: Dict[str, Any] = {"lab": measured.world.description, "diagnostic_runs": {}, "references": {}}
     for ref in measured.reference_list:

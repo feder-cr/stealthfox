@@ -295,3 +295,200 @@ def test_the_windows_name_resolution_rule_covers_the_zone_the_echo_hosts_and_eac
     monkeypatch.setattr(lab, "find_devcon", lambda: None)
     lab.WindowsLab.teardown("rule-1")
     assert any("Remove-DnsClientNrptRule -Name 'rule-1'" in s for s in scripts) and any("-contains '%s'" % lab.ZONE_SUFFIX in s for s in scripts), "the rule is removed by its name, and any rule that holds the zone suffix with it"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- port 80 on Windows: the http.sys registration that holds it
+
+#: ``netsh http show servicestate view=requestq verbose=yes`` as Windows prints it (the shape, not a copy of one machine): a queue of IIS with a URL on port 80, a queue of another service on
+#: another port, and an unnamed queue whose URLs are on other ports and on a host name at port 80.
+NETSH_PORT_80 = """Snapshot of HTTP service state (Request Queue View):
+-----------------------------------------------------
+
+Request queue name: Request queue is unnamed.
+    Version: 2.0
+    State: Active
+    Request queue 503 verbosity level: Basic
+    Max requests: 1000
+    Number of active processes attached: 1
+    Process IDs:
+        2224
+    Registered URLs:
+        HTTP://+:5985/WSMAN/
+        HTTP://+:47001/wsman/
+
+Request queue name: DefaultAppPool
+    Version: 2.0
+    State: Active
+    Request queue 503 verbosity level: Basic
+    Max requests: 1000
+    Number of active processes attached: 2
+    Process IDs:
+        6120
+        6188
+    Registered URLs:
+        HTTP://*:80/
+        HTTP://[::]:8080/
+"""
+
+NETSH_OTHER_PORT = """Snapshot of HTTP service state (Request Queue View):
+-----------------------------------------------------
+
+Request queue name: Request queue is unnamed.
+    Version: 2.0
+    State: Active
+    Number of active processes attached: 1
+    Process IDs:
+        2224
+    Registered URLs:
+        HTTP://+:5985/WSMAN/
+        HTTP://LOCALHOST:8080/
+"""
+
+NETSH_HOST_80 = """Request queue name: Request queue is unnamed.
+    Version: 2.0
+    Process IDs:
+        3100
+    Registered URLs:
+        HTTP://WEB.EXAMPLE.TEST:80/status/
+"""
+
+NETSH_EMPTY = """Snapshot of HTTP service state (Request Queue View):
+-----------------------------------------------------
+
+"""
+
+
+def test_the_request_queues_of_netsh_are_read_with_their_process_ids_and_their_urls() -> None:
+    queues = lab.parse_request_queues(NETSH_PORT_80)
+    assert [(q.name, q.pids, q.urls) for q in queues] == [
+        ("Request queue is unnamed.", (2224,), ("HTTP://+:5985/WSMAN/", "HTTP://+:47001/wsman/")),
+        ("DefaultAppPool", (6120, 6188), ("HTTP://*:80/", "HTTP://[::]:8080/")),
+    ]
+    assert lab.parse_request_queues(NETSH_EMPTY) == [] and lab.parse_request_queues("") == []
+
+
+def test_only_the_queues_with_a_url_on_port_80_are_holders_whatever_the_host_part_of_the_url_is() -> None:
+    held = lab.queues_holding(lab.parse_request_queues(NETSH_PORT_80), 80)
+    assert [q.name for q in held] == ["DefaultAppPool"], "the unnamed queue has ports 5985 and 47001 and the other URL of DefaultAppPool is 8080: only the URL on 80 makes a holder"
+    assert lab.queues_holding(lab.parse_request_queues(NETSH_OTHER_PORT), 80) == []
+    for text in (NETSH_HOST_80, NETSH_PORT_80.replace("HTTP://*:80/", "HTTP://+:80/"), NETSH_PORT_80.replace("HTTP://*:80/", "HTTPS://localhost:80/")):
+        assert len(lab.queues_holding(lab.parse_request_queues(text), 80)) == 1, text
+    assert lab.queues_holding(lab.parse_request_queues(NETSH_PORT_80.replace("HTTP://*:80/", "HTTP://*:8000/")), 80) == [], "8000 and 180 are not 80"
+    assert lab.queues_holding(lab.parse_request_queues(NETSH_PORT_80.replace("HTTP://*:80/", "HTTP://*:180/")), 80) == []
+
+
+class _Machine:
+    """What the Windows step reads and does, recorded: the netsh text, the services each pid hosts, the commands that stop, and the refusals of a bind (a list per call, the last one repeats)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, netsh: str, services: Dict[int, List[str]], refusals: Sequence[List[str]] = ((),), names: Optional[Dict[int, str]] = None) -> None:
+        names = names or {}
+        self.stopped: List[Any] = []
+        self.refusals = list(refusals)
+        monkeypatch.setattr(lab, "netsh_request_queues", lambda: netsh)
+        monkeypatch.setattr(lab, "services_of_pid", lambda pid: services.get(pid, []))
+        monkeypatch.setattr(lab, "stop_service", lambda name: self.stopped.append(("service", name)))
+        monkeypatch.setattr(lab, "stop_process", lambda pid: self.stopped.append(("process", pid)))
+        monkeypatch.setattr(lab, "port_refusals", self.bind)
+        monkeypatch.setattr(lab, "http_port_target", lambda: ([lab.SITE4, lab.SITE6], 80))
+        monkeypatch.setattr(lab, "ancestor_pids", lambda: {999001, 999002, 999003})
+        monkeypatch.setattr(lab, "process_name", lambda pid: names.get(int(pid), "svchost.exe"))
+        monkeypatch.setattr(lab, "who_holds", lambda port: "; held by: TCP 0.0.0.0:%d LISTENING 4 (System)" % port)
+
+    def bind(self, addresses: Sequence[str], port: int) -> List[str]:
+        return self.refusals.pop(0) if len(self.refusals) > 1 else self.refusals[0]
+
+
+def test_the_service_that_hosts_the_queue_on_port_80_is_stopped_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holder is named in the lab's record: the queue on 80 (pid 6120 and 6188, hosted by W3SVC and WAS and by nothing) is stopped through the service; the queue of another port (pid 2224) is left alone."""
+    machine = _Machine(monkeypatch, NETSH_PORT_80, {6120: ["W3SVC", "WAS"], 2224: ["WinRM"]}, refusals=[[]])
+    windows = lab.WindowsLab()
+    windows._free_http_port()
+    assert machine.stopped == [("service", "W3SVC"), ("service", "WAS"), ("process", 6188)], machine.stopped
+    assert len(windows.freed) == 3 and "W3SVC" in windows.freed[0] and "DefaultAppPool" in windows.freed[0] and "6120" in windows.freed[0]
+    assert "process 6188" in windows.freed[2]
+    assert windows.state()["freed"] == windows.freed
+
+
+def test_a_holder_that_is_not_a_service_is_stopped_as_a_process_and_nothing_is_stopped_when_no_queue_holds_port_80(monkeypatch: pytest.MonkeyPatch) -> None:
+    machine = _Machine(monkeypatch, NETSH_HOST_80, {}, refusals=[[]])
+    windows = lab.WindowsLab()
+    windows._free_http_port()
+    assert machine.stopped == [("process", 3100)] and "process 3100" in windows.freed[0]
+    other = _Machine(monkeypatch, NETSH_OTHER_PORT, {2224: ["WinRM"]}, refusals=[[]])
+    quiet = lab.WindowsLab()
+    quiet._free_http_port()
+    assert other.stopped == [] and quiet.freed == []
+
+
+def test_the_system_process_and_the_whole_parent_chain_of_the_lab_are_never_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Process 4 is the kernel (the HTTP service itself) and 0 is idle: neither can be stopped; the lab's own process and its parent are not the holder to stop either. The refusal that follows names them."""
+    text = NETSH_HOST_80.replace("3100", "4") + NETSH_HOST_80.replace("3100", "999001") + NETSH_HOST_80.replace("3100", "999002") + NETSH_HOST_80.replace("3100", "999003") + NETSH_HOST_80.replace("3100", "0")
+    machine = _Machine(monkeypatch, text, {}, refusals=[[lab.SITE4 + ": [WinError 10013]"]])
+    with pytest.raises(lab.LabError):
+        lab.WindowsLab()._free_http_port()
+    assert machine.stopped == []
+
+
+def test_a_port_that_is_still_not_free_stops_the_lab_with_one_message_that_says_where_what_how_and_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No queue holds port 80 and the bind is refused all the same (some other program holds it): the lab is not built, and the message names the function, the queue lines, the socket lines, the fix and the rule."""
+    _Machine(monkeypatch, NETSH_OTHER_PORT, {}, refusals=[[lab.SITE4 + ": [WinError 10013] forbidden", lab.SITE6 + ": [WinError 10013] forbidden"]])
+    with pytest.raises(lab.LabError) as raised:
+        lab.WindowsLab()._free_http_port()
+    text = str(raised.value)
+    assert text.startswith("the lab was not built, no finding about ours: port 80 cannot be bound"), text
+    assert "_dualstack_lab.py, WindowsLab._free_http_port" in text, "where"
+    assert lab.SITE4 + ": [WinError 10013] forbidden" in text and lab.SITE6 in text
+    assert "http.sys request queues with a URL on port 80: none" in text, "what: the queue lines (none here) ..."
+    assert "held by: TCP 0.0.0.0:80 LISTENING 4 (System)" in text, "... and the socket lines of who_holds"
+    assert "to fix:" in text and "netsh http show servicestate view=requestq verbose=yes" in text and "the rule:" in text
+    assert "\n" not in text, "one message, one line"
+
+
+def test_the_message_of_the_refusal_prints_the_queue_that_holds_the_port_when_stopping_it_did_not_free_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    machine = _Machine(monkeypatch, NETSH_PORT_80, {6120: ["W3SVC"]}, refusals=[[lab.SITE4 + ": [WinError 10013]"]])
+    with pytest.raises(lab.LabError) as raised:
+        lab.WindowsLab()._free_http_port()
+    text = str(raised.value)
+    assert machine.stopped and "DefaultAppPool (pid 6120, 6188): HTTP://*:80/" in text, text
+    assert "HTTP://[::]:8080/" not in text and "5985" not in text, "only the URLs on port 80 are printed: %s" % text
+    assert "stopped before: " in text and "W3SVC" in text
+
+
+def test_the_windows_build_frees_port_80_after_the_addresses_and_before_it_reports_the_lab_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: List[str] = []
+    monkeypatch.setattr(lab.sys, "platform", "win32")
+    monkeypatch.setattr(lab, "find_devcon", lambda: "devcon.exe")
+    monkeypatch.setattr(lab, "run", lambda argv, check=True, timeout=120.0: subprocess.CompletedProcess(list(argv), 0, "", ""))
+    monkeypatch.setattr(lab.WindowsLab, "teardown", classmethod(lambda cls, nrpt_rule=None: order.append("teardown")))
+    for step in ("_wait_for_adapter", "_addresses", "_nrpt", "_free_http_port"):
+        monkeypatch.setattr(lab.WindowsLab, step, lambda self, *a, _s=step, **k: order.append(_s))
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "windll", type("W", (), {"shell32": type("S", (), {"IsUserAnAdmin": staticmethod(lambda: 1)})}), raising=False)
+    lab.WindowsLab().build()
+    assert order == ["teardown", "_wait_for_adapter", "_addresses", "_free_http_port", "_nrpt"], order
+
+
+def test_an_ancestor_of_the_lab_and_a_runner_agent_are_not_stopped_and_the_refusal_names_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The grandparent (999003) and the processes named like the runner's agents run the job: stopping one ends the run. They are kept, with their names, and the refusal says so."""
+    assert set(lab.RUNNER_AGENTS) == {"Runner.Listener", "Runner.Worker", "hosted-compute-agent", "provisioner"}
+    text = "".join(NETSH_HOST_80.replace("3100", str(pid)) for pid in (999003, 5001, 5002, 5003, 5004))
+    names = {5001: "Runner.Listener.exe", 5002: "Runner.Worker.exe", 5003: "hosted-compute-agent.exe", 5004: "Provisioner.exe"}
+    machine = _Machine(monkeypatch, text, {}, refusals=[[lab.SITE4 + ": [WinError 10013]"]], names=names)
+    windows = lab.WindowsLab()
+    with pytest.raises(lab.LabError) as raised:
+        windows._free_http_port()
+    message = str(raised.value)
+    assert machine.stopped == [] and windows.freed == [] and len(windows.kept) == 5
+    assert "process 999003 svchost.exe" in message and "an ancestor of the lab process" in message
+    for pid, name in names.items():
+        assert "process %d %s" % (pid, name) in message and "a runner agent" in message, message
+    assert windows.state()["kept"] == windows.kept
+
+
+def test_an_unrelated_process_next_to_a_runner_agent_is_still_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = NETSH_HOST_80.replace("3100", "5001") + NETSH_HOST_80.replace("3100", "3100")
+    machine = _Machine(monkeypatch, text, {}, refusals=[[]], names={5001: "Runner.Worker.exe"})
+    windows = lab.WindowsLab()
+    windows._free_http_port()
+    assert machine.stopped == [("process", 3100)] and len(windows.kept) == 1
