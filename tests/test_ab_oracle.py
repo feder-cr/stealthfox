@@ -372,7 +372,7 @@ def test_the_default_visits_are_the_candidate_persona_seeds_each_at_its_own_dpr(
 
     stored = personas.load()
     asked = ab.select_visits()
-    assert [seed for _, seed in asked] == stored["candidate"] and len(asked) == 5
+    assert [seed for _, seed in asked] == stored["candidate"] and len(asked) == len(stored["candidate"])
     assert all(dpr == stored["dpr"][str(seed)] for dpr, seed in asked)
     assert {dpr for dpr, _ in asked} == {1.0, 1.25, 1.5}, "the candidate must reach every DPR of the personas"
 
@@ -396,7 +396,7 @@ def test_a_bad_shard_is_refused(text):
 
 def test_a_shard_with_no_seed_and_an_unknown_set_are_refused():
     with pytest.raises(SystemExit):
-        ab.select_visits("candidate", "6/6")  # 5 seeds, the 6th of 6 shards has none
+        ab.select_visits("candidate", "6/6")  # the candidate set has fewer than 6 seeds: the 6th of 6 shards has none
     with pytest.raises(SystemExit):
         ab.select_visits("everything")
 
@@ -422,9 +422,14 @@ def test_a_visit_of_the_persona_set_that_is_missing_or_that_was_not_asked_for_is
     gone = short.pop(asked[-1])
     report = ab.compare_visits(both, short, [], SMALL, expected=tuple(asked))
     assert report["problems"] == ["side B has no dump of %s" % ab.visit_name(*asked[-1])]
+    # a visit of the file that the default set does not make (the first seed of the final set that is not in the candidate one), at its own DPR
+    import persona_cover as personas
+
+    stored = personas.load()
+    stray = next(seed for seed in stored["final"] if seed not in stored["candidate"])
     old_grid = dict(both)
-    old_grid[(1.5, 11)] = gone
-    assert "not asked for: dpr1.5_seed11" in ab.compare_visits(both, old_grid, [], SMALL, expected=tuple(asked))["problems"][0]
+    old_grid[(stored["dpr"][str(stray)], stray)] = gone
+    assert "not asked for: dpr%s_seed%d" % (stored["dpr"][str(stray)], stray) in ab.compare_visits(both, old_grid, [], SMALL, expected=tuple(asked))["problems"][0]
 
 
 def test_a_dpr_the_reference_does_not_record_is_held_to_the_least_of_those_it_does():
@@ -564,12 +569,14 @@ def test_a_dump_without_a_seal_runs_under_the_seal_of_the_core(tmp_path, monkeyp
 
 import ci_ab_pr_seeds as pr  # noqa: E402
 
-ALL, DEFAULT = {"AB_ORACLE_PR_SEEDS": 5, "AB_NETWORK_PR_SEEDS": 5, "AB_HOST_PR_SEEDS": 5}, {"AB_ORACLE_PR_SEEDS": 2, "AB_NETWORK_PR_SEEDS": 1, "AB_HOST_PR_SEEDS": 2}
+#: how many seeds the candidate set of ci/persona-seeds.json has, read from the file (not from the code that counts them)
+CANDIDATE_SEEDS = len(json.loads((Path(__file__).resolve().parents[1] / "ci" / "persona-seeds.json").read_text(encoding="utf-8"))["candidate"])
+ALL, DEFAULT = {"AB_ORACLE_PR_SEEDS": CANDIDATE_SEEDS, "AB_NETWORK_PR_SEEDS": CANDIDATE_SEEDS, "AB_HOST_PR_SEEDS": CANDIDATE_SEEDS}, {"AB_ORACLE_PR_SEEDS": 2, "AB_NETWORK_PR_SEEDS": 1, "AB_HOST_PR_SEEDS": 2}
 
 
 def test_a_pull_request_that_touches_no_oracle_runs_the_default_seeds():
-    assert pr.pr_seed_counts(["src/invisible_playwright/launcher.py", "README.md", "tests/test_the_wire_is_json.py"], every=5) == DEFAULT
-    assert pr.pr_seed_counts([], every=5) == DEFAULT
+    assert pr.pr_seed_counts(["src/invisible_playwright/launcher.py", "README.md", "tests/test_the_wire_is_json.py"], every=CANDIDATE_SEEDS) == DEFAULT
+    assert pr.pr_seed_counts([], every=CANDIDATE_SEEDS) == DEFAULT
 
 
 @pytest.mark.parametrize("path,only", [
@@ -581,17 +588,17 @@ def test_a_pull_request_that_touches_no_oracle_runs_the_default_seeds():
     ("tests/_strace_stand_in.py", "AB_HOST_PR_SEEDS"), ("tests/_ab_host_declared.py", "AB_HOST_PR_SEEDS"),
 ])
 def test_a_pull_request_that_touches_the_files_of_one_oracle_runs_every_seed_of_that_oracle_only(path, only):
-    got = pr.pr_seed_counts(["README.md", path], every=5)
-    assert got == dict(DEFAULT, **{only: 5}), got
+    got = pr.pr_seed_counts(["README.md", path], every=CANDIDATE_SEEDS)
+    assert got == dict(DEFAULT, **{only: CANDIDATE_SEEDS}), got
 
 
 @pytest.mark.parametrize("path", ["scripts/ci_ab_oracle.py", "scripts/ci_crash_evidence.py", "scripts/persona_cover.py", "ci/persona-seeds.json", "scripts/ci_ab_pr_seeds.py"])
 def test_what_the_oracles_share_runs_every_seed_of_all_of_them(path):
-    assert pr.pr_seed_counts([path], every=5) == ALL
+    assert pr.pr_seed_counts([path], every=CANDIDATE_SEEDS) == ALL
 
 
 def test_every_seed_is_the_candidate_set_of_the_persona_seeds_file():
-    assert pr.candidate_seed_count() == len(json.loads((Path(__file__).resolve().parents[1] / "ci" / "persona-seeds.json").read_text(encoding="utf-8"))["candidate"]) == 5
+    assert pr.candidate_seed_count() == CANDIDATE_SEEDS
     assert pr.pr_seed_counts(["scripts/ci_ab_oracle.py"]) == ALL
 
 
@@ -623,8 +630,8 @@ def test_the_script_prints_one_variable_per_oracle_with_unix_line_ends_for_the_e
     monkeypatch.setattr(pr, "changed_files", lambda base: ["tests/test_ab_host_e2e.py"] if base == "base" else [])
     assert pr.main(["base"]) == 0
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == ["AB_ORACLE_PR_SEEDS=2", "AB_NETWORK_PR_SEEDS=1", "AB_HOST_PR_SEEDS=5"] and "\r" not in captured.out
-    assert "host oracle: 5 seeds (its files changed: tests/test_ab_host_e2e.py)" in captured.err and "page oracle: 2 seeds (default 2)" in captured.err
+    assert captured.out.splitlines() == ["AB_ORACLE_PR_SEEDS=2", "AB_NETWORK_PR_SEEDS=1", "AB_HOST_PR_SEEDS=%d" % CANDIDATE_SEEDS] and "\r" not in captured.out
+    assert "host oracle: %d seeds (its files changed: tests/test_ab_host_e2e.py)" % CANDIDATE_SEEDS in captured.err and "page oracle: 2 seeds (default 2)" in captured.err
     assert pr.main([]) == 2
 
 
@@ -1060,9 +1067,10 @@ def test_the_hang_guard_grows_with_the_seeds_the_engine_runs_and_the_second_laun
 def test_the_plan_reads_the_shard_the_set_and_whether_there_is_a_candidate_from_the_environment(tmp_path):
     e2e = _e2e_module()
     assert e2e.plan({}) == (2, 2, True), "a pull request that touches nothing: the first two seeds of the candidate set, seed 0 among them"
-    assert e2e.plan({"AB_ORACLE_PR_SEEDS": "5"}) == (5, 2, True) and e2e.plan({"AB_ORACLE_PR_SEEDS": "99"}) == (5, 2, True)
+    every = len(json.loads((Path(__file__).resolve().parents[1] / "ci" / "persona-seeds.json").read_text(encoding="utf-8"))["candidate"])  # the file, not ab.default_seeds()
+    assert e2e.plan({"AB_ORACLE_PR_SEEDS": str(every)}) == (every, 2, True) and e2e.plan({"AB_ORACLE_PR_SEEDS": "99"}) == (every, 2, True)
     seal = tmp_path / "seal.json"
-    assert e2e.plan({"INVISIBLE_SEAL_FILE": str(seal), "AB_ORACLE_PR_SEEDS": "1"}) == (5, 3, True), "with a candidate every seed, whatever the limit"
+    assert e2e.plan({"INVISIBLE_SEAL_FILE": str(seal), "AB_ORACLE_PR_SEEDS": "1"}) == (every, 3, True), "with a candidate every seed, whatever the limit"
     sizes = [e2e.plan({"AB_ORACLE_SEED_SET": "final", "AB_ORACLE_SHARD": "%d/4" % i}) for i in (1, 2, 3, 4)]
     assert sizes == [(5, 2, True), (5, 2, False), (5, 2, False), (5, 2, False)], "20 seeds in four shards of five; seed 0 is in the first"
     assert e2e.plan({"AB_ORACLE_SEED_SET": "final", "AB_ORACLE_SHARD": "1/4", "AB_ORACLE_PR_SEEDS": "2"})[0] == 5, "the final set's A/A has no limit"

@@ -1290,14 +1290,15 @@ def test_the_hang_guard_of_the_e2e_grows_with_the_seeds_and_the_subprocess_ends_
     monkeypatch.delenv("INVISIBLE_SEAL_FILE", raising=False)
     monkeypatch.delenv("AB_NETWORK_PR_SEEDS", raising=False)
     assert e2e.plan() == (1, 2)
-    monkeypatch.setenv("AB_NETWORK_PR_SEEDS", "5")
-    assert e2e.plan() == (5, 2)
+    every = len(json.loads((Path(__file__).resolve().parents[1] / "ci" / "persona-seeds.json").read_text(encoding="utf-8"))["candidate"])  # the file, not ab.default_seeds()
+    monkeypatch.setenv("AB_NETWORK_PR_SEEDS", str(every))
+    assert e2e.plan() == (every, 2)
     monkeypatch.setenv("AB_NETWORK_PR_SEEDS", "99")
-    assert e2e.plan() == (len(ab.default_seeds()), 2), "no more seeds than the set has"
+    assert e2e.plan() == (every, 2), "no more seeds than the set has"
     seal = tmp_path / "seal.json"
     seal.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("INVISIBLE_SEAL_FILE", str(seal))
-    assert e2e.plan() == (len(ab.default_seeds()), 3)
+    assert e2e.plan() == (every, 3)
     mark = next(m for m in e2e.test_the_network_a_a_is_the_control_and_the_candidate_puts_on_the_wire_what_the_published_engine_puts.pytestmark if m.name == "timeout")
     assert mark.args == (e2e.BUDGET_S + 120,) and mark.kwargs == {"method": "thread"} and e2e.TIMEOUT_S == e2e.BUDGET_S
 
