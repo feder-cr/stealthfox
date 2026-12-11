@@ -1677,8 +1677,8 @@ def _launch(side: str, case: Dict[str, Any], record: Dict[str, Any], stack: cont
     record["prefs_that_differ"] = cells.side_prefs(side, case)
     record["road"] = cells.road_record(case["road"])
     record["declaration"] = case["declaration"]
-    if side == "retail" and case["ca_bundle"]:
-        record["tls"] = cells.TLS_RETAIL_CA
+    if case["ca_bundle"]:
+        record["tls"] = {"retail": cells.TLS_RETAIL_CA, "ours": cells.TLS_OURS_CA}.get(side, record["tls"])
     stack.enter_context(mock.patch.dict(os.environ, cells.cell_environment(case, side), clear=True))
     try:
         opened = cells.OPENERS[side](stack, case)
