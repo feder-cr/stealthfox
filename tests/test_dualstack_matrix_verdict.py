@@ -1715,3 +1715,11 @@ def test_the_stun_servers_are_a_table_of_the_report_and_wired_in_the_executor_of
     source = (HERE / "test_dualstack_matrix_e2e.py").read_text(encoding="utf-8")
     assert 'stun_log=[r for r in site if r.get("service") == "stun"]' in source, "the executor hands the records of the STUN of the run's slice to RunData"
     assert '"webrtc.stun": matrix.stun_report(' in source, "the cell entry of the JSON report carries webrtc.stun"
+
+
+def test_the_doh_report_shows_the_https_record_asked_for_a_name_and_for_a_name_of_the_service_binding():
+    hint, port = m.services.HINT_HOST, 8443
+    asked = lambda *items: [{"service": "doh", "name": n, "type": t} for n, t in items]      # noqa: E731
+    shown = m.doh_names(asked((hint, "A"), (hint, "HTTPS"), ("_%d._https.dual.test" % port, "HTTPS")))
+    assert shown == "%s:A+HTTPS, _%d._https.dual.test (not a name of the page):HTTPS" % (hint, port), "the report of the DoH shows the HTTPS question, the service binding name included"
+    assert m.doh_names(asked((hint, "A"), (hint, "AAAA"))) == "%s:A+AAAA" % hint and m.doh_names(asked((hint, "TXT"))) == "none"
