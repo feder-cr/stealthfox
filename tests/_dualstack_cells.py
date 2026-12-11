@@ -6,7 +6,7 @@ It runs INSIDE the network of a case: on Linux as ``ip netns exec <namespace> py
 judges reads the output; nothing here compares a side with the other, and a value that could not be read is the word ``unmeasured``, never a value.
 
 THE SIDES. ``retail``: Firefox 159 through Marionette on a display of its own (``_retail_reference``: ``RetailSession`` with the capability ``acceptInsecureCerts`` and the prefs of the case in its
-profile). ``ours``: the wrapper in process (``InvisiblePlaywright``, ``ignore_https_errors=True``). ``ours-remote``: ``launch_server`` of the wrapper and a stock Playwright client that connects to it over
+profile). ``ours``: the wrapper in process (``InvisiblePlaywright``, ``ignore_https_errors=True``; with a ``ca_bundle`` it starts on a profile whose database of roots the retail browser prepared with the same ``trust_roots``, ``open_ours``). ``ours-remote``: ``launch_server`` of the wrapper and a stock Playwright client that connects to it over
 the WebSocket, the road of the clients in production. The same JavaScript runs in the loaded document of each side; the retail side reaches the page's own world through a script element (a Marionette
 script runs in a sandbox, where what a page keeps in ``window`` is not kept).
 
@@ -36,6 +36,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -70,6 +71,10 @@ TLS_RETAIL = "acceptInsecureCerts"
 #: What the output says of the retail browser when the CA of the lab was also imported into its profile as a trusted root (a user who installed a root).
 TLS_RETAIL_CA = "acceptInsecureCerts+trusted_ca"
 TLS_OURS = "ignore_https_errors"
+#: What the output says of ours when the CA of the lab is also a trusted root of its profile, as it is of the retail one (``TLS_RETAIL_CA``): the browser's own requests (the DoH ones, of the default context) trust it too, not only the pages.
+TLS_OURS_CA = "ignore_https_errors+trusted_ca"
+#: The files of a profile where Firefox keeps the roots a user trusts and the keys beside them (NSS, the ``sql:`` format). ``pkcs11.txt`` is left out on purpose: NSS writes it itself, and the retail one names the directory of the profile it was made in.
+TRUST_DATABASE_FILES = ("cert9.db", "key4.db")
 #: The capability of the retail session that accepts the certificates of the lab's authority.
 RETAIL_CAPABILITIES = {TLS_RETAIL: True}
 
@@ -560,6 +565,34 @@ class CellRetailSession(retail.RetailSession):
         for body in pem_bodies(Path(bundle).read_text(encoding="ascii")):
             self.call("chrome", "WebDriver:ExecuteScript", {"script": TRUST_ROOT_JS, "args": [body]})
 
+    @property
+    def profile_directory(self) -> Path:
+        """The profile directory of the session (it exists from ``__enter__`` to ``__exit__``)."""
+        if self._profile is None:
+            raise RuntimeError("the retail session has no profile: it is not open")
+        return Path(self._profile)
+
+
+def prepare_trust_model(executable: str, bundle: str, model: Path) -> Path:
+    """The model of a profile that trusts the CA of the lab: a retail Firefox is started on a new profile, ``trust_roots`` imports the certificates of ``bundle`` (the function the retail cells use), the files of
+    ``TRUST_DATABASE_FILES`` are copied into ``model`` and the browser is closed with its whole tree. Ours has no Marionette: it receives these files. A file the browser did not write is a ``RuntimeError``, never an empty model."""
+    model.mkdir(parents=True, exist_ok=True)
+    with CellRetailSession(executable, {}, {}, bundle) as session:
+        for name in TRUST_DATABASE_FILES:
+            source = session.profile_directory / name
+            if not source.is_file():
+                raise RuntimeError("the retail browser that imported the roots of %s wrote no %s in its profile: there is no database of roots to give ours" % (Path(bundle).name, name))
+            shutil.copyfile(source, model / name)
+    return model
+
+
+def copy_trust_model(model: Path, profile: Path) -> Path:
+    """A new profile directory of ours: the files of the model, and nothing else (the core writes the rest, and the seed of the case stays the one given: the directory has no record of another)."""
+    profile.mkdir(parents=True, exist_ok=True)
+    for name in TRUST_DATABASE_FILES:
+        shutil.copyfile(model / name, profile / name)
+    return profile
+
 
 class RetailTab(Tab):
     """The retail page, through Marionette (``RetailDriver``)."""
@@ -1000,13 +1033,36 @@ def open_retail(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opened:
     return Opened(RetailTab(session))
 
 
+def trusting_profile(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Optional[Path]:
+    """The profile directory of ours for a case that has a CA to trust: the model is prepared by the retail browser (``prepare_trust_model``, the executable of ``retail_executable``) and copied into a directory of this
+    session; both are removed when ``stack`` closes. None for a case with no ``ca_bundle``: ours then starts as it always did."""
+    if not case["ca_bundle"]:
+        return None
+    model = Path(tempfile.mkdtemp(prefix="invpw-trust-model-"))
+    stack.callback(shutil.rmtree, model, ignore_errors=True)
+    profile = Path(tempfile.mkdtemp(prefix="invpw-ours-profile-"))
+    stack.callback(shutil.rmtree, profile, ignore_errors=True)
+    prepare_trust_model(retail.retail_executable(), case["ca_bundle"], model)
+    return copy_trust_model(model, profile)
+
+
 def open_ours(stack: contextlib.ExitStack, case: Dict[str, Any]) -> Opened:
-    """The wrapper in process: ``InvisiblePlaywright``, a page of the default context with ``ignore_https_errors``, and a context for each road a case adds."""
+    """The wrapper in process: ``InvisiblePlaywright``, a page of a new context with ``ignore_https_errors``, and a context for each road a case adds. With a ``ca_bundle`` the launch is persistent, on a profile that
+    trusts the CA (``trusting_profile``): the root is the browser's, so its own requests trust it too; the pages stay in new contexts of the browser, as they are without a profile."""
     from invisible_playwright import InvisiblePlaywright
 
+    profile = trusting_profile(stack, case)
     session = InvisiblePlaywright(case["seed"], headless=True, proxy=ours_proxy(case["road"]), humanize=False, show_cursor=False, extra_prefs=_extra_prefs_of(effective_prefs(case)),
-                                  udp_stun_servers=case["udp_stun"] or None, binary_path=os.environ.get("INVPW_BINARY_PATH") or None)
+                                  udp_stun_servers=case["udp_stun"] or None, binary_path=os.environ.get("INVPW_BINARY_PATH") or None, profile_dir=profile)
     browser = stack.enter_context(session)
+    if profile is not None:
+        # A persistent launch gives back its default context; the contexts of the cell are made by the browser that owns it, and ``new_context`` / ``new_page`` of that browser get the defaults of the profile (viewport, locale,
+        # timezone) only when the session patches them, as it does for a launch that is not persistent.
+        root = browser.browser
+        if root is None:
+            raise RuntimeError("the persistent session has no browser to make a context with")
+        session._patch_new_context_defaults(root)
+        browser = root
 
     return Opened(OursTab(browser.new_page(ignore_https_errors=True)), lambda road: context_tab(browser, stack, road))
 
@@ -1035,8 +1091,8 @@ def run_side(side: str, case: Dict[str, Any], record: Dict[str, Any]) -> None:
     record["prefs_that_differ"] = side_prefs(side, case)
     record["road"] = road_record(case["road"])
     record["declaration"] = case["declaration"]
-    if side == "retail" and case["ca_bundle"]:
-        record["tls"] = TLS_RETAIL_CA
+    if case["ca_bundle"]:
+        record["tls"] = {"retail": TLS_RETAIL_CA, "ours": TLS_OURS_CA}.get(side, record["tls"])
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.dict(os.environ, cell_environment(case, side), clear=True))
         try:

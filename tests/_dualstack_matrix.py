@@ -978,8 +978,8 @@ def _names_asked(log: Sequence[Dict[str, Any]], types: Sequence[str]) -> str:
 
 
 def doh_names(doh_log: Sequence[Dict[str, Any]]) -> str:
-    """The names the session asked the DoH for with the types of each (``dual.test:A+AAAA, stun.test:A+AAAA``), the names of the page first: the report shows where an AAAA query comes from."""
-    return _names_asked(doh_log, ("A", "AAAA"))
+    """The names the session asked the DoH for with the types of each (``dual.test:A+AAAA, h3hint.test:A+HTTPS``), the names of the page first: the report shows where an AAAA query comes from and whether the HTTPS record of a name was asked at all."""
+    return _names_asked(doh_log, DNS_TYPES)
 
 
 #: The types of the lab's DNS a run is read by: what a browser asks to connect (the address records and the service binding record that can carry address hints). Any other type is counted apart.
@@ -1677,8 +1677,8 @@ def _launch(side: str, case: Dict[str, Any], record: Dict[str, Any], stack: cont
     record["prefs_that_differ"] = cells.side_prefs(side, case)
     record["road"] = cells.road_record(case["road"])
     record["declaration"] = case["declaration"]
-    if side == "retail" and case["ca_bundle"]:
-        record["tls"] = cells.TLS_RETAIL_CA
+    if case["ca_bundle"]:
+        record["tls"] = {"retail": cells.TLS_RETAIL_CA, "ours": cells.TLS_OURS_CA}.get(side, record["tls"])
     stack.enter_context(mock.patch.dict(os.environ, cells.cell_environment(case, side), clear=True))
     try:
         opened = cells.OPENERS[side](stack, case)
