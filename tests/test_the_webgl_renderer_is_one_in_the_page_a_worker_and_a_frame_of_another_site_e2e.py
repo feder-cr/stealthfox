@@ -24,9 +24,9 @@ What each test says:
 1. the three reads are present, non-empty, and equal to each other (an absence is not an agreement: two empty answers prove nothing);
 2. that one value is the renderer the installed core declares for the seed (``translate_profile_to_prefs`` of ``generate_profile(seed=1234)``,
    what the launch writes), and not the host's: the test holds no renderer string, so it is the same test with the core as published and with the
-   core that moves the renderer of the AMD integrated slot to another bucket. The page reads the declared name as the engine's ``SanitizeRenderer``
-   gives it, which keeps the device and may rewrite what follows the Direct3D suffix, so the declared name up to its closing ``, D3D11)`` is
-   what must open the read;
+   core that moves the renderer of the AMD integrated slot to another bucket. The comparison is exact: each of the four reads must be the very
+   string the core declares, character for character (no prefix, no stripped Direct3D suffix, no normalisation). A rewrite of the name by the
+   engine would be a second truth in the browser, and it must turn this test red;
 3. seed 1234 falls in slot 3 of the core's GPU pool, the AMD integrated device (a pool entry that names its own device): the test reads the pool
    and says so if the seeds or the pool move, because the comparison above is about that slot;
 4. the iframe ran in a process of its own.
@@ -191,10 +191,8 @@ def test_the_page_a_worker_and_a_frame_of_another_site_read_one_renderer(run):
 def test_that_one_renderer_is_the_one_the_core_declares(run):
     found = _the_four_reads(run)
     declared = _declared_by_the_core()["renderer"]
-    # the name the page reads opens with the declared one up to its closing Direct3D suffix (the engine may rewrite what follows it)
-    opening = declared[:-len(", D3D11)")] if declared.endswith(", D3D11)") else declared
-    wrong = {way: value for way, value in found.items() if not value.startswith(opening)}
-    assert not wrong, "the core declares %r for seed %d, and these ways read something else: %r (all four: %r)" % (declared, SEED, wrong, found)
+    wrong = {way: value for way, value in found.items() if value != declared}
+    assert not wrong, "the core declares %r for seed %d, and these ways read something else: %r (the four reads: %r)" % (declared, SEED, wrong, found)
 
 
 def test_the_iframe_of_the_other_site_runs_in_a_process_of_its_own(run):
