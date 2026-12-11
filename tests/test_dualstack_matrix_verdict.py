@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
@@ -69,7 +69,16 @@ def record(visits: Optional[List[Dict[str, Any]]] = None, rtc: Any = None, sessi
             "webrtc": rtc, "session": session, "errors": [], "prefs_that_differ": {}}
 
 
+def lab_rows(rec: Dict[str, Any], types: Sequence[str] = ("A", "AAAA")) -> List[Dict[str, Any]]:
+    """The questions a real run puts to the names of its destinations: one for each of ``types`` (the address records) for the name of each destination of ``m.HTTPS_DESTINATIONS`` that the record visited."""
+    visited = {v["dest"] for v in rec.get("visits") or [] if v.get("outcome") == "ok"}
+    return [{"name": m.destination_host(dest), "type": kind} for dest in m.HTTPS_DESTINATIONS if dest in visited for kind in types]
+
+
 def run(rec: Dict[str, Any], declared: Optional[str] = None, **logs: Any) -> m.RunData:
+    """A run as the lab leaves it: the DNS and the DoH logs hold the address questions of the destinations visited (a run with no question at all for a name it reached is ``https_rr`` not measured), unless the test gives them."""
+    logs.setdefault("dns_log", lab_rows(rec))
+    logs.setdefault("doh_log", lab_rows(rec))
     return m.RunData(rec, declared, **logs)
 
 
@@ -833,6 +842,32 @@ def test_ours_not_asking_the_https_record_where_retail_asks_it_is_the_difference
     assert "https_rr.h3hint ours=no retail=yes" not in https_rr_of(refused) and refused.readings_ours["https_rr.h3hint"] == "n/a", "a destination that did not load is read by tcp.<dest>: no HTTPS question can be said of it"
 
 
+def test_a_log_with_no_question_for_a_name_the_first_visit_reached_is_https_rr_not_measured_and_never_an_agreement():
+    """``yes``: an HTTPS question for the name; ``no``: the name is in the log with A or AAAA and no HTTPS; not measured: the name is nowhere in the log although the first visit is ok (a log that lost the run)."""
+    ok = {"tcp.h3hint": "ok/6/h2"}
+    assert m.https_rr_readings(asked("A", "AAAA", "HTTPS"), ["h3hint"], ok) == {"https_rr.h3hint": "yes"}
+    assert m.https_rr_readings(asked("A"), ["h3hint"], ok) == m.https_rr_readings(asked("AAAA"), ["h3hint"], ok) == {"https_rr.h3hint": "no"}
+    assert m.https_rr_readings([], ["h3hint"], ok) == {"https_rr.h3hint": m.UNMEASURED}
+    assert m.https_rr_readings(asked("A", "AAAA", name="dual.test"), ["h3hint"], ok) == {"https_rr.h3hint": m.UNMEASURED}, "another name is not this name"
+    assert m.https_rr_readings([], ["h3hint"], {"tcp.h3hint": "error"}) == {"https_rr.h3hint": "no"}, "a first visit that did not load says nothing of the log (tcp.<dest> carries it)"
+    cell = m.cell_by_id("direct-cli46")
+    zone_of = {m.address_seen("cli46", 6): "Europe/Lisbon"}.get
+    full = asked("A", "AAAA", "HTTPS")
+    retail_ok = {cell.ref_family.id: run(h3hint_record(6), dns_log=full)}
+    lost = m.judge_cell(cell, run(h3hint_record(6), declared(1), dns_log=[]), retail_ok, fake_ports(), zone_of)
+    assert [(d.signature, d.unmeasured) for d in lost.differences] == [("https_rr.h3hint ours=unmeasured retail=yes", True)], "ours with no question at all does not agree with retail"
+    lost_retail = m.judge_cell(cell, run(h3hint_record(6), declared(1), dns_log=asked("A", "AAAA")), {cell.ref_family.id: run(h3hint_record(6), dns_log=[])}, fake_ports(), zone_of)
+    assert lost_retail.differences == [] and "the retail reading https_rr.h3hint was not measured" in lost_retail.reference_problems, "a retail log that lost the run is a broken control"
+    both = m.judge_cell(cell, run(h3hint_record(6), declared(1), dns_log=[]), {cell.ref_family.id: run(h3hint_record(6), dns_log=[])}, fake_ports(), zone_of)
+    assert [d.unmeasured for d in both.differences] == [True], "two lost logs are not an agreement either"
+    socks = m.cell_by_id("proxy-socks5-both-v6first")
+    base = dict(proxy_log=[{"command": "CONNECT", "port": SITE_PORT, "atyp": 4, "outcome": "ok"}], echo_log=[{"service": "echo", "family": 6, "host": "icanhazip.com"}])
+    behind = m.judge_cell(socks, run(h3hint_record(6), declared(1), dns_log=full, doh_log=[], **base), retail_ok, fake_ports(), lambda a: None)
+    assert [d.signature for d in behind.differences if d.column.startswith("https_rr.")] == ["https_rr.h3hint ours=unmeasured retail=yes"], "behind a SOCKS proxy ours is read from the DoH, whatever the lab's DNS holds"
+    failed = m.judge_cell(cell, run(h3hint_record(None, outcome="error:x"), declared(1), dns_log=[]), retail_ok, fake_ports(), zone_of)
+    assert [d.column for d in failed.differences if d.column.startswith("https_rr.")] == [], "a destination that did not load is n/a, not not measured"
+
+
 def test_the_https_record_is_not_judged_behind_an_http_or_an_https_proxy_where_the_name_goes_to_the_proxy():
     for cell_id in ("proxy-http-v4", "proxy-https-v6first"):
         cell = m.cell_by_id(cell_id)
@@ -914,10 +949,10 @@ def test_a_socks5_cell_judges_the_atyp_and_the_doh_beside_its_columns():
     rec = standard_record()
     connect = [{"command": "CONNECT", "port": SITE_PORT, "atyp": 4, "outcome": "ok"}]
     echo = [{"service": "echo", "family": 6, "host": "icanhazip.com"}]
-    doh = [{"service": "doh", "type": "A", "name": "dual.test"}, {"service": "doh", "type": "AAAA", "name": "dual.test"}]
+    doh = [{"service": "doh", "type": "A", "name": "dual.test"}, {"service": "doh", "type": "AAAA", "name": "dual.test"}] + lab_rows(rec)
     refs = {"cli46/standard": run(copy.deepcopy(rec))}
     assert m.judge_cell(cell, run(rec, declared(1), proxy_log=connect, echo_log=echo, doh_log=doh), refs, fake_ports(), lambda a: None).differences == []
-    today = m.judge_cell(cell, run(rec, declared(0), proxy_log=connect, echo_log=echo, doh_log=doh[:1]), refs, fake_ports(), lambda a: None).differences
+    today = m.judge_cell(cell, run(rec, declared(0), proxy_log=connect, echo_log=echo, doh_log=doh[:1] + lab_rows(rec, ("A",))), refs, fake_ports(), lambda a: None).differences
     assert [d.column for d in today] == ["declaration.v6"], "v6=0 with A only at the DoH is consistent: only the declaration differs from what the road gives"
     inconsistent = m.judge_cell(cell, run(rec, declared(0), proxy_log=connect, echo_log=echo, doh_log=doh), refs, fake_ports(), lambda a: None).differences
     assert sorted(d.column for d in inconsistent) == ["declaration.v6", "doh.types"]
@@ -1545,25 +1580,25 @@ def test_the_dns_names_are_in_the_readings_of_ours_and_the_report_and_never_in_t
     zone_of = {m.address_seen("cli46", 6): "Europe/Lisbon"}.get
     quiet = m.judge_cell(cell, run(standard_record(), declared(1)), refs, fake_ports(), zone_of)
     asked = [{"name": "dual.test", "type": t} for t in ("A", "AAAA", "HTTPS")] + [{"name": "dual.test", "type": "PTR"}]
-    loud = m.judge_cell(cell, run(standard_record(), declared(1), dns_log=asked), refs, fake_ports(), zone_of)
+    loud = m.judge_cell(cell, run(standard_record(), declared(1), dns_log=asked + lab_rows(standard_record())), refs, fake_ports(), zone_of)
     assert quiet.differences == loud.differences == [] and quiet.reference_problems == loud.reference_problems == []
-    assert quiet.readings_ours["dns.names"] == "none" and quiet.readings_ours["dns.other_types"] == "none"
-    assert loud.readings_ours["dns.names"] == "dual.test:A+AAAA+HTTPS" and loud.readings_ours["dns.other_types"] == "PTR:1"
+    assert quiet.readings_ours["dns.names"] == "h3hint.test:A+AAAA" and quiet.readings_ours["dns.other_types"] == "none", "a run that reached h3hint asked its address records: no question at all would be https_rr not measured"
+    assert loud.readings_ours["dns.names"] == "dual.test:A+AAAA+HTTPS, h3hint.test:A+AAAA" and loud.readings_ours["dns.other_types"] == "PTR:1"
     assert not any(k.startswith("dns.") for k in loud.readings_retail), "retail's readings are the columns; the names are only shown"
-    other = [{"name": "dual.test", "type": "A"}]
+    other = [{"name": "dual.test", "type": "A"}] + lab_rows(standard_record())
     assert m.judge_cell(cell, run(standard_record(), declared(1), dns_log=other), refs, fake_ports(), zone_of).differences == [], "a difference only in dns.names is not a difference"
     # the DoH cell: the names of the DNS do not enter its check either
     socks = m.cell_by_id("proxy-socks5-both-v6first")
     connect = [{"command": "CONNECT", "port": SITE_PORT, "atyp": 4, "outcome": "ok"}]
     echo = [{"service": "echo", "family": 6, "host": "icanhazip.com"}]
-    doh = [{"service": "doh", "type": "A", "name": "dual.test"}, {"service": "doh", "type": "AAAA", "name": "dual.test"}]
+    doh = [{"service": "doh", "type": "A", "name": "dual.test"}, {"service": "doh", "type": "AAAA", "name": "dual.test"}] + lab_rows(standard_record())
     base = dict(proxy_log=connect, echo_log=echo, doh_log=doh)
     refs_socks = {"cli46/standard": run(standard_record())}
     judged = lambda log: m.judge_cell(socks, run(standard_record(), declared(1), dns_log=log, **base), refs_socks, fake_ports(), lambda a: None).differences      # noqa: E731
     assert judged([]) == judged(asked) == []
     text = m.render_markdown({"part": "1/1", "platform": "linux", "red": [], "diagnosis": {}, "os_perimeter": {},
                               "cells": {"direct-cli46": {"references": [], "status": "same", "rows": [], "readings_ours": loud.readings_ours, "readings_retail": {}, "declared_v6": 1}}})
-    assert "Names our browser asked the lab's DNS (reported, never judged)" in text and "| direct-cli46 | dual.test:A+AAAA+HTTPS | PTR:1 |" in text
+    assert "Names our browser asked the lab's DNS (reported, never judged)" in text and "| direct-cli46 | dual.test:A+AAAA+HTTPS, h3hint.test:A+AAAA | PTR:1 |" in text
     assert m.RunData(standard_record()).dns_log == [], "a run that has no record of the DNS has no query"
 
 
