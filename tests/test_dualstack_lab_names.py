@@ -352,22 +352,6 @@ NETSH_HOST_80 = """Request queue name: Request queue is unnamed.
         HTTP://WEB.EXAMPLE.TEST:80/status/
 """
 
-#: An IIS pool with no worker process attached (run 48691380194, Windows job): the queue lists no process id, its controller is the process that hosts WAS and W3SVC.
-NETSH_CONTROLLER_ONLY = """Snapshot of HTTP service state (Request Queue View):
------------------------------------------------------
-
-Request queue name: DefaultAppPool
-    Version: 2.0
-    State: Active
-    Request queue 503 verbosity level: Basic
-    Max requests: 1000
-    Number of active processes attached: 0
-    Controller process ID: 3316
-    Process IDs:
-    Registered URLs:
-        HTTP://*:80/
-"""
-
 NETSH_EMPTY = """Snapshot of HTTP service state (Request Queue View):
 -----------------------------------------------------
 
@@ -394,13 +378,21 @@ def test_only_the_queues_with_a_url_on_port_80_are_holders_whatever_the_host_par
 
 
 class _Machine:
-    """What the Windows step reads and does, recorded: the netsh text, the services each pid hosts, the commands that stop, and the refusals of a bind (a list per call, the last one repeats)."""
+    """What the Windows step reads and does, recorded: the netsh text (before the stops, and ``after`` them: the same text when ``after`` is not given), the services each pid hosts, the commands that stop, and the refusals of a bind (a list per call, the last one repeats)."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, netsh: str, services: Dict[int, List[str]], refusals: Sequence[List[str]] = ((),), names: Optional[Dict[int, str]] = None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, netsh: str, services: Dict[int, List[str]], refusals: Sequence[List[str]] = ((),), names: Optional[Dict[int, str]] = None,
+                 after: Optional[str] = None) -> None:
         names = names or {}
         self.stopped: List[Any] = []
         self.refusals = list(refusals)
-        monkeypatch.setattr(lab, "netsh_request_queues", lambda: netsh)
+        reads = [netsh, netsh if after is None else after]      # the first read is before the stops, every later one is after them
+        self.netsh_reads = 0
+
+        def read_netsh() -> str:
+            self.netsh_reads += 1
+            return reads[0] if self.netsh_reads == 1 else reads[1]
+
+        monkeypatch.setattr(lab, "netsh_request_queues", read_netsh)
         monkeypatch.setattr(lab, "services_of_pid", lambda pid: services.get(pid, []))
         monkeypatch.setattr(lab, "stop_service", lambda name: self.stopped.append(("service", name)))
         monkeypatch.setattr(lab, "stop_process", lambda pid: self.stopped.append(("process", pid)))
@@ -416,7 +408,7 @@ class _Machine:
 
 def test_the_service_that_hosts_the_queue_on_port_80_is_stopped_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
     """The holder is named in the lab's record: the queue on 80 (pid 6120 and 6188, hosted by W3SVC and WAS and by nothing) is stopped through the service; the queue of another port (pid 2224) is left alone."""
-    machine = _Machine(monkeypatch, NETSH_PORT_80, {6120: ["W3SVC", "WAS"], 2224: ["WinRM"]}, refusals=[[]])
+    machine = _Machine(monkeypatch, NETSH_PORT_80, {6120: ["W3SVC", "WAS"], 2224: ["WinRM"]}, refusals=[[]], after=NETSH_EMPTY)
     windows = lab.WindowsLab()
     windows._free_http_port()
     assert machine.stopped == [("service", "W3SVC"), ("service", "WAS"), ("process", 6188)], machine.stopped
@@ -426,7 +418,7 @@ def test_the_service_that_hosts_the_queue_on_port_80_is_stopped_and_nothing_else
 
 
 def test_a_holder_that_is_not_a_service_is_stopped_as_a_process_and_nothing_is_stopped_when_no_queue_holds_port_80(monkeypatch: pytest.MonkeyPatch) -> None:
-    machine = _Machine(monkeypatch, NETSH_HOST_80, {}, refusals=[[]])
+    machine = _Machine(monkeypatch, NETSH_HOST_80, {}, refusals=[[]], after=NETSH_EMPTY)
     windows = lab.WindowsLab()
     windows._free_http_port()
     assert machine.stopped == [("process", 3100)] and "process 3100" in windows.freed[0]
@@ -465,8 +457,8 @@ def test_the_message_of_the_refusal_prints_the_queue_that_holds_the_port_when_st
     with pytest.raises(lab.LabError) as raised:
         lab.WindowsLab()._free_http_port()
     text = str(raised.value)
-    assert machine.stopped and "DefaultAppPool (pid 6120, 6188): HTTP://*:80/" in text, text
-    assert "HTTP://[::]:8080/" not in text and "5985" not in text, "only the URLs on port 80 are printed: %s" % text
+    assert machine.stopped and "queues left: DefaultAppPool: HTTP://*:80/" in text, text
+    assert NETSH_PORT_80 in text, "the text of netsh as it was printed, whole (its lines intact, the URLs of the other ports too): %s" % text
     assert "stopped before: " in text and "W3SVC" in text
 
 
@@ -504,50 +496,132 @@ def test_an_ancestor_of_the_lab_and_a_runner_agent_are_not_stopped_and_the_refus
 
 def test_an_unrelated_process_next_to_a_runner_agent_is_still_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
     text = NETSH_HOST_80.replace("3100", "5001") + NETSH_HOST_80.replace("3100", "3100")
-    machine = _Machine(monkeypatch, text, {}, refusals=[[]], names={5001: "Runner.Worker.exe"})
+    machine = _Machine(monkeypatch, text, {}, refusals=[[]], names={5001: "Runner.Worker.exe"}, after=NETSH_EMPTY)
     windows = lab.WindowsLab()
     windows._free_http_port()
     assert machine.stopped == [("process", 3100)] and len(windows.kept) == 1
 
 
-def test_a_queue_with_no_process_attached_is_read_with_the_controller_that_owns_its_registration() -> None:
-    queues = lab.parse_request_queues(NETSH_CONTROLLER_ONLY)
-    assert [(q.name, q.pids, q.urls, q.controller) for q in queues] == [("DefaultAppPool", (), ("HTTP://*:80/",), 3316)]
-    assert "Controller process ID: 3316" in queues[0].raw and "Number of active processes attached: 0" in queues[0].raw
-    assert [q.controller for q in lab.parse_request_queues(NETSH_PORT_80)] == [None, None], "a block with no controller line has no controller"
+# ---------------------------------------------------------------------------------------------------------------------------------------------- port 80 held by an IIS pool with no process
+
+#: The text of ``netsh http show servicestate view=requestq verbose=yes`` the lab printed in the refusal of the Windows job 149707994864 (run 48703273060), copied byte for byte (sha256
+#: 59c5695cddd83eba79c7e327c20e20dcf369bd91274430357a5b36736ea5de80): the lines of netsh are stripped and joined by one space, as the refusal prints them. The queue ``DefaultAppPool`` holds
+#: ``HTTP://*:80/``; it has no ``Process IDs`` line and no controller line, and its log directory is the one of IIS (``W3SVC1``).
+NETSH_IIS_POOL_NO_PROCESS_FILE = ROOT / "tests" / "data" / "dualstack_netsh" / "netsh-requestq-iis-pool-no-process.txt"
+NETSH_IIS_POOL_NO_PROCESS_SHA256 = "59c5695cddd83eba79c7e327c20e20dcf369bd91274430357a5b36736ea5de80"
 
 
-def test_a_queue_held_by_its_controller_with_no_process_attached_is_freed_through_the_services_of_the_controller(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run 48691380194: DefaultAppPool (pid none): HTTP://*:80/ held the port and nothing was stopped, because only the attached processes were looked at. The controller (3316) is stopped through its services."""
-    machine = _Machine(monkeypatch, NETSH_CONTROLLER_ONLY, {3316: ["W3SVC", "WAS"]}, refusals=[[]])
+def _real_netsh() -> str:
+    return NETSH_IIS_POOL_NO_PROCESS_FILE.read_bytes().decode("utf-8")
+
+
+class _FakePowerShell:
+    """The commands of PowerShell the lab runs, recorded: each ``Get-Service -Name '<x>'`` script is answered with the state given for ``<x>`` (``Stopped`` when none is given)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, states: Optional[Dict[str, str]] = None) -> None:
+        self.states = states or {}
+        self.scripts: List[str] = []
+        monkeypatch.setattr(lab, "powershell", self.run)
+
+    def run(self, script: str, check: bool = True, timeout: float = 180.0) -> "subprocess.CompletedProcess[str]":
+        self.scripts.append(script)
+        found = re.search(r"Get-Service -Name '([A-Za-z0-9_.-]+)'", script)
+        assert found is not None, script
+        return subprocess.CompletedProcess(["powershell.exe"], 0, self.states.get(found.group(1), "Stopped") + "\n", "")
+
+    def services(self) -> List[str]:
+        return [re.search(r"Get-Service -Name '([A-Za-z0-9_.-]+)'", script).group(1) for script in self.scripts]      # type: ignore[union-attr]
+
+
+def test_the_real_netsh_text_of_an_iis_pool_with_no_process_is_the_file_of_the_job_and_reads_as_a_holder_of_port_80() -> None:
+    import hashlib
+
+    raw = NETSH_IIS_POOL_NO_PROCESS_FILE.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == NETSH_IIS_POOL_NO_PROCESS_SHA256, "the fixture is the text of the job, byte for byte"
+    queues = lab.parse_request_queues(_real_netsh())
+    assert [(q.name, q.pids, q.urls) for q in queues] == [("DefaultAppPool", (), ("HTTP://*:80/",))]
+    assert [q.name for q in lab.queues_holding(queues, 80)] == ["DefaultAppPool"]
+    assert "Log directory: C:\\inetpub\\logs\\LogFiles\\W3SVC1" in queues[0].raw and "Number of registered URLs: 1" in queues[0].raw, "the block is kept as netsh printed it"
+    assert "Controller process ID" not in _real_netsh() and "Process IDs" not in _real_netsh()
+
+
+def test_the_queues_are_read_by_their_labels_so_a_text_with_its_lines_joined_reads_as_the_text_with_its_lines() -> None:
+    lines = """Request queue name: Request queue is unnamed.
+    Version: 2.0
+    Process IDs:
+        12
+        34
+    Registered URLs:
+        HTTP://*:80/
+        HTTP://[::]:8080/
+Request queue name: Other
+    Registered URLs:
+        HTTP://+:5985/WSMAN/
+"""
+    joined = " ".join(line.strip() for line in lines.splitlines())
+    expected = [("Request queue is unnamed.", (12, 34), ("HTTP://*:80/", "HTTP://[::]:8080/")), ("Other", (), ("HTTP://+:5985/WSMAN/",))]
+    for text in (lines, joined):
+        assert [(q.name, q.pids, q.urls) for q in lab.parse_request_queues(text)] == expected, text
+    assert "Number of registered URLs: 2" not in lab.parse_request_queues("Request queue name: A Number of registered URLs: 2 Registered URLs: HTTP://*:80/")[0].urls
+
+
+def test_a_pool_with_no_process_holding_port_80_is_freed_by_stopping_the_web_services_in_order_and_the_netsh_read_again_is_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Job 149707994864: ``stopped before: nothing`` and port 80 refused, because the queue lists no process. The services W3SVC then WAS are stopped through PowerShell, each waited for by its state."""
+    machine = _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_EMPTY)
+    shell = _FakePowerShell(monkeypatch)
     windows = lab.WindowsLab()
     windows._free_http_port()
-    assert machine.stopped == [("service", "W3SVC"), ("service", "WAS")], machine.stopped
-    assert len(windows.freed) == 2 and all("controller of request queue DefaultAppPool" in line and "pid 3316" in line for line in windows.freed), windows.freed
-    plain = _Machine(monkeypatch, NETSH_CONTROLLER_ONLY, {}, refusals=[[]])
-    lab.WindowsLab()._free_http_port()
-    assert plain.stopped == [("process", 3316)], "a controller that hosts no service is stopped as a process"
+    assert shell.services() == ["W3SVC", "WAS"], shell.services()
+    assert machine.stopped == [] and machine.netsh_reads == 2, "no process and no pid service is stopped; netsh is read before and after"
+    assert [line.split(" (")[0] for line in windows.freed] == ["service W3SVC stopped", "service WAS stopped"], windows.freed
+    assert all("request queue DefaultAppPool, HTTP://*:80/, no process attached" in line for line in windows.freed), windows.freed
+    assert all("WaitForStatus('Stopped'" in script and "Start-Sleep" not in script for script in shell.scripts), "the wait is on the state of the service, never a fixed pause"
 
 
-def test_the_controller_of_a_queue_is_never_stopped_when_it_is_the_system_an_ancestor_or_a_runner_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    for pid, names in ((4, {}), (999002, {}), (5001, {5001: "Runner.Worker.exe"})):
-        machine = _Machine(monkeypatch, NETSH_CONTROLLER_ONLY.replace("3316", str(pid)), {pid: ["W3SVC"]}, refusals=[[lab.SITE4 + ": [WinError 10013]"]], names=names)
-        windows = lab.WindowsLab()
-        with pytest.raises(lab.LabError):
-            windows._free_http_port()
-        assert machine.stopped == [] and windows.freed == [] and len(windows.kept) == 1 and "controller of request queue DefaultAppPool" in windows.kept[0], (pid, windows.kept)
+def test_a_web_service_the_machine_does_not_have_is_written_as_not_installed_and_is_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_EMPTY)
+    _FakePowerShell(monkeypatch, {"WAS": "not installed"})
+    windows = lab.WindowsLab()
+    windows._free_http_port()
+    assert windows.freed[0].startswith("service W3SVC stopped") and windows.freed[1].startswith("service WAS not installed"), windows.freed
 
 
-def test_the_refusal_carries_the_netsh_text_of_the_queues_left_on_the_port_up_to_2000_characters(monkeypatch: pytest.MonkeyPatch) -> None:
-    _Machine(monkeypatch, NETSH_CONTROLLER_ONLY, {3316: ["W3SVC"]}, refusals=[[lab.SITE4 + ": [WinError 10013]"]])
+def test_a_queue_that_netsh_still_shows_after_the_stops_stops_the_lab_with_the_whole_text_of_netsh(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]])
+    _FakePowerShell(monkeypatch)
     with pytest.raises(lab.LabError) as raised:
         lab.WindowsLab()._free_http_port()
     text = str(raised.value)
-    assert "DefaultAppPool (pid none, controller 3316): HTTP://*:80/" in text and "\n" not in text
-    assert "netsh text of those queues: Request queue name: DefaultAppPool Version: 2.0" in text and "Controller process ID: 3316 Process IDs: Registered URLs: HTTP://*:80/" in text, text
-    filler = "".join("    Filler line %04d\n" % n for n in range(400))
-    _Machine(monkeypatch, NETSH_CONTROLLER_ONLY.replace("    Version: 2.0\n", "    Version: 2.0\n" + filler), {}, refusals=[[lab.SITE4 + ": [WinError 10013]"]])
-    with pytest.raises(lab.LabError) as long:
+    assert "still has a URL registered on port 80" in text and "queues left: DefaultAppPool: HTTP://*:80/" in text, text
+    assert text.endswith(_real_netsh()), "the text of netsh as it printed it, whole and last"
+    assert "service W3SVC stopped" in text and "service WAS stopped" in text
+    _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_PORT_80)
+    with pytest.raises(lab.LabError) as multiline:
         lab.WindowsLab()._free_http_port()
-    tail = str(long.value).split("netsh text of those queues: ", 1)[1].split("; sockets", 1)[0]
-    assert len(tail) <= 2003 and tail.endswith("..."), len(tail)
+    assert str(multiline.value).endswith(NETSH_PORT_80), "the lines of netsh are intact"
+
+
+def test_a_service_that_is_not_stopped_when_the_limit_ends_stops_the_lab_with_the_state_read_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_EMPTY)
+    shell = _FakePowerShell(monkeypatch, {"W3SVC": "StopPending"})
+    with pytest.raises(lab.LabError) as raised:
+        lab.WindowsLab()._free_http_port()
+    text = str(raised.value)
+    assert "service W3SVC is not Stopped" in text and "'StopPending'" in text, text
+    assert shell.services() == ["W3SVC"], "WAS waits for W3SVC: nothing after a service that did not stop"
+
+
+def test_the_netsh_text_before_and_after_is_saved_in_the_folder_of_the_report_of_the_part(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import _dualstack_matrix as matrix
+
+    assert lab.REPORT_DIR_VARIABLE == matrix.REPORT_VARIABLE, "the folder the report of the part is written in, and the artifact of the job uploads"
+    monkeypatch.setenv(lab.REPORT_DIR_VARIABLE, str(tmp_path / "report"))
+    _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_EMPTY)
+    _FakePowerShell(monkeypatch)
+    lab.WindowsLab()._free_http_port()
+    assert (tmp_path / "report" / "netsh-requestq-before.txt").read_bytes().decode("utf-8") == _real_netsh()
+    assert (tmp_path / "report" / "netsh-requestq-after.txt").read_bytes().decode("utf-8") == NETSH_EMPTY
+    monkeypatch.delenv(lab.REPORT_DIR_VARIABLE)
+    _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_EMPTY)
+    lab.WindowsLab()._free_http_port()
+    assert sorted(path.name for path in (tmp_path / "report").iterdir()) == ["netsh-requestq-after.txt", "netsh-requestq-before.txt"], "nothing is written when the variable is not set"
