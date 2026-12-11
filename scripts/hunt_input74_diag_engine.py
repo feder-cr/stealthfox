@@ -42,13 +42,38 @@ DIAG = r"""
           const root = d.documentElement;
           const attrs = {};
           for (const a of root.getAttributeNames()) attrs[a] = root.getAttribute(a).slice(0, 80);
-          const boxes = Array.from(d.querySelectorAll('notification-message, .notificationbox-stack, #global-notificationbox, #tab-notification-deck')).map(n => [n.localName + (n.id ? '#' + n.id : ''), r(n)]);
+          const boxes = Array.from(d.querySelectorAll('notification-message, .notificationbox-stack, #global-notificationbox, #tab-notification-deck')).map(n => [n.localName + (n.id ? '#' + n.id : ''), r(n), n.getAttribute('value'), n.getAttribute('priority')]);
           trace('diag-chrome', why, {toolbox: r(tb), kids, browser: r(sel), stack: r(sel && sel.closest('.browserStack')),
               stackScroll: sel && sel.closest('.browserStack') ? [sel.closest('.browserStack').scrollLeft, sel.closest('.browserStack').scrollTop] : null,
               inner: [w.innerWidth, w.innerHeight], dpr: w.devicePixelRatio, sizemode: w.windowState, attrs, boxes, url: sel && sel.currentURI && sel.currentURI.spec});
         } catch (e) { trace('diag-chrome', 'snap error', {e: String(e)}); }
       };
       snap('cursor-created');
+      try {
+        const NB = w.MozElements && w.MozElements.NotificationBox;
+        if (NB && NB.prototype && typeof NB.prototype.appendNotification === 'function' && !w.__diagNotifHooked) {
+          w.__diagNotifHooked = true;
+          const original = NB.prototype.appendNotification;
+          NB.prototype.appendNotification = function() {
+            try {
+              const o = arguments[1];
+              const lab = o && typeof o === 'object' ? o.label : undefined;
+              let label;
+              if (lab && typeof lab === 'object') label = lab['l10n-id'] !== undefined ? lab['l10n-id'] : (lab.value !== undefined ? lab.value : lab);
+              else label = lab;
+              let isGlobal = 'unknown';
+              try {
+                const dsc = Object.getOwnPropertyDescriptor(w, 'gNotificationBox');
+                if (dsc && 'value' in dsc) isGlobal = this === dsc.value;
+              } catch (e) { /* stays unknown */ }
+              trace('diag-notification', 'append', {value: arguments[0], priority: o && typeof o === 'object' ? o.priority : undefined,
+                  label: label === undefined ? undefined : String(label).slice(0, 160), global: isGlobal,
+                  stack: String(new Error().stack).split('\n').slice(0, 15).join('\n')});
+            } catch (e) { /* the diagnostic never throws */ }
+            return original.apply(this, arguments);
+          };
+        }
+      } catch (e) { /* the diagnostic never throws */ }
       const ro = new w.ResizeObserver(() => snap('resize-observer'));
       const watch = () => {
         const d = w.document;

@@ -133,6 +133,17 @@ def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")
 
 
+def _notification_appended(evidence: FailureEvidence) -> bool:
+    """True when the engine's trace of this trial (any ``*.jsonl`` under ``evidence.trace_dir``) holds a ``diag-notification`` record: the chrome appended a notification."""
+    try:
+        for path in evidence.trace_dir.rglob("*.jsonl"):
+            if "diag-notification" in path.read_text(encoding="utf-8", errors="replace"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 class TimedMouse:
     """``page.mouse`` of the client, with the time of the test process before and after every call."""
 
@@ -332,8 +343,15 @@ def test_hover_trial(firefox_binary, case, rep):
                 raise AssertionError("trial %s: %d failed check(s): %s; anomalies: %d; first message: %s" % (
                     trial_id, len(failed), ", ".join("%s.%s" % (f["doc"], f["check"]) for f in failed), len(anomalies), failed[0]["message"][:600]))
             trial.finish("green-with-anomaly" if anomalies else "green")
+            reasons = []
             if anomalies:
-                evidence.keep("anomaly: %s" % "; ".join("%s %s at %s" % (a["doc"], a["anomaly"], (a["event"].get("cx"), a["event"].get("cy"))) for a in anomalies[:5]))
+                reasons.append("anomaly: %s" % "; ".join("%s %s at %s" % (a["doc"], a["anomaly"], (a["event"].get("cx"), a["event"].get("cy"))) for a in anomalies[:5]))
+            notification = _notification_appended(evidence)
+            if notification:
+                reasons.append("chrome notification appended")
+            trial.line["notification"] = notification
+            if reasons:
+                evidence.keep("; ".join(reasons))
             trial.write()
         except BaseException as problem:
             if trial.line["outcome"] == "running":
@@ -453,6 +471,10 @@ def test_click_trial(firefox_binary, hunt_site, opener, routed, rep):
                 trial.write()
                 raise AssertionError("trial %s: anomalies: %s; %s" % (trial_id, names, json.dumps(anomalies[0], default=str)[:800]))
             trial.finish("green")
+            notification = _notification_appended(evidence)
+            if notification:
+                evidence.keep("chrome notification appended")
+            trial.line["notification"] = notification
             trial.write()
         except BaseException as problem:
             if trial.line["outcome"] == "running":
