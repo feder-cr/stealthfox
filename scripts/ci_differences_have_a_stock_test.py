@@ -1,21 +1,43 @@
 #!/usr/bin/env python3
 """No difference from retail is declared without the test that compares it (Python >= 3.11, standard library only).
 
-THE RULE (CLAUDE.md, Invariants, "Nessuna differenza dal retail si dichiara senza il test che la confronta"; .claude/rules/test.md, "Gate e verdetto"):
-a residual, known or intended difference from Firefox retail or stock, written in code, in a document, in a decision or in an exception file,
-exists only with the reference to a test that measures it against retail or stock, on the network or the machine where it shows. That test is in a
-round, and the difference is its declared expectation. The case that bought the rule is #651: the text said "only IPv4" and no round had IPv6.
+THE RULE is the decision file named by the `rule` of the repository's configuration (a path such as `docs/decisions/<id>.md`): a residual,
+known or intended difference of the browser from Firefox retail or stock, written in code, in a document, in a decision or in an exception file,
+exists only with the reference to a test that measures it against retail or stock, on the network or the machine where it shows. That test is in
+a round, and the difference is its declared expectation. The case that bought the rule is #651: the text said "only IPv4" and no round had IPv6.
 
-    ci_differences_have_a_stock_test.py [--root <repo>] [--config <file>] [--main-ref origin/main] [--inventory]
+    python <this script> [--root <repo>] [--config <file>] [--main-ref origin/main] [--inventory]
 
 THIS FILE IS THE SAME TEXT IN EVERY REPOSITORY. What differs is in the repository's own configuration, `ci/differences-have-a-stock-test.json`
-(or `tools/differences-have-a-stock-test.json`, the first that exists): its `kind` says how that repository's rounds are read and the
-rest of the file says where they are. Nothing in this script names a repository.
+(or `tools/differences-have-a-stock-test.json`, the first that exists): its `rule` says which decision file is printed in every problem line
+(the check refuses, exit 2, when that file is not in the repository), its `kind` says how that repository's rounds are read and the rest of the
+file says where they are. Nothing in this script names a repository. One function, `report`, builds every line the check prints; where the
+repository has `tools/failure.py` it builds the line with that constructor, and otherwise it writes the same line without the leading FAIL.
 
 THE CHECK
-1. SCAN. Every tracked text file (`git ls-files`; a NUL byte in the first 8 KiB means binary and the file is skipped), except this script and the
-   configuration, is searched for the MARKERS (below), case-insensitively, on word edges, the plural being the same marker. "undeclared differences"
-   and "unlike retail-capture.yml" are not occurrences. A marker may wrap onto the next line (and past a comment leader).
+1. SCAN. Every tracked text file (`git ls-files`; a NUL byte in the first 8 KiB means binary and the file is skipped), except this script, the
+   configuration and the rule file (the decision that defines the form), is searched for a DIFFERENCE FROM RETAIL OR STOCK, case-insensitively, on
+   word edges. A sentence is a difference only when it says the browser differs from retail or stock and NAMES retail or stock in that same sentence
+   (stock Playwright is another product: not a term). Two shapes say so (the name of the marker is the `marker` of a debt entry):
+     * "difference from retail": (1) a word of difference (difference, deviation, divergence, differ, differs, different, diverge) followed by
+       from, against, versus or vs and then retail or stock, with or without "the", "our" or "Firefox" ("a difference from retail", "differs from
+       Firefox stock", "different from the stock one"); (2) a difference that is declared, known, residual, intentional, deliberate or remaining,
+       with retail or stock in the same sentence, before it or after it ("a known difference of the screen against the retail", "a retail browser
+       would also show IPv6, and that is a known difference");
+     * "differenza dal retail": the same in Italian (differenza, divergenza, diverso, differisce, scostamento; dal, dallo, contro, rispetto al;
+       differenza residua, nota, dichiarata);
+     * "unlike retail": "unlike retail", "unlike stock", "unlike the Firefox retail".
+   A sentence ends at a full stop, an exclamation or a question mark followed by a space or a line break, and at a blank line; shape (1) is also
+   cut at a colon or a semicolon. A line break inside a sentence (and a comment leader after it) does not end it; in code it ends it unless the
+   lines are one comment or one string, and a Markdown heading is a sentence of its own.
+   NOT occurrences: a "declared difference", "known difference" or "residual difference" that names no retail or stock ("the declared differences
+   of the A/B between our release and our candidate"); retail or stock in the next sentence; a statement about retail or stock ("stock does not
+   read the adapters", "behaves like stock"); "undeclared differences"; "unlike retail-capture.yml" (a name that goes on with a hyphen or a letter
+   is another word); a phrase quoted whole ("ours differs from stock"); and a clause that, before the word of difference, states a condition, a
+   negation, a hypothesis, the past, a verdict or a generic rule: when, whenever, if, unless, until, whether, where, no, not, never, nothing, without,
+   would, was, were, red, every, any, each, all ("fails when the lists differ from retail", "every difference from retail is a leak", "RED, ours
+   differs from stock"); in Markdown, a sentence under the `**Why.**` or `**Don't.**` part of a decision; in Python, the message of a `raise`
+   (the verdict of a check).
 2. REFERENCE. Every occurrence needs `stock-test: <path>::<name>` in the same paragraph. The paragraph is
      * text and Markdown: up to the blank line;
      * a code comment: the contiguous block of comment lines; a docstring or any multi-line string: its paragraph up to the blank line inside it;
@@ -25,7 +47,7 @@ THE CHECK
    JavaScript case in double quotes (`::"the title"`).
 3. VERIFIED. The file exists; it holds that test; the test is in a round, as the `kind` of the configuration reads rounds (below).
 4. DEBT. The occurrences of today without a reference are the `debt` of the configuration, a list of
-   {"file", "marker", "nth", "closes", "why"}: the file, the marker (its name in MARKERS), the n-th occurrence of that marker in the file (never a
+   {"file", "marker", "nth", "closes", "why"}: the file, the marker (its name above), the n-th occurrence of that marker in the file (never a
    line: lines move), the line of the plan that closes it ("<plan>: <label>"), and why it is not done yet. The debt is compared with the one of
    `origin/main` and may only SHORTEN. Red: an entry that main does not have; an occurrence with no reference and no entry; an entry that matches no
    occurrence without a reference ("stale"). While main has no configuration, or no debt in it, the debt of the change that creates it is the base.
@@ -49,9 +71,10 @@ KINDS (`kind` in the configuration; a test is in a round when ANY round of its k
             comment; a node case when its file matches a `glob` and the `runner` still holds `contains`; a gtest `Suite.Case` when the suites file has
             a row {"suite": "Suite"} (its `windows_only` and `linux_only` say the systems).
 
-EVERY PROBLEM is one line: `<file>:<line>: <what>. Fix: <how>. Rule: <rule>`.
+EVERY PROBLEM is one line: `<file>:<line>: <what>. Fix: <how>. Rule: <the `rule` of the configuration>`.
 `--inventory` prints every occurrence (file:line, marker, nth, reference or none) and exits 0.
-Exit codes: 0 green; 1 red; 2 the check could not run (no configuration, no readable origin/main, rounds that cannot be read): never green.
+Exit codes: 0 green; 1 red; 2 the check could not run (no configuration, no `rule` or a rule file that is not there, no readable origin/main,
+rounds that cannot be read): never green.
 """
 from __future__ import annotations
 
@@ -69,33 +92,112 @@ import tokenize
 from pathlib import Path
 from typing import NamedTuple
 
-RULE = 'CLAUDE.md, Invariants, "Nessuna differenza dal retail si dichiara senza il test che la confronta"'
 CONFIG_PATHS = ("ci/differences-have-a-stock-test.json", "tools/differences-have-a-stock-test.json")
 SYSTEMS = ("linux", "windows")
+NO_RULE = "none (the configuration that names it was not read)"
 
-# A marker: (its name, the words it is written with, and optionally what must follow). A word is a regular expression; the words are joined by a
-# space, or by a line break and the leader of a comment (`#`, `//`, `*`) so that a wrapped line is still one marker.
-# "retail does not" and "stock does not" are a claim only when a verb follows ("retail does not read the adapters"); at the end of a clause
-# ("a record retail does not.") they stand for a verb said before and claim nothing.
-_CLAUSE = r"(?=[ \t]*\r?\n?[ \t]*[A-Za-z])"
+# A difference from retail or stock is one sentence that says the browser differs from retail or stock and names retail or stock in it. Two
+# shapes say so. (1) A word of difference followed by what it is from: "a difference from retail", "differs from Firefox stock". (2) A difference
+# that is declared, known, residual, intentional or deliberate, with retail or stock in the same sentence, before it or after it ("a known difference
+# of the screen against retail", "a retail browser would also show IPv6, and that is a known difference"). Nothing else is a marker: a "declared
+# difference" that names no retail or stock is not one (two builds of ours compared with each other), and a statement about retail or stock
+# ("stock does not read") says no difference. A sentence goes on over a line break (and a comment leader) and ends at a full stop, "!" or "?"
+# followed by a space and at a blank line; shape (1) is also cut at ":" and ";" (a clause). GAP is what may stand inside one.
+_LEAD = r"(?:(?:///?|#|\*)[ \t]*)?"
+_BREAK = r"[ \t]*\r?\n[ \t]*" + _LEAD + r"(?=\S)"
+_GAP = r"(?:[^.!?:;\n]|\.(?=\S)|" + _BREAK + ")"            # inside a clause
+_SENTENCE = r"(?:[^.!?\n]|\.(?=\S)|" + _BREAK + ")"         # inside a sentence
+_SEP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*" + _LEAD + ")"
+_TERM = r"(?<![\w-])(?:retail|stock)(?![\w-])(?![ \t]+Playwright)"      # `stock Playwright` is the other product: not the term
+
+
+def _forms(plain: str, named: str, preposition: str, article: str) -> str:
+    """The regular expression of one language: shape (1) from `plain` words of difference, `preposition` and `article`; shape (2) from `named`."""
+    term = r"(?:%s%s)?(?:Firefox%s)?(?:retail|stock)(?![\w-])(?![ \t]+Playwright)" % (article, _SEP, _SEP)
+    return "|".join((r"(?:%s)(?![\w-])%s{0,120}?(?<![\w-])%s%s%s" % (plain, _GAP, preposition, _SEP, term),
+                     r"%s%s{0,200}?%s" % (named, _SENTENCE, _TERM),
+                     r"%s%s{0,200}?(?<![\w-])%s" % (_TERM, _SENTENCE, named)))
+
+
+_EN_NAMED = r"(?:residual|known|declared|intentional|deliberate|remaining)%s(?:differences?|deviations?)(?![\w-])" % _SEP
+_IT_NAMED = r"(?:differenz[ae]%s(?:residu|not|dichiarat)[ae]|scostament[oi]%s(?:residu|not|dichiarat)[oi])(?![\w-])" % (_SEP, _SEP)
 MARKERS = (
-    ("residual difference", ("residual", "differences?")),
-    ("known difference", ("known", "differences?")),
-    ("declared difference", ("declared", "differences?")),
-    ("known deviation", ("known", "deviations?")),
-    ("intentional difference", ("intentional", "differences?")),
-    ("deliberate difference", ("deliberate", "differences?")),
-    ("differenza residua", ("differenz[ae]", "residu[ae]")),
-    ("differenza nota", ("differenz[ae]", "not[ae]")),
-    ("differenza dichiarata", ("differenz[ae]", "dichiarat[ae]")),
-    ("unlike retail", ("unlike", "retail")),
-    ("retail does not", ("retail", "does", "not"), _CLAUSE),
-    ("stock does not", ("stock", "does", "not"), _CLAUSE),
+    ("difference from retail", _forms(r"differences?|deviations?|differs?|differing|different|diverges?|divergences?", _EN_NAMED,
+                                      r"(?:from|against|versus|vs\.?)", "(?:the|our)")),
+    ("differenza dal retail", _forms(r"differenz[ae]|divergenz[ae]|divers[oaie]|differisc\w+|scostament\w+", _IT_NAMED,
+                                     r"(?:dal|dallo|dai|contro|rispetto%s(?:al|allo))" % _SEP, "(?:il|lo)")),
+    ("unlike retail", r"unlike[ \t]+(?:the[ \t]+|our[ \t]+)?(?:Firefox[ \t]+)?(?:retail|stock)(?![\w-])(?![ \t]+Playwright)"),
 )
-_SEP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*(?:(?:///?|#|\*)[ \t]*)?)"
-MARKER_RE = re.compile(
-    "|".join("(?P<m%d>(?<!\\w)%s(?![\\w-])%s)" % (i, _SEP.join(m[1]), m[2] if len(m) > 2 else "") for i, m in enumerate(MARKERS)), re.IGNORECASE)
+MARKER_RE = re.compile("|".join("(?P<m%d>(?<!\\w)(?:%s))" % (i, m[1]) for i, m in enumerate(MARKERS)), re.IGNORECASE)
 MARKER_NAMES = tuple(m[0] for m in MARKERS)
+# What comes before the marker, in its own clause, can take the claim away: a condition ("fails when the lists differ from retail"), a negation
+# ("no difference from retail"), a hypothesis ("would be a divergence from retail"), the past ("it was the only divergence from stock") or the
+# verdict of a comparison ("RED, ours differs from stock"), or a generic statement ("every difference from retail is a leak") says no difference
+# of the browser from retail is declared now.
+_CLAUSE_START = re.compile(r"[.!?:;][ \t]*(?:\r?\n|[ \t])|\r?\n[ \t]*\r?\n")
+_NO_CLAIM = re.compile(r"(?<![\w-])(?:when|whenever|if|unless|until|whether|where|no|not|never|nothing|without|would|was|were|red|every|any|each|all|"
+                       r"nessun[oa]?|se)(?![\w-])", re.IGNORECASE)
+
+
+_RULE_PART = re.compile(r"^\*\*(Rule|Enforced by|Why|Files|Don't)\.\*\*")
+
+
+def explains_a_rule(lines: list[str], at: int) -> bool:
+    """Is line `at` (1-based) of a decision under its `**Why.**` or `**Don't.**` part: the reason for a rule and what it forbids declare no difference."""
+    for n in range(at, 0, -1):
+        part = _RULE_PART.match(lines[n - 1].strip())
+        if part:
+            return part.group(1) in ("Why", "Don't")
+    return False
+
+
+def raise_spans(text: str) -> list[tuple[int, int]]:
+    """The lines of every `raise` statement of a Python source: the message of an exception is the verdict of a check, not a declaration."""
+    try:
+        return [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Raise)]
+    except (SyntaxError, ValueError):
+        return []
+
+
+def is_claim(text: str, suffix: str, lines: list[str], facts, found: re.Match, raises: list) -> bool:
+    """Does the match state a difference of the browser from retail or stock? False for what a clause before it takes away (_NO_CLAIM), for
+    a phrase quoted whole ("ours differs from stock": a mention), and for a match that runs over lines that are not one comment, one string or one paragraph of prose, in Markdown for a sentence under the
+    `**Why.**` or `**Don't.**` part of a decision, and in Python for the message of a `raise`."""
+    start = found.start()
+    before = text[max(0, start - 400):start]
+    boundaries = list(_CLAUSE_START.finditer(before))
+    if boundaries:
+        before = before[boundaries[-1].end():]
+    if _NO_CLAIM.search(before[-60:]):      # the words that bear on the marker are the ones next to it
+        return False
+    if suffix not in JSON_SUFFIXES:
+        quote = re.search(r"([\"`])[^\"`\n]{0,20}$", text[max(0, start - 21):start])
+        if quote and re.match(r"[^\"`\n]{0,30}" + re.escape(quote.group(1)), text[found.end():]):
+            return False
+    first = text.count("\n", 0, start) + 1
+    last = text.count("\n", 0, found.end()) + 1
+    if suffix == ".md" and explains_a_rule(lines, first):
+        return False
+    if any(a <= first <= b for a, b in raises):
+        return False
+    if last == first:
+        return True
+    if suffix in JSON_SUFFIXES:
+        return False                    # a JSON string does not wrap
+    if suffix in PY_SUFFIXES and facts is not None:
+        comment_only, spans, _ = facts
+        return all(n in comment_only or any(s <= n <= e for s, e in spans) for n in range(first, last + 1))
+    if suffix in HASH_SUFFIXES or suffix in SLASH_SUFFIXES:
+        return all(lines[n - 1].lstrip().startswith(("#", "//", "/*", "*")) for n in range(first, last + 1))
+    return not (suffix == ".md" and lines[first - 1].lstrip().startswith("#"))      # a Markdown heading is a sentence of its own
+    if suffix in JSON_SUFFIXES:
+        return False                    # a JSON string does not wrap
+    if suffix in PY_SUFFIXES and facts is not None:
+        comment_only, spans, _ = facts
+        return all(n in comment_only or any(s <= first <= n <= e for s, e in spans) for n in range(first + 1, last + 1))
+    if suffix in HASH_SUFFIXES or suffix in SLASH_SUFFIXES:
+        return all(lines[n - 1].lstrip().startswith(("#", "//", "/*", "*")) for n in range(first + 1, last + 1))
+    return True
 
 REF_RE = re.compile(r"stock-test:[ \t]*(?P<path>[^\s:`'\"<>()\[\]|]+)::(?P<name>\"[^\"\r\n]+\"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)")
 REF_JSON_RE = re.compile(r"\"stock_test\"[ \t]*:[ \t]*\"(?P<path>[^\"\s:]+)::(?P<name>[^\"\s]+)\"")
@@ -108,7 +210,44 @@ JSON_SUFFIXES = {".json"}
 
 
 class Refused(Exception):
-    """The check cannot run (exit code 2)."""
+    """The check cannot run (exit code 2). Its text is a line built by `report`."""
+
+
+# The rule every line names, and the constructor of the failures of the repository when it has one (tools/failure.py). Set by `bind_rule`.
+_STATE: dict = {"rule": None, "failure": None}
+
+
+def report(where: str, what: str, fix: str) -> str:
+    """The one place that builds a line the check prints: `<where>: <what>. Fix: <fix>. Rule: <rule>`. A repository with `tools/failure.py`
+    gets the line from that constructor (`FAIL <where>: ...`, the rule being the id of its decision file); any other gets the same line without FAIL."""
+    rule, failure = _STATE["rule"], _STATE["failure"]
+    if failure is not None:
+        return str(failure.Failure(where, what, fix, rule.removeprefix("docs/decisions/").removesuffix(".md")))
+    return "%s: %s. Fix: %s. Rule: %s" % (where, what, fix, rule or NO_RULE)
+
+
+def refusal(what: str, fix: str) -> str:
+    return report("differences-have-a-stock-test", "the check cannot run: " + what, fix)
+
+
+def bind_rule(root: Path, config_rel: str, cfg: dict) -> None:
+    """Read `rule` of the configuration: a file of this repository. Refuses (exit 2) when it is not there; from then on every line names it."""
+    _STATE["rule"] = _STATE["failure"] = None
+    rule = cfg.get("rule")
+    if not isinstance(rule, str) or not rule.strip():
+        raise Refused(refusal("%s has no `rule`" % config_rel, "add \"rule\": \"docs/decisions/<id>.md\" to %s, the decision file that holds this rule" % config_rel))
+    _STATE["rule"] = rule
+    target = (root / rule).resolve()
+    inside = target == root.resolve() or root.resolve() in target.parents
+    if not inside or not target.is_file():
+        raise Refused(refusal("the rule file %s of %s is not a file of this repository" % (rule, config_rel),
+                              "write the decision at %s, or point `rule` in %s at the decision that holds the rule" % (rule, config_rel)))
+    library = root / "tools" / "failure.py"
+    if library.is_file() and re.fullmatch(r"docs/decisions/[a-z][a-z0-9]*(?:-[a-z0-9]+)+\.md", rule):
+        spec = importlib.util.spec_from_file_location("_failure_of_the_repository", library)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _STATE["failure"] = module
 
 
 class Occurrence(NamedTuple):
@@ -125,9 +264,9 @@ def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     try:
         done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as err:
-        raise Refused("git cannot be run: %s" % err)
+        raise Refused(refusal("git cannot be run: %s" % err, "install git and put it on the PATH, then run the check again"))
     if check and done.returncode != 0:
-        raise Refused("git %s failed: %s" % (" ".join(args), done.stderr.strip()))
+        raise Refused(refusal("git %s failed: %s" % (" ".join(args), done.stderr.strip()), "run the same git command by hand in the repository and correct what it reports"))
     return done
 
 
@@ -278,13 +417,15 @@ def scan(root: Path, skip: set[str]) -> list[Occurrence]:
         text = read_text(root / rel)
         if text is None:
             continue
-        matches = list(MARKER_RE.finditer(text))
-        if not matches:
-            continue
         suffix = Path(rel).suffix.lower() if Path(rel).suffix else Path(rel).name.lower()
         lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        newlines = [m.start() for m in re.finditer("\n", text)]
         facts = python_facts(text) if suffix in PY_SUFFIXES else None
+        found = list(MARKER_RE.finditer(text))
+        raises = raise_spans(text) if found and suffix in PY_SUFFIXES else []
+        matches = [m for m in found if is_claim(text, suffix, lines, facts, m, raises)]
+        if not matches:
+            continue
+        newlines = [m.start() for m in re.finditer("\n", text)]
         counts: dict[str, int] = {}
         for m in matches:
             name = MARKER_NAMES[int(m.lastgroup[1:])]
@@ -380,7 +521,8 @@ def rounds_core(root: Path, cfg: dict, rel: str, name: str, source: str) -> list
     where = cfg.get("selection_from")
     path = root / where if where else None
     if path is None or not path.is_file():
-        raise Refused("the core kind needs `selection_from`, the test file that reads the pytest commands of the workflows; %r is not a file" % where)
+        raise Refused(refusal("the core kind needs `selection_from`, the test file that reads the pytest commands of the workflows; %r is not a file" % where,
+                              "set `selection_from` in the configuration to the test file that defines invocations(root)"))
     sys.path.insert(0, str(path.parent))
     try:
         spec = importlib.util.spec_from_file_location("_selection_reader_of_the_rounds", path)
@@ -388,11 +530,12 @@ def rounds_core(root: Path, cfg: dict, rel: str, name: str, source: str) -> list
         spec.loader.exec_module(module)
         invocations = module.invocations(root)
     except Exception as err:   # an import that is missing (pytest, yaml) or a workflow that does not parse: the rounds cannot be read
-        raise Refused("the rounds of the workflows cannot be read through %s: %s: %s" % (where, type(err).__name__, err))
+        raise Refused(refusal("the rounds of the workflows cannot be read through %s: %s: %s" % (where, type(err).__name__, err),
+                              "make the workflows under .github/workflows parse and install what %s imports" % where))
     finally:
         sys.path.remove(str(path.parent))
     marks = python_marks(source, name) or set()
-    found = []
+    covering = []
     for inv in invocations:
         place, paths, ignores, expr = inv["selection"]
         if place not in (".", ""):
@@ -408,51 +551,51 @@ def rounds_core(root: Path, cfg: dict, rel: str, name: str, source: str) -> list
             if base in ("", ".") or rel.startswith(base + "/") or (rel == base and (not node or node == name)):
                 taken = True
         if taken and marker_expression_holds(expr, marks):
-            found.append((inv["at"], set(inv["systems"])))
-    return found
+            covering.append((inv["at"], set(inv["systems"])))
+    return covering
 
 
 def rounds_wrapper(root: Path, cfg: dict, rel: str, name: str, source: str) -> list[tuple[str, set[str]]]:
-    found = []
+    covering = []
     for listing in cfg.get("lists", []):
         try:
             rows = json.loads((root / listing).read_text(encoding="utf-8"))
         except (OSError, ValueError) as err:
-            raise Refused("the list of suites %s cannot be read: %s" % (listing, err))
+            raise Refused(refusal("the list of suites %s cannot be read: %s" % (listing, err), "make %s valid JSON, or correct the path in `lists` of the configuration" % listing))
         for row in rows:
             for entry in row.get("tests", []):
                 path, _, node = entry.partition("::")
                 if path.replace("\\", "/") == rel and (not node or node == name):
-                    found.append(("%s:%s" % (listing, row.get("id", "?")), set(row.get("os", SYSTEMS))))
-    return found
+                    covering.append(("%s:%s" % (listing, row.get("id", "?")), set(row.get("os", SYSTEMS))))
+    return covering
 
 
 def rounds_series(root: Path, cfg: dict, rel: str, name: str, source: str) -> list[tuple[str, set[str]]]:
-    found = []
+    covering = []
     for item in cfg.get("python", []):
         if rel.startswith(item["prefix"]) and Path(rel).name.startswith("test_") and rel.endswith(".py"):
             workflow = root / item["workflow"]
             text = workflow.read_text(encoding="utf-8") if workflow.is_file() else ""
             for n, row in enumerate(text.splitlines(), 1):
                 if item["runs"] in row and not row.lstrip().startswith("#"):
-                    found.append(("%s:%d" % (item["workflow"], n), set(item.get("systems", ["linux"]))))
+                    covering.append(("%s:%d" % (item["workflow"], n), set(item.get("systems", ["linux"]))))
                     break
     for item in cfg.get("node", []):
         runner = root / item["runner"]
         if fnmatch.fnmatch(rel, item["glob"]) and runner.is_file() and item["contains"] in runner.read_text(encoding="utf-8"):
-            found.append((item["runner"], set(item.get("systems", ["linux"]))))
+            covering.append((item["runner"], set(item.get("systems", ["linux"]))))
     suites = cfg.get("gtest_suites")
     if suites and Path(rel).suffix.lower() in {".cc", ".cpp", ".cxx", ".h", ".hpp"}:
         try:
             rows = json.loads((root / suites).read_text(encoding="utf-8"))
         except (OSError, ValueError) as err:
-            raise Refused("the suites file %s cannot be read: %s" % (suites, err))
+            raise Refused(refusal("the suites file %s cannot be read: %s" % (suites, err), "make %s valid JSON, or correct `gtest_suites` in the configuration" % suites))
         suite = name.partition(".")[0]
         for row in rows:
             if row.get("suite") == suite:
                 systems = {"windows"} if row.get("windows_only") else {"linux"} if row.get("linux_only") else set(SYSTEMS)
-                found.append((suites + ":" + suite, systems))
-    return found
+                covering.append((suites + ":" + suite, systems))
+    return covering
 
 
 KINDS = {"core": rounds_core, "wrapper": rounds_wrapper, "series": rounds_series}
@@ -462,7 +605,8 @@ def rounds_of(root: Path, cfg: dict, rel: str, name: str) -> list[tuple[str, set
     """The rounds that cover the test `name` of the file `rel`, [(where, systems)], for the kind of the configuration."""
     kind = cfg.get("kind")
     if kind not in KINDS:
-        raise Refused("the configuration says kind %r; the kinds are %s" % (kind, ", ".join(sorted(KINDS))))
+        raise Refused(refusal("the configuration says kind %r; the kinds are %s" % (kind, ", ".join(sorted(KINDS))),
+                              "set `kind` in the configuration to one of %s" % ", ".join(sorted(KINDS))))
     source = (root / rel).read_text(encoding="utf-8", errors="replace")
     return KINDS[kind](root, cfg, rel, name, source)
 
@@ -494,14 +638,14 @@ def debt_key(entry: dict) -> tuple:
 def main_debt(root: Path, ref: str, config_rel: str) -> list | None:
     """The debt of the configuration of `ref`; None when main has no configuration (or no debt in it) yet."""
     if git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False).returncode != 0:
-        raise Refused("%s cannot be read: the debt may only shorten against it. Fix: fetch it (git fetch origin main)" % ref)
+        raise Refused(refusal("%s cannot be read: the debt may only shorten against it" % ref, "fetch it with git fetch origin main, or give --main-ref a ref that exists"))
     if Path(config_rel).is_absolute() or not git(root, "ls-tree", "--name-only", ref, "--", config_rel).stdout.strip():
         return None   # a configuration given from outside the repository (--config) has no copy on main
     shown = git(root, "show", "%s:%s" % (ref, config_rel))
     try:
         debt = json.loads(shown.stdout).get("debt")
     except ValueError as err:
-        raise Refused("the configuration of %s is not JSON: %s" % (ref, err))
+        raise Refused(refusal("the configuration of %s is not JSON: %s" % (ref, err), "correct the JSON of the configuration on %s" % ref))
     return debt if isinstance(debt, list) else None
 
 
@@ -515,10 +659,6 @@ def entry_lines(config_text: str) -> list[int]:
 
 
 # ---------------------------------------------------------------------------------------------------------------------- the verdict
-def problem(where: str, what: str, fix: str) -> str:
-    return "%s: %s. Fix: %s. Rule: %s" % (where, what, fix, RULE)
-
-
 FIX_WRITE = ("write the test that measures the difference against retail or stock and put `stock-test: <path>::<name>` in the paragraph, "
              "or remove the difference")
 
@@ -527,7 +667,7 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
     problems: list[str] = []
     debt = cfg.get("debt", [])
     if not isinstance(debt, list) or not all(isinstance(e, dict) for e in debt):
-        raise Refused("`debt` of %s is not a list of objects" % config_rel)
+        raise Refused(refusal("`debt` of %s is not a list of objects" % config_rel, "write `debt` in %s as a list of {file, marker, nth, closes, why}" % config_rel))
     where_entry = entry_lines(config_text)
 
     def at(i: int) -> str:
@@ -537,19 +677,19 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
     for i, e in enumerate(debt):
         bad = [k for k in ("file", "marker", "nth", "closes", "why") if k not in e]
         if bad:
-            problems.append(problem(at(i), "a debt entry lacks %s" % ", ".join(bad), "write {file, marker, nth, closes, why}"))
+            problems.append(report(at(i), "a debt entry lacks %s" % ", ".join(bad), "write {file, marker, nth, closes, why}"))
             continue
         if e["marker"] not in MARKER_NAMES:
-            problems.append(problem(at(i), "the marker %r of a debt entry is not one of the markers" % e["marker"],
+            problems.append(report(at(i), "the marker %r of a debt entry is not one of the markers" % e["marker"],
                                     "use one of: " + ", ".join(MARKER_NAMES)))
         if not isinstance(e["nth"], int) or e["nth"] < 1:
-            problems.append(problem(at(i), "`nth` of a debt entry is not a positive integer", "count the occurrences of the marker in the file from 1"))
+            problems.append(report(at(i), "`nth` of a debt entry is not a positive integer", "count the occurrences of the marker in the file from 1"))
         if not isinstance(e["closes"], str) or not CLOSES_RE.match(e["closes"]):
-            problems.append(problem(at(i), "`closes` of a debt entry is not written \"<plan>: <label>\"", "name the line of the plan that closes it, e.g. \"74: E1\""))
+            problems.append(report(at(i), "`closes` of a debt entry is not written \"<plan>: <label>\"", "name the line of the plan that closes it, e.g. \"74: E1\""))
         if not isinstance(e["why"], str) or not e["why"].strip():
-            problems.append(problem(at(i), "a debt entry has no `why`", "say why the test is not written yet"))
+            problems.append(report(at(i), "a debt entry has no `why`", "say why the test is not written yet"))
         if debt_key(e) in entries:
-            problems.append(problem(at(i), "two debt entries name the same occurrence (%s, %s, %s)" % debt_key(e), "keep one"))
+            problems.append(report(at(i), "two debt entries name the same occurrence (%s, %s, %s)" % debt_key(e), "delete the second of the two entries"))
         entries[debt_key(e)] = i
 
     occurrences = scan(root, skip)
@@ -562,18 +702,18 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
             for path, name in occ.refs:
                 wrong, _ = check_reference(root, cfg, path, name)
                 if wrong:
-                    problems.append(problem(where, "the reference `stock-test: %s::%s` of \"%s\" is not good: %s (%s)" % (path, name, occ.marker, wrong, occ.text[:100]),
+                    problems.append(report(where, "the reference `stock-test: %s::%s` of \"%s\" is not good: %s (%s)" % (path, name, occ.marker, wrong, occ.text),
                                             "point it at a test that exists and runs in a round, or " + FIX_WRITE))
             continue
         key = (occ.file, occ.marker, occ.nth)
         if key in entries:
             in_debt.add(key)
             continue
-        problems.append(problem(where, "\"%s\" is declared with no `stock-test:` reference in its paragraph and is not in the debt (%s)" % (occ.marker, occ.text[:100]), FIX_WRITE))
+        problems.append(report(where, "\"%s\" is declared with no `stock-test:` reference in its paragraph and is not in the debt (%s)" % (occ.marker, occ.text), FIX_WRITE))
 
     for key, i in entries.items():
         if key not in in_debt:
-            problems.append(problem(at(i), "stale debt entry: no occurrence without a reference is the #%s \"%s\" of %s" % (key[2], key[1], key[0]),
+            problems.append(report(at(i), "stale debt entry: no occurrence without a reference is the #%s \"%s\" of %s" % (key[2], key[1], key[0]),
                                     "remove the entry (the debt shortens with the code), and renumber `nth` if an occurrence before it went"))
 
     main = main_debt(root, main_ref, config_rel)
@@ -581,7 +721,7 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
         main_keys = {debt_key(e) for e in main if isinstance(e, dict)}
         for key, i in entries.items():
             if key not in main_keys:
-                problems.append(problem(at(i), "the debt grows: the entry (%s, %s, %s) is not in the debt of %s" % (key + (main_ref,)),
+                problems.append(report(at(i), "the debt grows: the entry (%s, %s, %s) is not in the debt of %s" % (key + (main_ref,)),
                                         "the debt may only shorten; " + FIX_WRITE))
     return problems, {"occurrences": len(occurrences), "referenced": referenced, "debt": len(in_debt), "main_has_debt": main is not None}
 
@@ -596,7 +736,7 @@ def find_config(root: Path, given: str | None) -> tuple[str, Path]:
             except ValueError:
                 shown = path.as_posix()
             return shown, path
-    raise Refused("no configuration: write %s" % " or ".join(CONFIG_PATHS))
+    raise Refused(refusal("no configuration", "write %s" % " or ".join(CONFIG_PATHS)))
 
 
 def run(argv: list[str]) -> int:
@@ -606,6 +746,7 @@ def run(argv: list[str]) -> int:
     ap.add_argument("--main-ref", default="origin/main", help="where the debt of main is read from")
     ap.add_argument("--inventory", action="store_true", help="print every occurrence and exit 0")
     args = ap.parse_args(argv)
+    _STATE["rule"] = _STATE["failure"] = None
     try:
         root = Path(args.root or git(Path.cwd(), "rev-parse", "--show-toplevel").stdout.strip()).resolve()
         config_rel, config_path = find_config(root, args.config)
@@ -613,16 +754,17 @@ def run(argv: list[str]) -> int:
         try:
             cfg = json.loads(config_text)
         except ValueError as err:
-            raise Refused("%s is not JSON: %s" % (config_rel, err))
-        skip = {config_rel, Path(__file__).name}
+            raise Refused(refusal("%s is not JSON: %s" % (config_rel, err), "correct the JSON of %s" % config_rel))
+        bind_rule(root, config_rel, cfg)
+        skip = {config_rel, cfg["rule"], Path(__file__).name}
         if args.inventory:
             for occ in scan(root, skip):
                 print("%s:%d: %s #%d %s | %s" % (occ.file, occ.line, occ.marker, occ.nth,
-                                                  "; ".join("%s::%s" % r for r in occ.refs) or "NO REFERENCE", occ.text[:100]))
+                                                  "; ".join("%s::%s" % r for r in occ.refs) or "NO REFERENCE", occ.text))
             return 0
         problems, counts = judge(root, cfg, config_rel, config_text, args.main_ref, skip)
     except Refused as err:
-        print("differences-have-a-stock-test: the check cannot run: %s" % err)
+        print(err)
         return 2
     for line in problems:
         print(line)
