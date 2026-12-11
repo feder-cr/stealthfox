@@ -46,3 +46,6 @@ tests/data/password_mask_page.html -text
 
 # The A/B verdict of candidate run 47107160488 (Linux) is the input of the host only rows of ci/ab-host-expected.json: its sha256 is in each row's source, so no checkout converts its line endings.
 tests/data/ab_host_linux/** -text
+
+# The copy of the core's reference script is hashed byte for byte (tests/test_differences_have_a_stock_test.py pins its sha256): no checkout converts its line endings.
+scripts/ci_differences_have_a_stock_test.py -text
