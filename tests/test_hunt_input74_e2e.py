@@ -408,9 +408,21 @@ def _b_body(firefox_binary: str, site: str, opener: str, routed: bool, trial: Tr
                     continue
                 if heard[-1].get("id") != opener[1:]:
                     found.append({"anomaly": "%s-not-at-the-opener" % kind, "doc": "opener", "event": heard[-1]})
+            # resize anywhere is an anomaly; blur and visibilitychange are the popup taking the focus after the click, so they are anomalies only before the first mousedown.
+            aside = {"blur_or_visibilitychange_after_mousedown": 0}
+            seen_mousedown = False
             for index, event in enumerate(records):
-                if event.get("t") in ("resize", "blur", "visibilitychange"):
-                    found.append({"anomaly": event["t"], "doc": "opener", "index": index, "event": event})
+                kind = event.get("t")
+                if kind == "mousedown":
+                    seen_mousedown = True
+                elif kind == "resize":
+                    found.append({"anomaly": kind, "doc": "opener", "index": index, "event": event})
+                elif kind in ("blur", "visibilitychange"):
+                    if seen_mousedown:
+                        aside["blur_or_visibilitychange_after_mousedown"] += 1
+                    else:
+                        found.append({"anomaly": kind, "doc": "opener", "index": index, "event": event})
+            trial.line["aside"] = {"opener": aside}
             if failures:
                 found.append({"anomaly": "exception", "doc": "opener", "event": None, "message": failures[0]["message"][:600]})
             trial.line["anomalies"] = found

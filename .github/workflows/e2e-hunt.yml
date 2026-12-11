@@ -37,9 +37,6 @@
 name: e2e hunt
 
 on:
-  # THIS BRANCH ONLY (hunt/input-74, never merged): a push to it starts the hunt of where a mouse event of the page lands (job `input-hunt`).
-  push:
-    branches: [hunt/input-74]
   workflow_dispatch:
     inputs:
       runs:
@@ -58,6 +55,10 @@ on:
         options:
           - ubuntu-24.04
           - windows-latest
+      input74:
+        description: "yes: the input-74 hunt (7 Windows shards); empty: the hunts above"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -92,6 +93,7 @@ jobs:
   # trial) and invpw-evidence/ (the engine's own log and the page's events of a red trial, or a green one with an anomaly).
   input-hunt:
     name: input-hunt (shard ${{ matrix.shard }})
+    if: inputs.input74 != ''
     runs-on: windows-latest
     timeout-minutes: 100
     # TEMP and TMP on D:\a\_temp, as every Windows job that launches a browser (see e2e.yml).
@@ -164,7 +166,7 @@ jobs:
   hunt:
     name: hunt (${{ inputs.os }})
     needs: linux-deps-hunt
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (needs.linux-deps-hunt.result == 'success' || needs.linux-deps-hunt.result == 'skipped') }}
+    if: ${{ !cancelled() && inputs.input74 == '' && (needs.linux-deps-hunt.result == 'success' || needs.linux-deps-hunt.result == 'skipped') }}
     runs-on: ${{ inputs.os }}
     # TEMP and TMP on D:\a\_temp (the runner's temp folder): the Firefox profiles land in TEMP and on C: they saturate the disk (queue up to 144,
     # latencies up to 4 s, parent main thread still 40-60 s). On the job, not in a step: `runner.temp` is not readable in a job's `env`.

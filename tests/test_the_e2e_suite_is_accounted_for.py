@@ -106,9 +106,11 @@ EXCLUDED = {
         (("windows",), "skips on Windows: the POSIX leg does not execute there, the pipe travels as inheritable HANDLEs"),
     "tests/test_screenshot_of_text_returns_linux_e2e.py::test_a_screenshot_of_a_page_with_text_returns":
         (("windows",), "skips on Windows: the Linux text path"),
+    "tests/test_hunt_input74_e2e.py":
+        (_BOTH, "a hunt of the branch hunt/input-74, never merged: no candidate row runs it"),
 }
 #: Changed by hand, together with the list above: an exclusion is a test the candidate does not run, and it may not be added in silence.
-EXCLUDED_COUNT = 29
+EXCLUDED_COUNT = 30
 
 
 @functools.lru_cache(maxsize=None)
