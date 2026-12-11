@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -725,6 +726,49 @@ def test_a_cell_with_a_reference_of_the_udp_reads_its_columns_against_it():
     assert skipped.reference_problems == [] and [d for d in skipped.differences if d.column.startswith("h3.")] == []
 
 
+def h3hint_record(family: Any, protocol: str = "h2", outcome: str = "ok") -> Dict[str, Any]:
+    """The standard record with its ``h3hint`` first visit as given."""
+    rec = standard_record()
+    rec["visits"] = [visit("h3hint", family, protocol, outcome=outcome) if v["dest"] == "h3hint" else v for v in rec["visits"]]
+    return rec
+
+
+def tcp_h3hint(cell: m.Cell, ours: Dict[str, Any], family: Dict[str, Any], udp: Optional[Dict[str, Any]]) -> m.CellResult:
+    refs = {cell.ref_family.id: run(family)}
+    if cell.ref_udp is not None:
+        refs[cell.ref_udp.id] = run(udp)
+    return m.judge_cell(cell, run(ours, declared(0)), refs, fake_ports(), lambda a: None)
+
+
+def test_the_protocol_of_the_first_visit_of_a_road_with_no_udp_is_read_against_the_reference_of_the_udp():
+    """Run 48668050916: retail visits h3hint with h3 at the first visit on cli4 (QUIC reaches the site) and with h2 on cli46u and on every road with no UDP; ours behind an HTTP proxy reads h2."""
+    cell = m.cell_by_id("proxy-http-v4")
+    assert cell.ref_family.net == "cli4" and cell.ref_udp.net == "cli46u"
+    result = tcp_h3hint(cell, h3hint_record(4), h3hint_record(4, "h3"), h3hint_record(6))
+    assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == [] and result.reference_problems == []
+    assert result.readings_retail["tcp.h3hint"] == "ok/4/h2", "the outcome and the family are the families', the protocol is the UDP reference's"
+    other = tcp_h3hint(cell, h3hint_record(6), h3hint_record(4, "h3"), h3hint_record(6))
+    assert [d.signature for d in other.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/6/h2 retail=ok/4/h2"], "the family is still read against the families' reference"
+    h3 = tcp_h3hint(cell, h3hint_record(4, "h3"), h3hint_record(4, "h3"), h3hint_record(6))
+    assert [d.signature for d in h3.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/4/h3 retail=ok/4/h2"], "ours reaching HTTP/3 where the road has no UDP is a difference"
+
+
+def test_a_road_whose_udp_is_the_families_reference_keeps_reading_the_protocol_against_it():
+    cell = m.cell_by_id("proxy-socks5-both-v4")
+    assert cell.ref_udp is None and cell.udp_reference == cell.ref_family
+    result = tcp_h3hint(cell, h3hint_record(4), h3hint_record(4, "h3"), None)
+    assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/4/h2 retail=ok/4/h3"]
+
+
+def test_a_first_visit_of_the_udp_reference_that_is_not_ok_leaves_the_protocol_not_measured_and_is_never_an_agreement():
+    cell = m.cell_by_id("proxy-http-v4")
+    result = tcp_h3hint(cell, h3hint_record(4), h3hint_record(4, "h3"), h3hint_record(None, outcome="error:x"))
+    assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == []
+    assert "the retail reading tcp.h3hint was not measured" in result.reference_problems
+    assert m.with_udp_protocol({"tcp.dual": "ok/4/h3", "tcp.v6only": "error"}, {"tcp.dual": "error", "tcp.v6only": "ok/6/h2"}) == {"tcp.dual": m.UNMEASURED, "tcp.v6only": "error"}
+    assert m.with_udp_protocol({"tcp.dual": "ok/4/h3"}, {}) == {"tcp.dual": m.UNMEASURED}
+
+
 def test_a_destination_no_side_reached_reads_n_a_for_http3_on_both_sides():
     """proxy-http-v6: lit4 and v4only are unreachable behind an exit with only IPv6, for ours and for the retail of the families (cli6); the reference of the UDP is a network that reaches them over TCP and
     has no HTTP/3 (cli46u), and its ``no-h3`` was compared with the ``n/a`` of ours."""
@@ -855,7 +899,7 @@ def test_the_file_of_known_differences_of_the_branch_is_sound():
     assert m.known_problems(raw, m.judged_ids(), raw, "present") == [], "a file equal to main's is a shortening of it"
     assert {e["cell"] for e in raw["differences"]} <= set(m.judged_ids()) and len(raw["differences"]) >= 12
     for e in raw["differences"]:
-        assert e["closes"].startswith("74: ") and e["why"].strip(), e
+        assert re.fullmatch(r"(\d+): \S.*", e["closes"]) and int(e["closes"].split(":", 1)[0]) >= m.FIRST_UNTIL_ENGINE and e["why"].strip(), e
 
 
 def test_every_difference_the_file_declares_is_one_the_comparison_can_write():
@@ -989,18 +1033,31 @@ def test_the_file_check_refuses_an_until_engine_that_is_not_an_integer_of_74_or_
     assert any("until_engine must be an integer of at least 74" in p for p in problems), problems
 
 
+@pytest.mark.parametrize("closes", ["da assegnare (x)", "73: x", "75:", "74:x", "74:  ", "x74: y", "-75: x"])
+def test_the_file_check_refuses_a_closes_that_is_not_an_engine_number_of_74_or_more_then_a_line(closes):
+    problems = m.known_problems(file_of(entry(closes=closes)), IDS, None, "absent")
+    assert any("closes must be" in p and "entry 0" in p and m.KNOWN_RELATIVE in p for p in problems), (closes, problems)
+
+
+def test_the_file_check_refuses_an_until_engine_that_differs_from_the_number_of_closes_and_accepts_a_closes_without_until_engine():
+    problems = m.known_problems(file_of(entry(until_engine=74, closes="75: x")), IDS, None, "absent")
+    assert any("until_engine 74" in p and "closes" in p and "entry 0" in p for p in problems), problems
+    assert m.known_problems(file_of(entry(closes="75: E5 (record HTTPS dietro SOCKS5 con UDP)")), IDS, None, "absent") == []
+
+
 def test_the_file_check_accepts_until_engine_and_an_entry_without_it_and_the_file_marks_what_the_74_closes():
-    assert m.known_problems(file_of(entry(until_engine=74), entry(cell="proxy-https-v4first", until_engine=80), entry(cell="e4-v6off")), IDS, None, "absent") == []
+    assert m.known_problems(file_of(entry(until_engine=74), entry(cell="proxy-https-v4first", until_engine=80, closes="80: a line"), entry(cell="e4-v6off")), IDS, None, "absent") == []
     assert any("exactly the keys" in p for p in m.known_problems(file_of(entry(other=1)), IDS, None, "absent"))
     marked = {(e["cell"], e["signature"].split(" ", 1)[0]) for e in m.read_known()["differences"] if e.get("until_engine") == 74}
     assert marked == {("proxy-http-v4first", "tcp.dual"), ("proxy-https-v4first", "tcp.dual"), ("context-b", "ctx:dual/tcp.dual"), ("context-c", "zone.context"),
                       ("e1-permission", "webrtc.host"), ("e1-permission", "webrtc.reflexive"), ("e1-permission", "webrtc.relation.host"), ("e1-permission", "webrtc.relation.srflx"),
                       ("e1e-permission-no-udp", "webrtc.host"), ("e1e-permission-no-udp", "webrtc.relation.host"), ("e4-v6off", "h3.h3hint"), ("e4-v6off", "tcp.h3hint"),
                       ("d-h2-authority-of-an-ipv6-literal", "h2.authority.lit6"), ("d-h2-authority-of-an-ipv6-literal", "h2.authority.v6only"),
-                      ("preconnect-http-proxy", "connect.target"), ("preconnect-http-proxy", "preconnect.pre")}
+                      ("preconnect-http-proxy", "connect.target"), ("preconnect-http-proxy", "preconnect.pre"),
+                      ("proxy-http-v4first", "tcp.h3hint"), ("proxy-https-v4first", "tcp.h3hint")}
     for e in m.read_known()["differences"]:
         assert ("until_engine" in e) == ((e["cell"], e["signature"].split(" ", 1)[0]) in marked), e
-        assert "until_engine" not in e or e["closes"].startswith("74: "), e
+        assert "until_engine" not in e or e["closes"].startswith("%d: " % e["until_engine"]), e
 
 
 def test_another_difference_in_a_cell_that_has_a_declared_one_is_red_and_the_declared_one_is_not():
@@ -1346,6 +1403,21 @@ def test_retail_that_reaches_a_destination_and_never_over_http3_on_a_network_wit
     assert len(named) == 1 and "lit4" in named[0]
 
 
+def test_retail_that_reaches_the_ipv6_literal_without_http3_on_a_network_with_udp_is_a_sound_control_and_a_name_without_it_is_not():
+    """Firefox never uses an Alt-Svc mapping for an IPv6 literal origin (Firefox 159, FIREFOX_159_0_RELEASE 9a2dc53c369c7ae5172018b35988e1d2ffeff402: netwerk/protocol/http/AlternateServices.cpp:320-322, 467-571, 792-826, 977-1033, nsHttpChannel.cpp:8264): the literal stays on HTTP/2 whatever the network carries, while a name does not."""
+    for label in ("cli6", "cli46"):
+        ref = m.Reference(label, "standard")
+        records = control_record("6", "6")
+        records.record["visits"] = [v for v in records.record["visits"] if not (v["dest"] == "lit6" and v["n"] == 2)]
+        reading = m.readings(records.record)
+        assert reading["tcp.lit6"] == "ok/6/h2" and reading["h3.lit6"] == "no-h3" and reading["h3.dual"] == "h3/6"
+        assert m.control_problems({ref.id: records}, [ref]) == [], label
+        named = control_record("6", "6")
+        named.record["visits"] = [v for v in named.record["visits"] if not (v["dest"] == "dual" and v["n"] == 2)]
+        problems = m.control_problems({ref.id: named}, [ref])
+        assert len(problems) == 1 and "never over HTTP/3 (h3.dual is no-h3)" in problems[0], (label, problems)
+
+
 def test_the_report_opens_with_the_line_of_issue_651_for_each_cell():
     cell = {"references": ["cli46/standard"], "status": "RED", "declared_v6": 0, "rows": [{"signature": "zone.timezone ours=Europe/Berlin expected=Europe/Lisbon", "status": "differs"}],
             "readings_ours": {"tcp.dual": "ok/4/h2", "tcp.v6only": "error", "tcp.lit6": "ok/6/h2", "webrtc.reflexive": "srflx/udp/4/public"},
@@ -1436,12 +1508,16 @@ def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the
     declared: Dict[str, Dict[str, str]] = {}
     for e in m.read_known()["differences"]:
         declared.setdefault(e["cell"], {})[e["signature"]] = e["closes"]
-    for cell, h3 in (("proxy-socks5-both-v6", "h3/6"), ("proxy-socks5-none-v6", "no-h3"), ("proxy-socks5-v4-v6", "no-h3")):
-        wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6/h3": bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
+    for cell, h3, first in (("proxy-socks5-both-v6", "h3/6", "h3"), ("proxy-socks5-none-v6", "no-h3", "h2"), ("proxy-socks5-v4-v6", "no-h3", "h2")):      # the first visit is h3 only where the reference is the families' one (no road with no UDP reads h3 at it)
+        wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6/%s" % first: bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
                   "doh.types ours=none expected=A+AAAA": bootstrap, "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}
         wanted.update({"h3.%s ours=n/a retail=%s" % (dest, h3): bootstrap for dest in ("dual", "h3hint", "v6only")})
         assert declared[cell] == wanted, cell
     for cell in ("proxy-http-v6", "proxy-https-v6"):
         assert declared[cell] == {"webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}, cell
     assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4"}
-    assert not any(sig.startswith("tcp.h3hint") and "/h2 retail=" in sig for sigs in declared.values() for sig in sigs), "a visit that reads h2 where retail reads h3 is not declared: the connectivity service's DNS answers close it"
+    alt_svc = "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    for cell, sigs in declared.items():
+        for sig, closes in sigs.items():
+            if sig.startswith("tcp.h3hint") and "ours=ok/" in sig and "/h2 retail=ok/" in sig and sig.endswith("/h3"):
+                assert cell.startswith("proxy-socks5-") and closes == alt_svc, (cell, sig, "ours at h2 where retail is at h3 is declared only for the SOCKS5 roads that carry UDP, by the HTTPS record ours never asks behind SOCKS5")

@@ -13,7 +13,7 @@ THE CASES (``cells_catalogue``). Each cell is run by OURS in a network of the la
 * the extra cells: the contexts A, B and C, the remote client, E1 and E1-e (WebRTC with the permission), E2 (plain HTTP through an HTTP proxy), E4 (Happy Eyeballs with a forced declaration), the preconnect through an HTTP proxy, and one diagnosis
   (the ``:authority`` an HTTP/2 proxy is sent for an IPv6 literal): ours is judged against RFC 3986, retail's is only reported (``PROXY_DIAGNOSES``).
 
-WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
+WHAT IS COMPARED (columns; the slot says which reference a column is read against): ``tcp.<dest>`` (outcome class, family, protocol of the first visit: the outcome and the family against the reference of the families, the protocol, which is HTTP/3 only where UDP reaches the site, against the reference of the UDP when a cell has one apart), ``h3.<dest>`` (the family QUIC arrived by, or none), ``webrtc.host``
 and ``webrtc.reflexive`` (candidate tokens ``type/protocol/family/role``; the role is what a page can tell: ``mdns``, ``private``, ``public``), ``webrtc.relation.host`` (the host address against the public address
 of each family, read against the reference of the families) and ``webrtc.relation.srflx`` (whether a server-reflexive candidate exists, read against the reference of the UDP), and the checks beside them: ``declaration.v6``, ``atyp.family``, ``doh.types``,
 ``zone.timezone``, ``order.atyp``, ``leak.site`` (a direct IPv6 connection of the home), ``zone.context``, ``connect.target`` (the preconnect cell: the target of the CONNECT is an address, not a name), ``h2.authority.<dest>`` (the diagnosis: the raw ``:authority`` is ``[address]:port`` for the IPv6 literal and for a name that resolves only to IPv6). An outcome is a class (``ok`` with its family, or ``error``: Firefox's own error page codes differ between a refused proxy and a missing
@@ -76,6 +76,11 @@ EXECUTOR_CELLS, EXECUTOR_PLAIN, EXECUTOR_CONTEXT, EXECUTOR_PRECONNECT = "cells",
 FENCE_VISIT = 99
 #: The destinations the HTTP/2 proxy diagnosis visits, in this order: the IPv6 literal of the site, and the name that only has an AAAA record.
 H2_DESTINATIONS = ("lit6", "v6only")
+#: The destinations that are an IPv6 literal. Firefox never uses an Alt-Svc mapping for an IPv6 literal origin (Firefox 159, FIREFOX_159_0_RELEASE 9a2dc53c369c7ae5172018b35988e1d2ffeff402, netwerk/protocol/http/AlternateServices.cpp: AltSvcMapping::Serialize 467-503 joins the fields with ':'
+#: and an empty alternate host of ``h3=":port"`` becomes the origin host at 320-322, which for the literal contains ':'; the constructor that reads the string back, 505-571, splits it on ':' with no brackets; LookupMapping drops the hit at 792-801 (invalid) and 815-826 (expired);
+#: GetAltServiceMapping 977-1033, called at nsHttpChannel.cpp:8264, finds nothing and the request stays HTTP/2): retail
+#: reaching one without HTTP/3 on a network that carries UDP is no broken control, and ``h3.<dest>`` of it stays a compared column.
+IPV6_LITERAL_DESTINATIONS = ("lit6",)
 HAPPY_EYEBALLS = (("network.http.happy_eyeballs_enabled", True),)
 FIRST_COMPARED = ("tcp", "h3")
 
@@ -732,7 +737,7 @@ def allowed_networks() -> List[str]:
 # ---------------------------------------------------------------------------------------------------------------------------------------------- what a run reads
 
 def slot_of(column: str) -> str:
-    """Which reference a column is read against: what travels over UDP (HTTP/3, the reflexive candidates) against the reference of the UDP, everything else against that of the families."""
+    """Which reference a column is read against: what travels over UDP (HTTP/3, the reflexive candidates) against the reference of the UDP, everything else against that of the families (``tcp.<dest>`` too, except its protocol: ``with_udp_protocol``)."""
     return UDP if column.startswith("h3.") or column in UDP_WEBRTC_COLUMNS else FAMILY
 
 
@@ -773,6 +778,19 @@ def h3_where_reached(udp_ref: Dict[str, str], family_ref: Dict[str, str]) -> Dic
     for column in udp_ref:
         if column.startswith("h3.") and not column.startswith("h3.sync.") and family_ref.get("tcp." + column[3:]) == "error":
             out[column] = "n/a"
+    return out
+
+
+def with_udp_protocol(family_ref: Dict[str, str], udp_tcp: Dict[str, str]) -> Dict[str, str]:
+    """The ``tcp.<dest>`` columns (also the ones of a context) of the reference of the families, with the protocol of the first visit taken from the reference of the UDP: the first visit is HTTP/3 only where
+    QUIC reaches the site, a property of the UDP, so on a road whose UDP reference is another network (cli46u, whose router drops every datagram) the outcome and the family are the families' and the protocol
+    is the UDP's. An outcome that is not ``ok`` has no protocol and stays; a first visit of the UDP reference that is not ``ok`` leaves the protocol not measured, which is a failure and never an agreement."""
+    out = dict(family_ref)
+    for column, value in family_ref.items():
+        if not column.split("/")[-1].startswith("tcp.") or not value.startswith("ok/"):
+            continue
+        udp = udp_tcp.get(column, ABSENT)
+        out[column] = "ok/%s/%s" % (value.split("/")[1], udp.split("/")[2]) if udp.startswith("ok/") else UNMEASURED
     return out
 
 
@@ -1272,11 +1290,15 @@ def judge_cell(cell: Cell, ours: RunData, references: Dict[str, RunData], ports:
         mine = readings(ours.record, dests=dests, sync=cell.sync)
         family_ref = readings(family_run.record, dests=dests, sync=cell.sync)
         udp_ref = readings(udp_run.record, dests=dests, sync=cell.sync)
+        udp_tcp = {k: v for k, v in udp_ref.items() if k.startswith("tcp.")}
         udp_ref = h3_where_reached(udp_ref, family_ref)
         for ctx in cell.contexts:
             prefix = "ctx:%s/" % ctx.name
             mine.update(readings(ours.record, ctx.name, ctx.destinations, prefix, kinds=("tcp",), webrtc=False))
             family_ref.update(readings(family_run.record, cells.DEFAULT_CONTEXT, ctx.destinations, prefix, kinds=("tcp",), webrtc=False))
+            udp_tcp.update(readings(udp_run.record, cells.DEFAULT_CONTEXT, ctx.destinations, prefix, kinds=("tcp",), webrtc=False))
+        if UDP not in skip and cell.ref_udp is not None and cell.ref_udp != cell.ref_family:
+            family_ref = with_udp_protocol(family_ref, udp_tcp)
     differences, broken = compare(mine, family_ref, udp_ref, skip)
     result.differences += differences
     result.reference_problems += ["the retail reading %s was not measured" % column for column in broken]
@@ -1332,7 +1354,7 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
         problems += ["the retail run %s: %s was not measured" % (ref.id, column) for column, value in sorted(values.items()) if value == UNMEASURED]
         if ref.road is None and ref.net in UDP_NETWORKS and WORKLOADS[ref.workload]["h3_visits"] > 0:
             for column, value in sorted(values.items()):
-                if column.startswith("tcp.") and value.startswith("ok/") and not values.get("h3." + column[4:], "").startswith("h3/"):
+                if column.startswith("tcp.") and column[4:] not in IPV6_LITERAL_DESTINATIONS and value.startswith("ok/") and not values.get("h3." + column[4:], "").startswith("h3/"):
                     problems.append("the retail run %s reached %s and never over HTTP/3 (%s is %s) on a network that carries UDP, from a server that serves Alt-Svc: the h3 columns prove nothing"
                                     % (ref.id, column[4:], "h3." + column[4:], values.get("h3." + column[4:])))
         if ref.workload != "standard" or ref.road is not None:
@@ -1353,6 +1375,8 @@ KNOWN_KEYS = ("cell", "signature", "why", "closes")
 #: the entry is not "no longer seen"); an entry without it holds for every engine. It is explicit, never read from the text of ``closes``.
 OPTIONAL_KEYS = ("until_engine",)
 FIRST_UNTIL_ENGINE = 74
+#: The form of ``closes``: the number of the engine that closes the difference, a colon, one space, the line.
+CLOSES_FORM = re.compile(r"([0-9]+): (.*\S.*)", re.DOTALL)
 
 
 def read_known(path: Path = KNOWN_PATH) -> Dict[str, Any]:
@@ -1385,6 +1409,12 @@ def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, A
         for key in KNOWN_KEYS:
             if not isinstance(entry[key], str) or not entry[key].strip():
                 problems.append("%s: %s is empty: say why the difference is known and which line of the list of 74 closes it" % (where, key))
+        closes = entry["closes"]
+        form = CLOSES_FORM.fullmatch(closes) if isinstance(closes, str) else None
+        if isinstance(closes, str) and closes.strip() and (form is None or int(form.group(1)) < FIRST_UNTIL_ENGINE):
+            problems.append("%s: closes must be \"<engine>: <line>\", the number of the engine (an integer of at least %d) that closes the difference, a colon, one space and the line of its list, not %r" % (where, FIRST_UNTIL_ENGINE, closes))
+        elif form is not None and type(entry.get("until_engine")) is int and entry["until_engine"] >= FIRST_UNTIL_ENGINE and entry["until_engine"] != int(form.group(1)):
+            problems.append("%s: until_engine %d is not the engine number of closes (%d): write the same number in both" % (where, entry["until_engine"], int(form.group(1))))
         if entry["cell"] not in cell_ids:
             problems.append("%s: the cell %r is not in the catalogue (tests/_dualstack_matrix.py cells_catalogue)" % (where, entry["cell"]))
         if UNMEASURED in str(entry["signature"]):
