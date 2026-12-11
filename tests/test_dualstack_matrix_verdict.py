@@ -31,6 +31,7 @@ import _dualstack_cells as cells
 import _dualstack_lab as lab
 import _dualstack_matrix as m
 import _dualstack_proxies as proxies
+import _dualstack_services as services
 
 pytestmark = pytest.mark.unit
 
@@ -411,7 +412,8 @@ def test_two_error_pages_with_other_codes_are_the_same_outcome():
 def test_the_family_of_tcp_and_of_quic_are_read_apart_and_together():
     rec = record([visit("h3hint", 4, "h2"), visit("h3hint", 6, "h3", n=2)])
     got = m.readings(rec, sync=True)
-    assert got["tcp.h3hint"] == "ok/4/h2" and got["h3.h3hint"] == "h3/6" and got["h3.sync.h3hint"] == "tcp=4,quic=6"
+    assert got["tcp.h3hint"] == "ok/4" and got["h3.h3hint"] == "h3/6" and got["h3.sync.h3hint"] == "tcp=4,quic=6", "a destination that has an HTTPS record reads the outcome and the family of its first visit, never its protocol"
+    assert m.readings(record([visit("dual", 4, "h2")]))["tcp.dual"] == "ok/4/h2", "a destination with no HTTPS record keeps the protocol in its reading"
     assert m.readings(record([visit("h3hint", 6, "h2"), visit("h3hint", 6, "h3", n=2)]), sync=True)["h3.sync.h3hint"] == "same"
     assert m.readings(record([visit("h3hint", 6, "h2")]), sync=True)["h3.sync.h3hint"] == "no-h3"
     assert m.slot_of("h3.sync.h3hint") == m.UDP and m.slot_of("webrtc.reflexive") == m.UDP and m.slot_of("tcp.dual") == m.FAMILY and m.slot_of("webrtc.host") == m.FAMILY
@@ -642,7 +644,7 @@ def test_a_cell_that_reads_ipv4_where_retail_reads_ipv6_differs_in_the_columns_a
     cell = m.cell_by_id("direct-cli46")
     ours = standard_record(dual=4, h3hint=4)
     result = m.judge_cell(cell, run(ours, declared(0)), refs_for(cell, standard_record()), fake_ports(), lambda a: "Europe/Lisbon")
-    assert sorted(d.signature for d in result.differences) == sorted(["declaration.v6 ours=0 expected=1", "tcp.dual ours=ok/4/h2 retail=ok/6/h2", "tcp.h3hint ours=ok/4/h2 retail=ok/6/h2"])
+    assert sorted(d.signature for d in result.differences) == sorted(["declaration.v6 ours=0 expected=1", "tcp.dual ours=ok/4/h2 retail=ok/6/h2", "tcp.h3hint ours=ok/4 retail=ok/6"])
 
 
 def test_a_launch_that_fails_is_one_difference_that_names_the_error_and_nothing_else():
@@ -726,10 +728,10 @@ def test_a_cell_with_a_reference_of_the_udp_reads_its_columns_against_it():
     assert skipped.reference_problems == [] and [d for d in skipped.differences if d.column.startswith("h3.")] == []
 
 
-def h3hint_record(family: Any, protocol: str = "h2", outcome: str = "ok") -> Dict[str, Any]:
-    """The standard record with its ``h3hint`` first visit as given."""
+def h3hint_record(family: Any, protocol: str = "h2", outcome: str = "ok", dest: str = "h3hint") -> Dict[str, Any]:
+    """The standard record with the first visit of ``dest`` (the hint site, which has an HTTPS record, unless said otherwise) as given."""
     rec = standard_record()
-    rec["visits"] = [visit("h3hint", family, protocol, outcome=outcome) if v["dest"] == "h3hint" else v for v in rec["visits"]]
+    rec["visits"] = [visit(dest, family, protocol, outcome=outcome) if v["dest"] == dest else v for v in rec["visits"]]
     return rec
 
 
@@ -744,29 +746,111 @@ def test_the_protocol_of_the_first_visit_of_a_road_with_no_udp_is_read_against_t
     """Run 48668050916: retail visits h3hint with h3 at the first visit on cli4 (QUIC reaches the site) and with h2 on cli46u and on every road with no UDP; ours behind an HTTP proxy reads h2."""
     cell = m.cell_by_id("proxy-http-v4")
     assert cell.ref_family.net == "cli4" and cell.ref_udp.net == "cli46u"
+    dual = dict(dest="dual")
+    result = tcp_h3hint(cell, h3hint_record(4, **dual), h3hint_record(4, "h3", **dual), h3hint_record(6, **dual))
+    assert [d.signature for d in result.differences if d.column == "tcp.dual"] == [] and result.reference_problems == []
+    assert result.readings_retail["tcp.dual"] == "ok/4/h2", "the outcome and the family are the families', the protocol is the UDP reference's"
+    other = tcp_h3hint(cell, h3hint_record(6, **dual), h3hint_record(4, "h3", **dual), h3hint_record(6, **dual))
+    assert [d.signature for d in other.differences if d.column == "tcp.dual"] == ["tcp.dual ours=ok/6/h2 retail=ok/4/h2"], "the family is still read against the families' reference"
+    h3 = tcp_h3hint(cell, h3hint_record(4, "h3", **dual), h3hint_record(4, "h3", **dual), h3hint_record(6, **dual))
+    assert [d.signature for d in h3.differences if d.column == "tcp.dual"] == ["tcp.dual ours=ok/4/h3 retail=ok/4/h2"], "ours reaching HTTP/3 where the road has no UDP is a difference"
+    # the destination that has an HTTPS record: the outcome and the family are the families' reference's, the protocol of the first visit is reported and never a difference (a race in Firefox 159: nsHttpChannel.cpp:8343-8348)
     result = tcp_h3hint(cell, h3hint_record(4), h3hint_record(4, "h3"), h3hint_record(6))
     assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == [] and result.reference_problems == []
-    assert result.readings_retail["tcp.h3hint"] == "ok/4/h2", "the outcome and the family are the families', the protocol is the UDP reference's"
+    assert result.readings_retail["tcp.h3hint"] == "ok/4" and result.readings_retail["protocol.h3hint"] == "h3" and result.readings_ours["protocol.h3hint"] == "h2"
     other = tcp_h3hint(cell, h3hint_record(6), h3hint_record(4, "h3"), h3hint_record(6))
-    assert [d.signature for d in other.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/6/h2 retail=ok/4/h2"], "the family is still read against the families' reference"
+    assert [d.signature for d in other.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/6 retail=ok/4"], "the family is still read against the families' reference"
     h3 = tcp_h3hint(cell, h3hint_record(4, "h3"), h3hint_record(4, "h3"), h3hint_record(6))
-    assert [d.signature for d in h3.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/4/h3 retail=ok/4/h2"], "ours reaching HTTP/3 where the road has no UDP is a difference"
+    assert [d.signature for d in h3.differences if d.column == "tcp.h3hint"] == [], "ours reaching HTTP/3 at the first visit is no difference: retail's own first visit is h2 or h3 by a race"
 
 
 def test_a_road_whose_udp_is_the_families_reference_keeps_reading_the_protocol_against_it():
     cell = m.cell_by_id("proxy-socks5-both-v4")
     assert cell.ref_udp is None and cell.udp_reference == cell.ref_family
+    result = tcp_h3hint(cell, h3hint_record(4, dest="dual"), h3hint_record(4, "h3", dest="dual"), None)
+    assert [d.signature for d in result.differences if d.column == "tcp.dual"] == ["tcp.dual ours=ok/4/h2 retail=ok/4/h3"]
     result = tcp_h3hint(cell, h3hint_record(4), h3hint_record(4, "h3"), None)
-    assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == ["tcp.h3hint ours=ok/4/h2 retail=ok/4/h3"]
+    assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == [], "the destination that has an HTTPS record does not judge the protocol of its first visit"
 
 
 def test_a_first_visit_of_the_udp_reference_that_is_not_ok_leaves_the_protocol_not_measured_and_is_never_an_agreement():
     cell = m.cell_by_id("proxy-http-v4")
-    result = tcp_h3hint(cell, h3hint_record(4), h3hint_record(4, "h3"), h3hint_record(None, outcome="error:x"))
-    assert [d.signature for d in result.differences if d.column == "tcp.h3hint"] == []
-    assert "the retail reading tcp.h3hint was not measured" in result.reference_problems
+    result = tcp_h3hint(cell, h3hint_record(4, dest="dual"), h3hint_record(4, "h3", dest="dual"), h3hint_record(None, outcome="error:x", dest="dual"))
+    assert [d.signature for d in result.differences if d.column == "tcp.dual"] == []
+    assert "the retail reading tcp.dual was not measured" in result.reference_problems
     assert m.with_udp_protocol({"tcp.dual": "ok/4/h3", "tcp.v6only": "error"}, {"tcp.dual": "error", "tcp.v6only": "ok/6/h2"}) == {"tcp.dual": m.UNMEASURED, "tcp.v6only": "error"}
     assert m.with_udp_protocol({"tcp.dual": "ok/4/h3"}, {}) == {"tcp.dual": m.UNMEASURED}
+
+
+def asked(*types: str, name: str = services.HINT_HOST) -> List[Dict[str, Any]]:
+    """The questions of a browser to the lab's DNS (or to the DoH of the core) for ``name``, one for each type."""
+    return [{"name": name, "type": kind} for kind in types]
+
+
+def https_rr_of(result: m.CellResult) -> List[str]:
+    return [d.signature for d in result.differences if d.column in ("https_rr.h3hint", "tcp.h3hint")]
+
+
+def test_the_destinations_with_an_https_record_come_from_the_zone_of_the_lab():
+    assert m.HTTPS_DESTINATIONS == ("h3hint",) and services.https_record_hosts() == frozenset({services.HINT_HOST})
+    assert services.zone_records()[services.HINT_HOST]["HTTPS"] == services.page_zone_records()[services.HINT_HOST]["HTTPS"], "the zone the DNS server answers from is the table the destinations are read from"
+    assert m.slot_of("https_rr.h3hint") == m.RESOLVER and m.slot_of("tcp.h3hint") == m.FAMILY
+
+
+def test_a_first_visit_at_h3_against_a_retail_first_visit_at_h2_is_no_difference_when_the_https_record_was_asked_on_both_sides():
+    """Run 48691380194: the same retail reference (cli46, standard) asked the HTTPS record of h3hint and went h2 at its first visit in part 4 and h3 in parts 3, 5 and 6: Firefox 159 does not wait for the record without TRR
+    and without Happy Eyeballs (nsHttpChannel.cpp:8343-8348, nsHttpConnectionMgr.cpp:1759-1764, nsHttpTransaction.cpp:3816 ``if (mActivated)``), so the first visit is a race and the protocol is a reading, never a difference."""
+    cell = m.cell_by_id("direct-cli46")
+    zone_of = {m.address_seen("cli46", 6): "Europe/Lisbon"}.get
+    log = asked("A", "AAAA", "HTTPS")
+    retail_record = h3hint_record(6, "h2")
+    retail_record["visits"].append(visit("h3hint", 6, "h3", n=2))      # retail reaches HTTP/3 at a later visit, as in the run
+    retail = {cell.ref_family.id: run(retail_record, dns_log=log)}
+    for ours_protocol in ("h3", "h2"):
+        ours_record = h3hint_record(6, ours_protocol)
+        ours_record["visits"].append(visit("h3hint", 6, "h3", n=2))
+        result = m.judge_cell(cell, run(ours_record, declared(1), dns_log=log), retail, fake_ports(), zone_of)
+        assert https_rr_of(result) == [] and result.differences == [] and result.reference_problems == []
+        assert (result.readings_ours["protocol.h3hint"], result.readings_retail["protocol.h3hint"]) == (ours_protocol, "h2"), "the protocol is reported on both sides"
+        assert (result.readings_ours["https_rr.h3hint"], result.readings_retail["https_rr.h3hint"]) == ("yes", "yes") and result.readings_ours["tcp.h3hint"] == result.readings_retail["tcp.h3hint"] == "ok/6"
+    other = m.judge_cell(cell, run(h3hint_record(4, "h3"), declared(1), dns_log=log), retail, fake_ports(), zone_of)
+    assert "tcp.h3hint ours=ok/4 retail=ok/6" in https_rr_of(other) and not any(s.startswith("https_rr.") for s in https_rr_of(other)), "the family of the first visit is still judged"
+
+
+def test_ours_not_asking_the_https_record_where_retail_asks_it_is_the_difference_https_rr():
+    """Behind a SOCKS proxy the names go to the DoH of the core (``doh_log``); the lab's DNS is retail's. A browser that asks A and AAAA and no HTTPS is the difference, whatever protocol its first visit has."""
+    cell = m.cell_by_id("proxy-socks5-both-v6first")
+    base = dict(proxy_log=[{"command": "CONNECT", "port": SITE_PORT, "atyp": 4, "outcome": "ok"}], echo_log=[{"service": "echo", "family": 6, "host": "icanhazip.com"}])
+    retail = {cell.ref_family.id: run(h3hint_record(6, "h3"), dns_log=asked("A", "AAAA", "HTTPS"))}
+    silent = m.judge_cell(cell, run(h3hint_record(6, "h2"), declared(1), doh_log=asked("A", "AAAA") + asked("A", "AAAA", name="dual.test"), **base), retail, fake_ports(), lambda a: None)
+    assert https_rr_of(silent) == ["https_rr.h3hint ours=no retail=yes"], "the protocol (h2 against h3) is no difference, the HTTPS record not asked is"
+    assert (silent.readings_ours["https_rr.h3hint"], silent.readings_retail["https_rr.h3hint"]) == ("no", "yes")
+    asking = m.judge_cell(cell, run(h3hint_record(6, "h2"), declared(1), doh_log=asked("A", "AAAA", "HTTPS"), **base), retail, fake_ports(), lambda a: None)
+    assert https_rr_of(asking) == [] and asking.readings_ours["https_rr.h3hint"] == "yes"
+    other = m.judge_cell(cell, run(h3hint_record(6, "h2"), declared(1), dns_log=asked("A", "AAAA", "HTTPS"), doh_log=asked("A", "AAAA"), **base), retail, fake_ports(), lambda a: None)
+    assert https_rr_of(other) == ["https_rr.h3hint ours=no retail=yes"], "behind a SOCKS proxy ours is read from the DoH, not from the lab's DNS"
+    refused = m.judge_cell(cell, run(h3hint_record(None, outcome="error:x"), declared(1), doh_log=[], **base), retail, fake_ports(), lambda a: None)
+    assert "https_rr.h3hint ours=no retail=yes" not in https_rr_of(refused) and refused.readings_ours["https_rr.h3hint"] == "n/a", "a destination that did not load is read by tcp.<dest>: no HTTPS question can be said of it"
+
+
+def test_the_https_record_is_not_judged_behind_an_http_or_an_https_proxy_where_the_name_goes_to_the_proxy():
+    for cell_id in ("proxy-http-v4", "proxy-https-v6first"):
+        cell = m.cell_by_id(cell_id)
+        assert m.unjudged_slots(cell) == (m.RESOLVER,)
+        retail = {ref.id: run(h3hint_record(4 if "v4" in cell_id else 6, "h3"), dns_log=asked("A", "AAAA", "HTTPS")) for ref in cell.references}
+        result = m.judge_cell(cell, run(h3hint_record(4 if "v4" in cell_id else 6), declared(1), dns_log=asked("A", "AAAA")), retail, fake_ports(), lambda a: None)
+        assert [d for d in result.differences if d.column.startswith("https_rr.")] == [] and "https_rr.h3hint" not in result.readings_retail
+        assert result.readings_ours["https_rr.h3hint"] == m.NAME_AT_PROXY_WHY and "8340" in m.NAME_AT_PROXY_WHY
+    assert m.unjudged_slots(m.cell_by_id("direct-cli46")) == () and m.unjudged_slots(m.cell_by_id("proxy-socks5-both-v4")) == ()
+
+
+def test_a_destination_with_no_https_record_keeps_the_protocol_of_its_first_visit_in_the_comparison():
+    cell = m.cell_by_id("direct-cli46")
+    retail_record = h3hint_record(6, "h2", dest="dual")
+    retail_record["visits"].append(visit("dual", 6, "h3", n=2))
+    retail = {cell.ref_family.id: run(retail_record)}
+    result = m.judge_cell(cell, run(h3hint_record(6, "h3", dest="dual"), declared(1)), retail, fake_ports(), {m.address_seen("cli46", 6): "Europe/Lisbon"}.get)
+    assert [d.signature for d in result.differences if d.column.startswith("tcp.")] == ["tcp.dual ours=ok/6/h3 retail=ok/6/h2"] and "https_rr.dual" not in result.readings_ours
 
 
 def test_a_destination_no_side_reached_reads_n_a_for_http3_on_both_sides():
@@ -910,7 +994,10 @@ def test_every_difference_the_file_declares_is_one_the_comparison_can_write():
         column = e["signature"].split(" ", 1)[0]
         base = column.split("/")[-1]
         names = {"tcp", "h3", "webrtc"}
-        assert base.split(".")[0] in names | {"declaration", "atyp", "doh", "zone", "order", "leak", "connect", "h2", "preconnect"}, e
+        assert base.split(".")[0] in names | {"declaration", "atyp", "doh", "zone", "order", "leak", "connect", "h2", "preconnect", "https_rr"}, e
+        if base.startswith("https_rr."):
+            dest = base.split(".", 1)[1]
+            assert m.RESOLVER not in m.unjudged_slots(cell) and dest in m.HTTPS_DESTINATIONS and dest in m.reads_of(cell.workload), "a cell that is not judged on the HTTPS record, or that does not read the destination, cannot see it: %s" % e
         if base.startswith("declaration"):
             assert "declaration" in cell.checks, e
         if base.startswith("zone.context"):
@@ -1508,8 +1595,8 @@ def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the
     declared: Dict[str, Dict[str, str]] = {}
     for e in m.read_known()["differences"]:
         declared.setdefault(e["cell"], {})[e["signature"]] = e["closes"]
-    for cell, h3, first in (("proxy-socks5-both-v6", "h3/6", "h3"), ("proxy-socks5-none-v6", "no-h3", "h2"), ("proxy-socks5-v4-v6", "no-h3", "h2")):      # the first visit is h3 only where the reference is the families' one (no road with no UDP reads h3 at it)
-        wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6/%s" % first: bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
+    for cell, h3 in (("proxy-socks5-both-v6", "h3/6"), ("proxy-socks5-none-v6", "no-h3"), ("proxy-socks5-v4-v6", "no-h3")):      # the protocol of the first visit to h3hint (a destination with an HTTPS record) is no longer in the signature
+        wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6": bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
                   "doh.types ours=none expected=A+AAAA": bootstrap, "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}
         wanted.update({"h3.%s ours=n/a retail=%s" % (dest, h3): bootstrap for dest in ("dual", "h3hint", "v6only")})
         if cell == "proxy-socks5-both-v6":      # run 48691380194, part 8 (webrtc.stun): ours does not resolve the STUN name, so its one srflx6 is answered by the literal only, retail's two by the literal and the name
@@ -1517,12 +1604,14 @@ def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the
         assert declared[cell] == wanted, cell
     for cell in ("proxy-http-v6", "proxy-https-v6"):
         assert declared[cell] == {"webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}, cell
-    assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4"}
     alt_svc = "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
+    assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4", "https_rr.h3hint ours=no retail=yes": alt_svc}
     for cell, sigs in declared.items():
         for sig, closes in sigs.items():
-            if sig.startswith("tcp.h3hint") and "ours=ok/" in sig and "/h2 retail=ok/" in sig and sig.endswith("/h3"):
-                assert cell.startswith("proxy-socks5-") and closes == alt_svc, (cell, sig, "ours at h2 where retail is at h3 is declared only for the SOCKS5 roads that carry UDP, by the HTTPS record ours never asks behind SOCKS5")
+            assert not (sig.startswith("tcp.h3hint") and re.search(r"/h\d", sig)), (cell, sig, "the protocol of the first visit to a destination with an HTTPS record is a reading, never in a signature")
+            if sig.startswith("https_rr."):
+                assert cell.startswith("proxy-socks") and sig == "https_rr.h3hint ours=no retail=yes" and closes == alt_svc, (cell, sig, "the HTTPS record ours never asks behind a SOCKS proxy; an HTTP or an HTTPS proxy is not judged on it")
+    assert not [cell for cell, sigs in declared.items() if cell.startswith(("proxy-http-", "proxy-https-")) and any(sig.startswith("https_rr.") for sig in sigs)]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the STUN server of each server-reflexive candidate
