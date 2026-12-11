@@ -174,5 +174,16 @@
   "fix": "oss-invisible/playwright@ca54d7d69a1d50897b61ef0caa353c0c7920173d",
   "pr": "oss-invisible/playwright#661",
   "added": "2026-12-11"
+ },
+ {
+  "test": "tests/test_every_e2e_run_has_a_step_timeout_and_a_memory_guard.py::test_every_step_that_runs_the_e2e_has_a_timeout_under_its_job_and_the_memory_guard",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "e2e run 48707505879, job 149722355039 (e2e (windows, part 2)) went past the 40 minutes of the job and the machine stopped answering, for a reason no evidence can tell: the step 'Run this part of the e2e' was still in_progress when the job ended, its log never existed and the steps with if: always() (watchdog, junit, invpw-evidence) never started, so there was no log and no evidence; the run now goes through scripts/e2e_memory_guard.py, which logs the memory and the ten largest processes and, under the floor, writes LOW MEMORY with the whole list, ends the tree of the run and exits red with 3, and its step has a timeout-minutes under the job's so the steps with if: always() still run; a static test requires both in every step that runs scripts/run_e2e.py",
+  "fix": "oss-invisible/playwright@e66f5a3e9572145fdded3d0c2d881f9768824fed",
+  "pr": "oss-invisible/playwright#662",
+  "added": "2026-12-11"
  }
 ]
