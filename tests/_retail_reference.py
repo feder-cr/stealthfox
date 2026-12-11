@@ -59,7 +59,7 @@ class MissingReference(AssertionError):
 def retail_executable() -> str:
     path = os.environ.get(ENV_VARIABLE, "")
     if not path or not Path(path).is_file():
-        raise MissingReference("MISSING REFERENCE, no finding about ours: %s names no retail Firefox 159 (%r). The leg of the rows wrapper.e2e.stock_twin.select and wrapper.e2e.stock_twin.tooltip installs it with "
+        raise MissingReference("MISSING REFERENCE, no finding about ours: %s names no retail Firefox 159 (%r). The leg of the rows wrapper.e2e.stock_twin.select, wrapper.e2e.stock_twin.tooltip and wrapper.e2e.stock_twin.bodies installs it with "
                                "oss-invisible/core scripts/retail/firefox_build.py fetch --version 159.0 and sets the variable to the path of firefox.exe" % (ENV_VARIABLE, path))
     return path
 

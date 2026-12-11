@@ -8,15 +8,18 @@ build, driven by Marionette alone, no Playwright), one browser at a time, the re
 WHAT IS READ, in the same way on both (standard APIs of the page, nothing of the client):
 
 (a) The state of the page, before and after it takes 100 responses of 1 MiB and the client holds their bodies. A first page has no subresource. In it ``navigator.storage.estimate()`` gives
-    ``usage`` and ``quota``; a cacheable resource (``/cached.bin``, 64 KiB, ``Cache-Control: max-age=3600``) is fetched twice, the first fetch fills the cache and the second is a hit, and the
-    Resource Timing entry of the hit says ``transferSize``, ``encodedBodySize``, ``decodedBodySize`` and which phases last zero (redirect, domain lookup, connect, request to response). Then,
-    in the same tab, the page fetches 100 responses of 1 MiB (bytes from a fixed seed, so that no compression helps; ``Cache-Control: no-store``) and consumes each body, and stays open (the
-    client holds the bodies); then ``estimate()`` and a third fetch of ``/cached.bin`` are read again. Verdict, which has no clock in it:
+    ``usage`` and ``quota``; a cacheable resource (``/cached.bin``, 64 KiB, ``Cache-Control: max-age=3600``) is fetched once to fill the cache and then ``CACHE_HITS`` (5) more times, each of
+    them a hit, and the Resource Timing entry of each hit says ``transferSize``, ``encodedBodySize``, ``decodedBodySize``, which phases last zero (redirect, domain lookup, connect, request to
+    response) and how long the hit took (``responseEnd - startTime``). Then, in the same tab, the page fetches 100 responses of 1 MiB (bytes from a fixed seed, so that no compression helps;
+    ``Cache-Control: no-store``) and consumes each body, and stays open (the client holds the bodies); then ``estimate()`` and ``CACHE_HITS`` more fetches of ``/cached.bin`` are read again.
+    Verdict:
 
     * in each browser ``estimate()`` after is ``estimate()`` before (``usage`` and ``quota``);
     * ``usage`` of ours is ``usage`` of retail, before and after (``quota`` comes from the free space of the disk and is not compared between two browsers);
-    * the hit before and the hit after read ``transferSize``, ``encodedBodySize``, ``decodedBodySize`` and the phases of zero length as retail reads them;
-    * in each browser the server saw ONE request for ``/cached.bin`` for its three fetches, and the page received 100 MiB.
+    * every hit, before and after, reads ``transferSize``, ``encodedBodySize``, ``decodedBodySize`` and the phases of zero length as retail reads them (no clock in these);
+    * the time of a hit, in the form of (b): the median of the 5 durations of ours is at most the median of the 5 of retail plus the range of retail's own 5 (its largest less its smallest),
+      separately before and after the bodies;
+    * in each browser the server saw ONE request for ``/cached.bin`` for all its fetches, and the page received 100 MiB.
 
 (b) The time of a load with 100 bodies of 1 MiB. A LARGE page has 100 ``<script src>`` of 1 MiB each (the body is a JavaScript comment, ``no-store``) and a SMALL control page has 100 of 1 KiB with
     the same headers and the same number of requests. ``ROUNDS`` rounds on each browser, each round SMALL then LARGE, each load in a page of its own (a new tab). For each load the page reads
@@ -25,7 +28,7 @@ WHAT IS READ, in the same way on both (standard APIs of the page, nothing of the
     * ``x`` is the median over the rounds of ``load_LARGE - load_SMALL``: what 100 MiB of bodies add to the load of a page of 100 requests;
     * ``y`` is the median over the rounds of the median over the 100 scripts of the LARGE page of ``responseEnd - responseStart``: how long the body of one script takes to arrive.
 
-    Verdict: ``x`` of ours is at most ``x`` of retail plus the range of retail's own ``load_LARGE - load_SMALL`` over its rounds (its largest less its smallest), and ``y`` of ours is at most ``y`` of
+    Verdict, as for the time of a hit in (a): ``x`` of ours is at most ``x`` of retail plus the range of retail's own ``load_LARGE - load_SMALL`` over its rounds (its largest less its smallest), and ``y`` of ours is at most ``y`` of
     retail plus the range of retail's own ``y`` over its rounds. Both limits are measured in this run, on the machine and in the window of the run, from the reference's own spread: no
     number of this file is a duration (``tests/_e2e_clocks.py``: ``bound`` is an upper limit that is a constant, a name that says it is one, or a sum with a constant; ``x_retail + spread_x`` is none of
     them). Also each LARGE load has 100 entries of ``encodedBodySize`` 1 MiB and each SMALL one 100 entries, on both.
@@ -71,6 +74,8 @@ BODIES = 100
 ROUNDS = 5
 CACHED = "/cached.bin"
 CACHED_BYTES = 64 * 1024
+#: How many hits of ``/cached.bin`` are read before the bodies and after them (the first fetch fills the cache and is no hit).
+CACHE_HITS = 5
 SMALL_BYTES = 1024
 #: The fixed seed of every byte the server sends (a body is ``SEED + its index``).
 SEED = 74000
@@ -78,6 +83,7 @@ SEED = 74000
 HTML = "text/html; charset=utf-8"
 #: The fields of the Resource Timing entry of a cache hit that the verdict compares, and the phases whose zero length is part of it.
 HIT_FIELDS = ("transferSize", "encodedBodySize", "decodedBodySize", "zero_phases")
+STAGES = ("before", "after")
 
 #: The first page: no subresource. ``window.probe`` is what the driver asks of it (standard APIs only).
 PAGE_A = """<!doctype html><meta charset=utf-8><title>bodies</title>
@@ -94,7 +100,7 @@ window.probe = {
   entries: (path) => performance.getEntriesByName(new URL(path, location.href).href).map(e => {
     const p = phases(e);
     return {transferSize: e.transferSize, encodedBodySize: e.encodedBodySize, decodedBodySize: e.decodedBodySize, phases: p,
-            zero_phases: STRUCTURAL.filter(name => p[name] === 0)};
+            zero_phases: STRUCTURAL.filter(name => p[name] === 0), duration: e.responseEnd - e.startTime};
   }),
 };
 </script>"""
@@ -248,29 +254,36 @@ def _fresh_page(driver: Driver) -> Iterator[Driver]:
 
 
 def _hit(driver: Driver, n: int) -> Dict[str, Any]:
-    """The Resource Timing entry of the ``n``-th fetch of ``/cached.bin``, once the page has it."""
+    """The Resource Timing entry of the ``n``-th fetch of ``/cached.bin`` (the first fetch fills the cache), once the page has it."""
     read = "window.probe.entries(%s)" % json.dumps(CACHED)
     _until(driver, lambda: len(driver.eval(read)) >= n, "the Resource Timing entry of fetch %d of %s" % (n, CACHED))
     return driver.eval(read)[n - 1]
 
 
+def _hits(driver: Driver, first: int) -> List[Dict[str, Any]]:
+    """``CACHE_HITS`` fetches of ``/cached.bin``, one after the other, and the entry of each: the fetches number ``first``, ``first + 1``..."""
+    out: List[Dict[str, Any]] = []
+    for n in range(first, first + CACHE_HITS):
+        _settle(driver, "window.probe.fetchOne(%s)" % json.dumps(CACHED), "fetch %d of %s" % (n, CACHED))
+        out.append(_hit(driver, n))
+    return out
+
+
 def _held(site: _Site, driver: Driver) -> Dict[str, Any]:
-    """(a): in one page, ``estimate()`` and the hit of ``/cached.bin`` before and after 100 responses of 1 MiB, and what the server and the page counted."""
+    """(a): in one page, ``estimate()`` and ``CACHE_HITS`` hits of ``/cached.bin`` before and after 100 responses of 1 MiB, and what the server and the page counted."""
     asked = site.seen("cached.bin")
     driver.goto(site.url("/page-a"))
     before = _settle(driver, "window.probe.estimate()", "storage.estimate() before the bodies")
-    for _ in range(2):
-        _settle(driver, "window.probe.fetchOne(%s)" % json.dumps(CACHED), "the fetch of %s" % CACHED)
-    hit_before = _hit(driver, 2)
+    _settle(driver, "window.probe.fetchOne(%s)" % json.dumps(CACHED), "the first fetch of %s" % CACHED)      # fills the cache: no hit
+    hits_before = _hits(driver, 2)
     requests_before = site.seen("cached.bin") - asked
     served = site.seen("body")
     received = _settle(driver, "window.probe.fetchAll(%s)" % json.dumps(["/body/%d.bin" % i for i in range(BODIES)]), "the fetch of %d bodies of 1 MiB" % BODIES)
     served = site.seen("body") - served
     after = _settle(driver, "window.probe.estimate()", "storage.estimate() after the bodies")
-    _settle(driver, "window.probe.fetchOne(%s)" % json.dumps(CACHED), "the third fetch of %s" % CACHED)
-    hit_after = _hit(driver, 3)
+    hits_after = _hits(driver, 2 + CACHE_HITS)
     return {"estimate": {"before": before, "after": after},
-            "cache_hit": {"before": hit_before, "after": hit_after},
+            "cache_hit": {"before": hits_before, "after": hits_after},
             "cached_requests": {"before": requests_before, "after": site.seen("cached.bin") - asked},
             "bodies": {"asked": BODIES, "served": served, "received": received}}
 
@@ -283,11 +296,14 @@ def _load(site: _Site, driver: Driver, kind: str) -> Dict[str, Any]:
     return driver.eval(LOAD_JS % {"marker": marker})
 
 
-def _statistics(rounds: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """``x`` and ``y`` of the module docstring, with what they come from. A load with no script (it is a problem of the record, named by ``_own_problems``) has no median: nan."""
+def _statistics(rounds: List[Dict[str, Any]], cache_hit: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """``x`` and ``y`` of the module docstring, and the median of the durations of the hits of each stage, with what they come from. A load with no script (it is a problem of the record, named by
+    ``_own_problems``) has no median: nan."""
     load_diffs = [row["big"]["load"] - row["small"]["load"] for row in rounds]
     y_by_round = [statistics.median(row["big"]["durations"]) if row["big"]["durations"] else float("nan") for row in rounds]
-    return {"load_diffs": load_diffs, "x": statistics.median(load_diffs), "y_by_round": y_by_round, "y": statistics.median(y_by_round)}
+    hit_durations = {stage: [hit["duration"] for hit in cache_hit[stage]] for stage in STAGES}
+    return {"load_diffs": load_diffs, "x": statistics.median(load_diffs), "y_by_round": y_by_round, "y": statistics.median(y_by_round),
+            "hit_durations": hit_durations, "hit": {stage: statistics.median(values) for stage, values in hit_durations.items()}}
 
 
 def _measure(site: _Site, driver: Driver) -> Dict[str, Any]:
@@ -303,7 +319,7 @@ def _measure(site: _Site, driver: Driver) -> Dict[str, Any]:
                 row[kind] = _load(site, page, kind)
         rounds.append(row)
     record["rounds"] = rounds
-    record["statistics"] = _statistics(rounds)
+    record["statistics"] = _statistics(rounds, record["cache_hit"])
     return record
 
 
@@ -341,7 +357,10 @@ def _own_problems(record: Dict[str, Any]) -> List[str]:
         out.append("the page asked for %d bodies of 1 MiB: the server saw %d requests and the page received %d bytes (%d expected)" % (BODIES, bodies["served"], bodies["received"], BODIES * MIB))
     for stage, requests in record["cached_requests"].items():
         if requests != 1:
-            out.append("the server saw %d requests for %s %s the bodies, for fetches that the cache must answer after the first" % (requests, CACHED, stage))
+            out.append("the server saw %d requests for %s %s the bodies, for fetches that the cache must answer after the first (it must see ONE for all of them)" % (requests, CACHED, stage))
+    for stage in STAGES:
+        if len(record["cache_hit"][stage]) != CACHE_HITS:
+            out.append("the page read %d cache hits of %s %s the bodies (%d expected)" % (len(record["cache_hit"][stage]), CACHED, stage, CACHE_HITS))
     for number, row in enumerate(record["rounds"]):
         if row["big"]["count"] != BODIES or row["big"]["sizes"] != [MIB]:
             out.append("round %d, LARGE page: %d script entries of encodedBodySize %r (%d of %d expected)" % (number, row["big"]["count"], row["big"]["sizes"], BODIES, MIB))
@@ -357,14 +376,19 @@ def _spread(values: List[float]) -> float:
 def _compare(retail: Dict[str, Any], ours: Dict[str, Any]) -> List[str]:
     """Ours against retail: the readings that must be the same, then the two limits of the time of a load, which are measured in this run from retail's own rounds."""
     out: List[str] = []
-    for stage in ("before", "after"):
+    for stage in STAGES:
         usage_retail, usage_ours = retail["estimate"][stage]["usage"], ours["estimate"][stage]["usage"]
         if usage_ours != usage_retail:
             out.append("storage.estimate().usage %s the bodies: ours %r, retail %r" % (stage, usage_ours, usage_retail))
-        for field in HIT_FIELDS:
-            hit_retail, hit_ours = retail["cache_hit"][stage][field], ours["cache_hit"][stage][field]
-            if hit_ours != hit_retail:
-                out.append("the cache hit of %s %s the bodies reads %s %r on ours and %r on retail" % (CACHED, stage, field, hit_ours, hit_retail))
+        for number, (entry_retail, entry_ours) in enumerate(zip(retail["cache_hit"][stage], ours["cache_hit"][stage]), 1):
+            for field in HIT_FIELDS:
+                if entry_ours[field] != entry_retail[field]:
+                    out.append("hit %d of %s %s the bodies reads %s %r on ours and %r on retail" % (number, CACHED, stage, field, entry_ours[field], entry_retail[field]))
+        hit_retail, hit_ours = retail["statistics"]["hit"][stage], ours["statistics"]["hit"][stage]
+        spread_hit = _spread(retail["statistics"]["hit_durations"][stage])
+        if hit_ours > hit_retail + spread_hit:
+            out.append("the duration (responseEnd - startTime) of a cache hit of %s %s the bodies, the median of %d hits: ours %.3f ms, retail %.3f ms; retail's own hits range over %.3f ms, "
+                       "so ours may be at most %.3f ms" % (CACHED, stage, CACHE_HITS, hit_ours, hit_retail, spread_hit, hit_retail + spread_hit))
     x_retail, x_ours = retail["statistics"]["x"], ours["statistics"]["x"]
     spread_x = _spread(retail["statistics"]["load_diffs"])
     if x_ours > x_retail + spread_x:
