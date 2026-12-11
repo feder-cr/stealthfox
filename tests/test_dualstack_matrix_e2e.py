@@ -121,6 +121,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
         windows = lab.WindowsLab()
         stack.callback(lambda: lab.WindowsLab.teardown(windows.nrpt_rule))
         windows.build()
+        description["windows"] = windows.state()
         server_prefix, server_ns = [], lab.LABEL_ON_WINDOWS
         prefix_of = lambda label: []      # noqa: E731
         home = lab.client(lab.DUAL_STACK)
