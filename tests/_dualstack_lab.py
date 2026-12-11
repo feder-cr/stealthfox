@@ -41,11 +41,12 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from _ports import process_name, who_holds
 from _waits import wait_until
 
 HERE = Path(__file__).resolve().parent
@@ -880,6 +881,171 @@ def windows_addresses() -> List[Tuple[str, int]]:
     return list(dict.fromkeys(out))
 
 
+#: The command that lists the request queues of the kernel's HTTP service (http.sys) with their process ids and registered URLs.
+NETSH_REQUEST_QUEUES = ["netsh", "http", "show", "servicestate", "view=requestq", "verbose=yes"]
+#: The processes that are never stopped as a holder: 0 (idle) and 4 (System, the kernel itself: its HTTP service is what holds the registration for the process that made it).
+UNSTOPPABLE_PIDS = (0, 4)
+#: The runner's own agents (image names without .exe), which run the job and are never stopped as a holder.
+RUNNER_AGENTS = ("Runner.Listener", "Runner.Worker", "hosted-compute-agent", "provisioner")
+#: The IIS services that register ``HTTP://*:80/`` for a pool with no worker process (the request queue lists no process id: nothing but the service that made the registration holds it), in the order they are
+#: stopped: the site service first, the one it depends on after it.
+WEB_SERVICES = ("W3SVC", "WAS")
+#: How long a service is given to reach ``Stopped`` (the limit of the wait on its state, never a fixed pause).
+SERVICE_STOP_SECONDS = 60.0
+#: The variable that names the folder of the report of a part (``_dualstack_matrix.REPORT_VARIABLE``): the netsh text read by ``_free_http_port`` is written there when it is set.
+REPORT_DIR_VARIABLE = "DUALSTACK_REPORT_DIR"
+_URL_PORT = re.compile(r"^[a-z]+://(?:\[[^\]]*\]|[^:/]*):(\d+)(?:/|$)", re.IGNORECASE)
+_QUEUE_NAME = re.compile(r"request queue name:", re.IGNORECASE)
+_QUEUE_NAME_VALUE = re.compile(r"request queue name:[ \t]*(.*?)(?=\s+(?:Properties|Version|State|Registered URLs|Process IDs|Number of [a-z ]+):|$)", re.IGNORECASE | re.MULTILINE)
+_PROCESS_IDS = re.compile(r"process ids\s*:((?:\s+\d+(?=\s|$))*)", re.IGNORECASE)
+_REGISTERED_URLS = re.compile(r"registered urls\s*:((?:\s+[a-z][a-z0-9+.-]*://\S+)*)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class RequestQueue:
+    """One request queue of http.sys as ``netsh http show servicestate view=requestq`` lists it: its name, the processes attached to it, the URLs registered on it and the text of its block as netsh
+    printed it."""
+
+    name: str
+    pids: Tuple[int, ...]
+    urls: Tuple[str, ...]
+    raw: str = field(default="", compare=False)
+
+    def raw_lines_without_urls_off(self, port: int) -> List[str]:
+        """The lines of the block as netsh printed them (stripped), without the registered URLs of another port: the format as it is, and no URL that is not the holder's."""
+        out = []
+        for part in self.raw.splitlines():
+            part = part.strip()
+            match = _URL_PORT.match(part)
+            if part and (match is None or int(match.group(1)) == port):
+                out.append(part)
+        return out
+
+    def urls_on(self, port: int) -> Tuple[str, ...]:
+        """The registered URLs whose port is ``port`` (``HTTP://+:80/``, ``HTTP://*:80/x``, ``HTTP://host:80/``; not 8080)."""
+        found = []
+        for url in self.urls:
+            match = _URL_PORT.match(url)
+            if match is not None and int(match.group(1)) == port:
+                found.append(url)
+        return tuple(found)
+
+
+def parse_request_queues(text: str) -> List[RequestQueue]:
+    """The request queues in the text of ``netsh http show servicestate view=requestq verbose=yes``, read by their labels and not by their lines (so the text as netsh prints it, one item to a line, and
+    the same text with its lines joined by spaces, as the refusal of a run printed it, read the same): each queue starts at a ``Request queue name:`` label and goes to the next one; the integers after
+    ``Process IDs:`` and the ``scheme://...`` words after ``Registered URLs:`` of the block belong to it; the block is kept as netsh printed it (its blank lines dropped)."""
+    begins: List[int] = []
+    for match in _QUEUE_NAME.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        begins.append(line_start if not text[line_start:match.start()].strip() else match.start())
+    queues: List[RequestQueue] = []
+    for index, begin in enumerate(begins):
+        block = text[begin:begins[index + 1] if index + 1 < len(begins) else len(text)]
+        name = _QUEUE_NAME_VALUE.search(block)
+        pids = [int(word) for found in _PROCESS_IDS.finditer(block) for word in found.group(1).split()]
+        urls = [word for found in _REGISTERED_URLS.finditer(block) for word in found.group(1).split()]
+        queues.append(RequestQueue(name.group(1).strip() if name else "", tuple(pids), tuple(urls), "\n".join(line.rstrip() for line in block.splitlines() if line.strip())))
+    return queues
+
+
+def queues_holding(queues: Sequence[RequestQueue], port: int) -> List[RequestQueue]:
+    """The queues with a registered URL on ``port``: the registrations that make http.sys listen on the wildcard of that port, which a bind to one address of it is refused for (WinError 10013)."""
+    return [queue_ for queue_ in queues if queue_.urls_on(port)]
+
+
+def netsh_request_queues() -> str:
+    """The text netsh prints for the request queues of http.sys (empty when netsh says nothing)."""
+    return run(NETSH_REQUEST_QUEUES, check=False, timeout=60).stdout
+
+
+def services_of_pid(pid: int) -> List[str]:
+    """The names of the Windows services hosted by process ``pid`` (Win32_Service ProcessId): empty when it is not a service."""
+    out = powershell("Get-CimInstance -ClassName Win32_Service -Filter 'ProcessId = %d' | ForEach-Object { $_.Name }" % pid, check=False).stdout
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def stop_service(name: str) -> None:
+    """Stops service ``name`` (and the services that depend on it); returns when it is stopped (``Stop-Service`` waits for it)."""
+    powershell("Stop-Service -Name '%s' -Force" % name)
+
+
+def stop_service_and_wait(name: str, seconds: float = SERVICE_STOP_SECONDS) -> str:
+    """Stops service ``name`` (the services that depend on it first) and waits for its STATE: ``WaitForStatus('Stopped', <limit>)``, never a fixed pause. Returns ``"not installed"`` for a service the
+    machine does not have, ``"stopped"`` for one that is stopped (it was, or it is now); a service that is not ``Stopped`` when the limit ends (or that refused to stop) is a ``LabError`` with the state
+    read last."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise LabError("the name of a service to stop is a plain name, not %r" % name)
+    script = (
+        "$limit = [TimeSpan]::FromSeconds(%d); $note = ''; "
+        "$service = Get-Service -Name '%s' -ErrorAction SilentlyContinue; "
+        "if ($null -eq $service) { 'not installed' } else { "
+        "foreach ($target in (@($service.DependentServices | Where-Object { $_.Status -ne 'Stopped' }) + @($service))) { "
+        "if ($target.Status -ne 'Stopped') { "
+        "try { $target.Stop() } catch { $note = ' (stop of ' + $target.Name + ': ' + $_.Exception.Message + ')' }; "
+        "try { $target.WaitForStatus('Stopped', $limit) } catch [System.ServiceProcess.TimeoutException] { }; "
+        "$target.Refresh() } }; "
+        "$service.Refresh(); [string]$service.Status + $note }" % (int(seconds), name))
+    answer = powershell(script, timeout=seconds * 3 + 60).stdout.strip().splitlines()
+    state = answer[-1].strip() if answer else ""
+    if state == "not installed":
+        return state
+    if state == "Stopped":
+        return "stopped"
+    raise LabError("service %s is not Stopped %.0f s after it was asked to stop: the state read last is %r (tests/_dualstack_lab.py, stop_service_and_wait)" % (name, seconds, state or "nothing"))
+
+
+def ancestor_pids() -> set:
+    """The pid of this process and of every ancestor of it (the whole parent chain, read with psutil)."""
+    import psutil
+
+    found = {os.getpid()}
+    try:
+        found.update(parent.pid for parent in psutil.Process().parents())
+    except psutil.Error:
+        found.add(os.getppid())
+    return found
+
+
+def is_runner_agent(pid: int) -> bool:
+    """True when the image of process ``pid`` is one of ``RUNNER_AGENTS``."""
+    name = process_name(str(pid)).lower()
+    return name.removesuffix(".exe") in {agent.lower() for agent in RUNNER_AGENTS}
+
+
+def stop_process(pid: int) -> None:
+    """Stops process ``pid`` and returns when it has ended."""
+    powershell("Stop-Process -Id %d -Force; Wait-Process -Id %d -ErrorAction SilentlyContinue" % (pid, pid))
+
+
+def http_port_target() -> Tuple[List[str], int]:
+    """``(the addresses, the port)`` of the portal server (``_dualstack_services`` plan): the one service of the lab whose port is below 1024 and fixed, which http.sys can hold."""
+    try:
+        import _dualstack_services as services
+
+        plan = services.default_plan()
+        return list(plan.portal), plan.portal_port
+    except (ImportError, AttributeError, ValueError, RuntimeError) as failure:
+        raise LabError("the address and the port of the portal server: %s: %s" % (type(failure).__name__, failure)) from failure
+
+
+def port_refusals(addresses: Sequence[str], port: int) -> List[str]:
+    """``address: refusal`` for each address a TCP socket cannot be bound to at ``port`` (the sockets are closed at once); empty when the port is free on all of them."""
+    out: List[str] = []
+    for address in addresses:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind((address, port))
+        except OSError as failure:
+            out.append("%s: %s" % (address, failure))
+        finally:
+            sock.close()
+    return out
+
+
 class WindowsLab:
     """One KM-TEST loopback adapter with the lab's addresses, and a name-resolution policy rule for the zone. ``online`` (optional) is the probe's check that the runner is still on the
     network, returning ``(reachable, detail)``; ``checks`` is the record of it after each step (empty without one)."""
@@ -889,6 +1055,10 @@ class WindowsLab:
         self.checks: List[Dict[str, Any]] = []
         self.nrpt_rule: Optional[str] = None
         self.adapter_made = False
+        #: Each holder of the portal's port the lab stopped (``_free_http_port``): the record of it, in ``state()``.
+        self.freed: List[str] = []
+        #: Each holder the lab would not stop (a process that runs the job, a system process) and why: named in the refusal.
+        self.kept: List[str] = []
 
     def check_online(self, after: str) -> None:
         if self.online is None:
@@ -919,8 +1089,74 @@ class WindowsLab:
         self.check_online("the adapter was made")
         self._addresses()
         self.check_online("the addresses were added")
+        self._free_http_port()
+        self.check_online("the port of the portal server was freed")
         self._nrpt()
         self.check_online("the name-resolution rule was added")
+
+    def _save_netsh(self, when: str, text: str) -> None:
+        """The text of netsh as it was printed, ``netsh-requestq-<when>.txt`` in the folder of the report of the part (``DUALSTACK_REPORT_DIR``, uploaded with it); nothing is written when the variable is not
+        set, and a folder that cannot be written is said on stderr and does not stop the build."""
+        folder = os.environ.get(REPORT_DIR_VARIABLE)
+        if not folder:
+            return
+        try:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            with open(Path(folder) / ("netsh-requestq-%s.txt" % when), "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        except OSError as failure:
+            print("the lab could not save the netsh text (%s) in %s: %s" % (when, folder, failure), file=sys.stderr, flush=True)
+
+    def _free_http_port(self) -> None:
+        """The port of the portal server (80) must be bindable on the lab's addresses before the services bind it. On a runner the kernel's HTTP service (http.sys) can hold a URL registration on
+        port 80 for some process (IIS, a service of the image): its sockets show as the System process listening on the wildcard, and a bind to one address is refused (WinError 10013). The
+        request queues with a URL on that port are read from netsh. A queue with processes attached is stopped through the service that hosts each process (the process, when it is no service); a queue
+        with NO process attached (an IIS pool with no worker: ``DefaultAppPool`` on ``HTTP://*:80/``) is held by the web services themselves, and W3SVC then WAS are stopped, each waited for by its state.
+        Then netsh is read again and must show no URL on the port, else the lab stops (``LabError``) with the whole text of netsh; then a bind must work. A process that runs the job (this one, any
+        ancestor of it, a runner agent) or the System process is never stopped; a shared svchost is stopped through its services, because the registration belongs to the process. The text of netsh,
+        before and after, is saved in the folder of the report."""
+        addresses, port = http_port_target()
+        own = ancestor_pids()
+        before = netsh_request_queues()
+        self._save_netsh("before", before)
+        for queue_ in queues_holding(parse_request_queues(before), port):
+            urls = ", ".join(queue_.urls_on(port))
+            if not queue_.pids:
+                for name in WEB_SERVICES:
+                    state = stop_service_and_wait(name)
+                    self.freed.append("service %s %s (request queue %s, %s, no process attached)" % (name, state, queue_.name, urls))
+                continue
+            for pid in queue_.pids:
+                if pid in UNSTOPPABLE_PIDS or pid in own or is_runner_agent(pid):
+                    why = "the System process" if pid in UNSTOPPABLE_PIDS else "an ancestor of the lab process" if pid in own else "a runner agent"
+                    self.kept.append("process %d %s (request queue %s, %s) is %s and is not stopped" % (pid, process_name(str(pid)), queue_.name, urls, why))
+                    continue
+                services = services_of_pid(pid)
+                for name in services:
+                    stop_service(name)
+                    self.freed.append("service %s (pid %d, request queue %s, %s)" % (name, pid, queue_.name, urls))
+                if not services:
+                    stop_process(pid)
+                    self.freed.append("process %d (request queue %s, %s)" % (pid, queue_.name, urls))
+        for line in self.freed:
+            print("the lab stopped the holder of port %d: %s" % (port, line), file=sys.stderr, flush=True)
+        after = netsh_request_queues()
+        self._save_netsh("after", after)
+        left = queues_holding(parse_request_queues(after), port)
+        if left:
+            raise LabError(
+                "the lab was not built, no finding about ours: http.sys still has a URL registered on port %d after the holders were stopped (tests/_dualstack_lab.py, WindowsLab._free_http_port); "
+                "queues left: %s; stopped before: %s; not stopped: %s; the text of `%s` read again, as netsh printed it:\n%s"
+                % (port, ", ".join("%s: %s" % (q.name, ", ".join(q.urls_on(port))) for q in left), "; ".join(self.freed) or "nothing", "; ".join(self.kept) or "nothing", " ".join(NETSH_REQUEST_QUEUES), after))
+        refused = port_refusals(addresses, port)
+        if refused:
+            raise LabError(
+                "the lab was not built, no finding about ours: port %d cannot be bound on %s: %s (tests/_dualstack_lab.py, WindowsLab._free_http_port); stopped before: %s; "
+                "not stopped: %s; http.sys request queues with a URL on port %d: none; sockets%s; "
+                "to fix: stop the program or the service that holds port %d on the runner (netsh http show servicestate view=requestq verbose=yes names the process of each registration; "
+                "the System process listening on the wildcard is http.sys itself); "
+                "the rule: the lab owns port %d on its own addresses, because the portal host of the connectivity check is asked there, so the holder is stopped, never the portal moved to another port"
+                % (port, ", ".join(addresses), "; ".join(refused), "; ".join(self.freed) or "nothing", "; ".join(self.kept) or "nothing", port, who_holds(port), port, port))
 
     def _wait_for_adapter(self, seconds: float = 120.0) -> None:
         script = ("$a = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '%s*' } | Select-Object -First 1; "
@@ -978,7 +1214,7 @@ class WindowsLab:
         return out
 
     def state(self) -> Dict[str, Any]:
-        return {"nrpt_rule": self.nrpt_rule, "adapter_made": self.adapter_made}
+        return {"nrpt_rule": self.nrpt_rule, "adapter_made": self.adapter_made, "freed": list(self.freed), "kept": list(self.kept)}
 
     @classmethod
     def teardown(cls, nrpt_rule: Optional[str] = None) -> None:

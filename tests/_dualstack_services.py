@@ -21,7 +21,8 @@ exit of the core.
   ``hint`` site): the HTTPS record of ``h3hint.test`` carries no port, and a record with no port means 443.
 * THE DoH (:class:`LabDoh`): RFC 8484 over h2 (POST and GET) with a certificate for the name of the provider the tests declare (``_doh_servers.DOH_PROVIDER_PREFS``) and its address of
   bootstrap; it answers from the zone of the lab (A, AAAA, HTTPS) and records the name, the type and the family of the client of each query.
-* THE STUN (:class:`StunServer`): Binding requests (RFC 5389) over UDP on IPv4 and IPv6, ``XOR-MAPPED-ADDRESS`` = the address the request really came from; the record holds the family. It also
+* THE STUN (:class:`StunServer`): Binding requests (RFC 5389) over UDP on IPv4 and IPv6, ``XOR-MAPPED-ADDRESS`` = the address the request really came from; the record holds the family, ``via`` (``name``, ``lit4`` or ``lit6``: the ICE server of the page the socket stands for; ``stun.test`` has addresses of its own,
+  ``STUN_NAME4`` and ``STUN_NAME6``, at the port of ``STUN4`` and ``STUN6``), ``port`` (the source port of the request) and ``mapped`` (the class of the address reported back, never the address). It also
   listens at the addresses and ports of the servers of the UDP measurement of the core (``_udp_exit.DEFAULT_STUN_SERVERS``, read when the services start, never written here: a literal is an
   address to hold, a name needs its line in ``STUN_DNS_FAMILIES`` like an echo host does).
 * THE CONNECTIVITY SERVICE OF FIREFOX (``zone_records``, :class:`PortalServer`): Firefox's NetworkConnectivityService asks, once the browser has started, the A and AAAA of ``example.org``, the HTTPS record of
@@ -84,6 +85,12 @@ HTTPS_PORT = 443
 #: Where the echoes and the STUN listen: documentation addresses (RFC 5737, RFC 3849) of the lab's own range, far from those of the sites, the DNS and the clients of ``_dualstack_lab``.
 STUN4 = lab.v4(198, 51, 100, 131)
 STUN6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x131)
+#: Where the NAME of the STUN (``stun.test``) leads: addresses of its own, apart from the literals above, so that the server a candidate came from is told by the address the request reached (``StunServer``'s ``via``):
+#: a page that gives the ICE server by name, by the IPv4 literal and by the IPv6 literal gets three servers the lab tells apart. The same port as ``STUN4`` and ``STUN6``.
+STUN_NAME4 = lab.v4(198, 51, 100, 132)
+STUN_NAME6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x132)
+#: The kinds of ICE server a request reaches, the words of ``_dualstack_cells.STUN_KINDS`` (the ``via`` of a record of the STUN).
+VIA_NAME, VIA_LIT4, VIA_LIT6 = "name", "lit4", "lit6"
 ECHO4 = lab.v4(198, 51, 100, 77)
 ECHO6 = lab.v6(0x2001, 0xDB8, 0x651, 0, 0, 0, 0, 0x77)
 #: The names Firefox's connectivity service asks (``network.connectivity-service.*`` in modules/libpref/init/all.js:3261-3266, ``NetworkConnectivityService::RecheckDNS`` for ``ipv4only.arpa``), each answered by the zone:
@@ -262,7 +269,7 @@ def default_plan(core: Any = None) -> Plan:
     measured: List[Tuple[str, int]] = [(address, port) for _f, address, port in stun_literals]
     for families, port in names.values():
         measured += [(address, port) for family, address in ((4, STUN4), (6, STUN6)) if family in families]
-    return Plan(site=(lab.SITE4, lab.SITE6), site_port=0, hint_port=HTTPS_PORT, stun=(STUN4, STUN6), stun_port=0, doh=(DOH_BOOTSTRAP,), doh_port=DOH_PORT,
+    return Plan(site=(lab.SITE4, lab.SITE6), site_port=0, hint_port=HTTPS_PORT, stun=(STUN4, STUN6, STUN_NAME4, STUN_NAME6), stun_port=0, doh=(DOH_BOOTSTRAP,), doh_port=DOH_PORT,
                 echo=(ECHO4, ECHO6) + tuple(a for _f, a in literals), echo_port=HTTPS_PORT, core_stun=tuple(dict.fromkeys(measured)),
                 portal=(PORTAL4, PORTAL6), portal_port=HTTP_PORT)
 
@@ -321,15 +328,28 @@ def connectivity_zone() -> Dict[str, Dict[str, List[str]]]:
     }
 
 
+def page_zone_records() -> Dict[str, Dict[str, List[str]]]:
+    """The names of the sites a page of the matrix is loaded from, besides those of ``lab.ZONE_RECORDS``: pre.test (A, AAAA: the name of the site that only a preconnect names) and h3hint.test (A, AAAA and the HTTPS record
+    that says h3 and h2 with the hints of the site). Nothing here depends on the core: ``https_record_hosts`` reads which of the sites carry an HTTPS record from this table."""
+    return {
+        PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
+        HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
+    }
+
+
+def https_record_hosts() -> frozenset:
+    """The names of the sites of a page whose zone has an HTTPS record (``lab.ZONE_RECORDS`` and ``page_zone_records``): the zone the lab's DNS answers from is the one source of which destinations carry one."""
+    return frozenset(host for host, records in {**lab.ZONE_RECORDS, **page_zone_records()}.items() if records.get("HTTPS"))
+
+
 def zone_records(core: Any = None) -> Dict[str, Dict[str, List[str]]]:
-    """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), pre.test (A, AAAA: the name of the site that only a preconnect names), the DoH
+    """The names of the services, for ``_dualstack_dns.build_zone``: stun.test (A, AAAA: its own addresses, ``STUN_NAME4`` and ``STUN_NAME6``, not those of the literals), h3hint.test (A, AAAA and the HTTPS record that says h3 and h2 with the hints of the site), pre.test (A, AAAA: the name of the site that only a preconnect names), the DoH
     provider of the tests (A: its address of bootstrap), the echo hosts of the core, each with the families ``ECHO_DNS_FAMILIES`` says, and the names among the STUN servers of its UDP measurement
     (``STUN_DNS_FAMILIES``), which are answered with the STUN addresses of the lab. Also the four names of the connectivity service of Firefox, answered as the internet answers them: example.org (A, AAAA), cloudflare-dns.com (A,
     AAAA and an HTTPS record with h3 and h2), firefox-portal-detection.com (A, AAAA: the portal server) and ipv4only.arpa (the two A records of RFC 7050 and no AAAA: no NAT64)."""
     zone: Dict[str, Dict[str, List[str]]] = {
-        STUN_HOST: {"A": [STUN4], "AAAA": [STUN6]},
-        PRE_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6]},
-        HINT_HOST: {"A": [lab.SITE4], "AAAA": [lab.SITE6], "HTTPS": ["1 . alpn=h3,h2 ipv4hint=%s ipv6hint=%s" % (lab.SITE4, lab.SITE6)]},
+        STUN_HOST: {"A": [STUN_NAME4], "AAAA": [STUN_NAME6]},
+        **page_zone_records(),
         DOH_HOST: {"A": [DOH_BOOTSTRAP]},
         **connectivity_zone(),
     }
@@ -936,13 +956,32 @@ def binding_response(request: bytes, source: Tuple[str, int], exit_address: Opti
     return BINDING_RESPONSE + struct.pack("!H", len(attribute)) + _MAGIC + transaction + attribute
 
 
+def via_of(address: str) -> str:
+    """The kind of ICE server a request reached by its destination ``address``: ``name`` for the addresses ``stun.test`` leads to, ``lit6`` for any other IPv6 address and ``lit4`` for any other IPv4 one."""
+    parsed = ipaddress.ip_address(_unmapped(address))
+    if parsed in (ipaddress.ip_address(STUN_NAME4), ipaddress.ip_address(STUN_NAME6)):
+        return VIA_NAME
+    return VIA_LIT6 if parsed.version == 6 else VIA_LIT4
+
+
+def _classifier() -> Callable[[str], str]:
+    """The class of an address as the cells give it to the address of a candidate (``_dualstack_cells.address_class``): the one classification, read when the server is made (a lazy import: the cells import this module)."""
+    import _dualstack_cells as cells
+
+    return cells.address_class
+
+
 class StunServer:
-    """A STUN server on UDP sockets (one thread each): answers every Binding request with the address it came from (the declared exit of its family when ``exits`` is given) and records the family. ``stop`` wakes each thread with a datagram of its own
+    """A STUN server on UDP sockets (one thread each): answers every Binding request with the address it came from (the declared exit of its family when ``exits`` is given) and records the family, ``via`` (the kind
+    of ICE server of the socket the request reached, ``via_of``), ``port`` (the source port of the request, the port the answer reports back) and ``mapped`` (the class, as ``_dualstack_cells.address_class`` gives it, of the
+    address the answer reports back: never the address). ``stop`` wakes each thread with a datagram of its own
     (closing a socket does not wake a ``recvfrom`` in another thread on Linux), joins it and closes the socket."""
 
     def __init__(self, sockets: Sequence[socket.socket], record: Callable[[Dict[str, Any]], None], exits: Optional[Dict[int, str]] = None) -> None:
         self._sockets, self._record, self._exits = list(sockets), record, exits
         self.port: int = self._sockets[0].getsockname()[1]
+        self._classify = _classifier()
+        self._via = {id(s): via_of(s.getsockname()[0]) for s in self._sockets}
         self._closing = threading.Event()
         self._threads = [threading.Thread(target=self._serve, args=(s,), name="dsrv-stun-%d" % i, daemon=True) for i, s in enumerate(self._sockets)]
 
@@ -960,10 +999,11 @@ class StunServer:
                 return
             if self._closing.is_set():
                 return
-            response = binding_response(data, (peer[0], peer[1]), reported_address(peer[0], self._exits))
+            reported = reported_address(peer[0], self._exits)
+            response = binding_response(data, (peer[0], peer[1]), reported)
             if response is None:
                 continue
-            self._record({"service": "stun", "family": family_of(peer[0]), "client": lab.client_of_source(peer[0])})
+            self._record({"service": "stun", "family": family_of(peer[0]), "client": lab.client_of_source(peer[0]), "via": self._via[id(sock)], "port": peer[1], "mapped": self._classify(reported)})
             try:
                 sock.sendto(response, peer)
             except OSError:

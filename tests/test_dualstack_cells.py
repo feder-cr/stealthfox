@@ -577,7 +577,7 @@ def test_a_launch_of_ours_that_fails_is_a_record_and_not_an_exception(monkeypatc
     assert record["prefs_that_differ"] == {"a.b": True, HTTP3_PREF: False} and record["road"] == {"kind": "socks5", "host": "px.test", "port": 7}
 
 
-def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of_the_case(monkeypatch):
+def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of_the_case(monkeypatch, tmp_path):
     import invisible_playwright
 
     seen: Dict[str, Any] = {}
@@ -591,19 +591,27 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
             seen["page_options"] = options
             return Page(options)
 
+    class Context:
+        """What a persistent launch gives back (the case has a CA to trust): its default context, and the browser that owns it."""
+        browser = Browser()
+
     class Recording:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             seen["args"], seen["kwargs"] = args, kwargs
 
-        def __enter__(self) -> Browser:
+        def __enter__(self) -> Any:
             seen["environment"] = {k: os.environ.get(k) for k in ("REQUESTS_CA_BUNDLE", "STEALTHFOX_GEOIP_MMDB", "STEALTHFOX_WEBRTC_NETWORK")}
-            return Browser()
+            return Context()
+
+        def _patch_new_context_defaults(self, browser: Any) -> None:
+            seen["patched"] = browser
 
         def __exit__(self, *exc: Any) -> None:
             seen["closed"] = True
 
     monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Recording)
     monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: seen.setdefault("measured", True))
+    monkeypatch.setattr(cells, "trusting_profile", lambda stack, case: tmp_path)       # the profile of the case is the subject of the tests of the trust model
     case = parsed(road={"kind": "http", "host": "px.test", "port": 8, "user": "u", "password": "p"}, prefs={"a.b": 1}, ca_bundle="ca.pem", geoip_mmdb="geo.mmdb", declaration="v4=a;v6=0;p6=",
                   webrtc={"permission": True, "stun": [], "stun_port": None}, seed=7)
     record = cells.new_record("ours", "unit")
@@ -796,6 +804,162 @@ def test_the_retail_output_says_when_it_trusts_the_ca_of_the_lab(monkeypatch):
     cells.run_side("retail", parsed("retail"), without)
     assert without["tls"] == "acceptInsecureCerts" and made["trusted_ca"] is None
     assert cells.new_record("ours", "unit")["tls"] == "ignore_https_errors"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- ours trusts the CA of the lab as the retail browser does: in its profile
+
+def trusting_fakes(monkeypatch, tmp_path, seen: Dict[str, Any], write_databases: bool = True) -> None:
+    """A fake retail session that writes the databases of its profile the way the import of a root does (each root is appended to ``cert9.db``), a fake wrapper that reads the profile it is given when it starts (the
+    stack removes the directory afterwards), and the retail executable."""
+    import invisible_playwright
+
+    class Page:
+        def __init__(self, owner: str) -> None:
+            self.owner = owner
+
+    class Browser:
+        def new_page(self, **options: Any) -> Page:
+            seen["page"] = ("browser.new_page", options)
+            return Page("browser")
+
+        def new_context(self, **options: Any) -> Any:
+            seen["context"] = options
+            return type("Ctx", (), {"new_page": lambda self_: Page("context"), "close": lambda self_: None})()
+
+    class Context:
+        browser = Browser()
+
+        def new_page(self, **options: Any) -> Page:
+            seen["page"] = ("context.new_page", options)
+            return Page("default context")
+
+    class Retail(cells.CellRetailSession):
+        def __enter__(self) -> "Retail":
+            self._profile = str(tmp_path / "retail-profile")
+            Path(self._profile).mkdir()
+            seen["retail_started_with"] = (self.executable, self.trusted_ca, dict(self.prefs), dict(self.capabilities))
+            if write_databases:
+                Path(self._profile, "cert9.db").write_bytes(b"roots:")
+                Path(self._profile, "key4.db").write_bytes(b"keys")
+                Path(self._profile, "pkcs11.txt").write_text("configdir='sql:%s'" % self._profile)
+            if self.trusted_ca:
+                self.trust_roots(self.trusted_ca)
+            return self
+
+        def call(self, context: str, command: str, params: Dict[str, Any]) -> Any:
+            assert (context, command, params["script"]) == ("chrome", "WebDriver:ExecuteScript", cells.TRUST_ROOT_JS)
+            if Path(self._profile, "cert9.db").exists():
+                with open(Path(self._profile, "cert9.db"), "ab") as database:
+                    database.write(params["args"][0].encode("ascii") + b";")
+            return {"value": "{}"}
+
+        def __exit__(self, *exc: Any) -> None:
+            seen["retail_closed"] = True
+
+    class Ours:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen["args"], seen["kwargs"] = args, kwargs
+
+        def __enter__(self) -> Any:
+            seen["retail_closed_at_launch"] = seen.get("retail_closed", False)
+            profile = seen["kwargs"].get("profile_dir")
+            if profile is not None:
+                seen["profile_files"] = sorted(path.name for path in Path(profile).iterdir())
+                seen["cert9"] = Path(profile, "cert9.db").read_bytes()
+                seen["profile"] = Path(profile)
+            return Context() if profile is not None else Browser()
+
+        def _patch_new_context_defaults(self, browser: Any) -> None:
+            seen["patched"] = browser
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(invisible_playwright, "InvisiblePlaywright", Ours)
+    monkeypatch.setattr(cells, "CellRetailSession", Retail)
+    monkeypatch.setattr(cells.retail, "retail_executable", lambda: "firefox")
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened, case, record: seen.setdefault("opened", opened))
+
+
+def test_ours_starts_on_a_profile_whose_database_of_roots_the_retail_function_prepared(monkeypatch, tmp_path):
+    """RED on the code that gives ours no profile: ``ignore_https_errors`` is the context's, and the browser's own requests (the DoH ones, of the default context) fail with SEC_ERROR_UNKNOWN_ISSUER where retail's trust the CA."""
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text(pem_of("QUJD", "REVG"), encoding="ascii")
+    seen: Dict[str, Any] = {}
+    trusting_fakes(monkeypatch, tmp_path, seen)
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", parsed(ca_bundle=str(bundle), seed=7), record)
+    assert record["launch"] == {"ok": True, "error": None}, record["launch"]
+    assert "retail_started_with" in seen, "ours was started with no retail browser to prepare a profile that trusts the CA of the case (it has no profile_dir: %s)" % seen["kwargs"].get("profile_dir")
+    assert seen["retail_started_with"][:2] == ("firefox", str(bundle)), "the model is made by the retail executable, from the bundle of the case"
+    assert seen["cert9"] == b"roots:QUJD;REVG;", "the database ours starts with holds each root the retail function imported, in order"
+    assert seen["profile_files"] == ["cert9.db", "key4.db"], "the databases and nothing else (pkcs11.txt names the directory of the profile it was made in)"
+    assert seen["retail_closed_at_launch"] is True, "the retail browser that made the model is closed before ours starts"
+    assert seen["args"] == (7,), "the seed of the case is the seed of ours: the profile has no record of another"
+    assert not seen["profile"].exists(), "the directory of the session is removed when the session ends"
+    assert record["tls"] == cells.TLS_OURS_CA == "ignore_https_errors+trusted_ca"
+
+
+def test_the_pages_of_ours_stay_in_new_contexts_of_the_browser_that_owns_the_profile(monkeypatch, tmp_path):
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text(pem_of("QUJD"), encoding="ascii")
+    seen: Dict[str, Any] = {}
+    trusting_fakes(monkeypatch, tmp_path, seen)
+    cells.run_side("ours", parsed(ca_bundle=str(bundle)), cells.new_record("ours", "unit"))
+    opened = seen["opened"]
+    assert seen["page"] == ("browser.new_page", {"ignore_https_errors": True}), "a context of its own, not the page of the persistent default context"
+    assert seen["patched"] is not None, "the contexts made from the persistent launch get the defaults of the profile, as those of a launch that is not persistent"
+    opened.new_tab({"kind": "http", "host": "px.test", "port": 8})
+    assert seen["context"] == {"ignore_https_errors": True, "proxy": {"server": "http://px.test:8"}}
+
+
+def test_a_case_with_no_ca_prepares_no_profile_and_ours_starts_as_before(monkeypatch, tmp_path):
+    seen: Dict[str, Any] = {}
+    trusting_fakes(monkeypatch, tmp_path, seen)
+
+    class NoRetail(cells.CellRetailSession):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("a retail browser was started to prepare a profile for a case that has no CA")
+
+    monkeypatch.setattr(cells, "CellRetailSession", NoRetail)
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", parsed(), record)
+    assert seen["kwargs"].get("profile_dir") is None and "patched" not in seen
+    assert seen["page"] == ("browser.new_page", {"ignore_https_errors": True}) and record["tls"] == cells.TLS_OURS == "ignore_https_errors"
+
+
+def test_a_model_the_retail_browser_did_not_write_is_a_failed_launch_with_the_words(monkeypatch, tmp_path):
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text(pem_of("QUJD"), encoding="ascii")
+    seen: Dict[str, Any] = {}
+    trusting_fakes(monkeypatch, tmp_path, seen, write_databases=False)
+    record = cells.new_record("ours", "unit")
+    cells.run_side("ours", parsed(ca_bundle=str(bundle)), record)
+    assert record["launch"]["ok"] is False and record["launch"]["error"]["class"] == "RuntimeError" and "cert9.db" in record["launch"]["error"]["message"]
+    assert "kwargs" not in seen and record["visits"] == [], "ours was not started on a profile with no roots"
+
+
+def test_the_model_is_copied_into_a_new_directory_for_each_session(tmp_path):
+    model = tmp_path / "model"
+    model.mkdir()
+    for name in cells.TRUST_DATABASE_FILES:
+        (model / name).write_bytes(name.encode())
+    (model / "pkcs11.txt").write_text("not copied")
+    one, two = cells.copy_trust_model(model, tmp_path / "one"), cells.copy_trust_model(model, tmp_path / "two")
+    assert sorted(p.name for p in one.iterdir()) == sorted(cells.TRUST_DATABASE_FILES) == sorted(p.name for p in two.iterdir())
+    (one / "cert9.db").write_bytes(b"changed by the first session")
+    assert (two / "cert9.db").read_bytes() == b"cert9.db" and (model / "cert9.db").read_bytes() == b"cert9.db"
+
+
+def test_the_remote_side_is_left_as_it_is(monkeypatch):
+    """``launch_server`` serves no persistent profile (remote.py: ``launchPersistentContext`` and ``profile_dir`` are not served): its record keeps saying ``ignore_https_errors``, and no model is prepared for it."""
+    opened: List[Any] = []
+    monkeypatch.setitem(cells.OPENERS, "ours-remote", lambda stack, case: opened.append(case["ca_bundle"]) or cells.Opened(object()))
+    monkeypatch.setattr(cells, "measure_tabs", lambda opened_, case, record: None)
+    monkeypatch.setattr(cells, "CellRetailSession", None)
+    remote = cells.new_record("ours-remote", "unit")
+    cells.run_side("ours-remote", parsed("ours-remote", ca_bundle="ca.pem"), remote)
+    assert opened == ["ca.pem"] and remote["tls"] == cells.TLS_OURS
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the matrix keeps the raw records and one trust file for the whole lab
@@ -1104,3 +1268,77 @@ def test_ours_is_launched_without_the_two_prefs(monkeypatch):
 
 def test_a_pref_of_the_case_wins_over_the_restored_one():
     assert cells.side_prefs("retail", parsed("retail", prefs={CONNECTIVITY_PREF: False}))[CONNECTIVITY_PREF] is False
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the Firefox log of the selected runs (diagnosis)
+
+def test_the_selected_runs_of_the_firefox_log_are_four_and_named_as_the_runs_are(tmp_path):
+    import _dualstack_mozlog as mozlog
+    import _dualstack_matrix as matrix
+    import test_dualstack_matrix_e2e as e2e
+
+    assert mozlog.SELECTED_RUNS == {"ours-proxy-socks5-both-v4", "ours-direct-cli46", "ours-remote-cli46", "retail-cli46_standard"}
+    cell_ids = {c.id for c in matrix.cells_catalogue()}
+    assert {r[len("ours-"):] for r in mozlog.SELECTED_RUNS if r.startswith("ours-")} <= cell_ids, "a selected cell that is not in the catalogue is never logged"
+    assert e2e._run_name("retail-" + matrix.Reference("cli46", "standard").id) in mozlog.SELECTED_RUNS
+    assert mozlog.MOZ_LOG.split(",") == ["timestamp", "sync", "nsHttp:5", "nsHostResolver:5", "TRR:5"] and "rotate" not in mozlog.MOZ_LOG
+
+
+def test_a_run_that_is_not_selected_gets_no_log_variable_and_a_selected_one_a_file_of_its_own(tmp_path):
+    import _dualstack_mozlog as mozlog
+
+    assert mozlog.environment("ours-direct-cli4", tmp_path) == {} and mozlog.environment("retail-cli46_hint", tmp_path) == {}
+    env = mozlog.environment("ours-direct-cli46", tmp_path)
+    assert env["MOZ_LOG"] == mozlog.MOZ_LOG
+    name = Path(env["MOZ_LOG_FILE"]).name
+    assert name == "mozlog-ours-direct-cli46.%PID.moz.log", "the side and the cell are in the name, and Firefox puts the id of each process where %PID is"
+    assert Path(env["MOZ_LOG_FILE"]).parent == tmp_path
+    assert mozlog.environment("retail-cli46_standard", tmp_path)["MOZ_LOG_FILE"].endswith("mozlog-retail-cli46_standard.%PID.moz.log")
+
+
+def test_the_core_lets_the_log_variables_through_to_the_engine():
+    import _dualstack_mozlog as mozlog
+    from invisible_core import _engine_env
+
+    env = {"MOZ_LOG": mozlog.MOZ_LOG, "MOZ_LOG_FILE": "x.%PID.moz.log", "MOZ_DISABLE_SOCKET_PROCESS": "1", "PATH": "p"}
+    kept = _engine_env.without_the_hosts(env)
+    assert kept == {"MOZ_LOG": mozlog.MOZ_LOG, "MOZ_LOG_FILE": "x.%PID.moz.log", "PATH": "p"}, "the two variables arrive, the host's other MOZ_ variables do not"
+
+
+def test_every_file_of_a_run_is_compressed_and_only_that_runs(tmp_path):
+    import gzip
+    import _dualstack_mozlog as mozlog
+
+    (tmp_path / "mozlog-ours-direct-cli46.11.moz.log").write_bytes(b"main\n" * 100)
+    (tmp_path / "mozlog-ours-direct-cli46.12.moz.log").write_bytes(b"socket\n")
+    (tmp_path / "mozlog-ours-direct-cli46.13.moz.log.child-1").write_bytes(b"child\n")
+    (tmp_path / "mozlog-ours-remote-cli46.21.moz.log").write_bytes(b"other run\n")
+    made = mozlog.compress("ours-direct-cli46", tmp_path)
+    assert [p.name for p in made] == ["mozlog-ours-direct-cli46.11.moz.log.gz", "mozlog-ours-direct-cli46.12.moz.log.gz", "mozlog-ours-direct-cli46.13.moz.log.child-1.gz"]
+    assert gzip.open(made[0]).read() == b"main\n" * 100
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.endswith(".gz")) == ["mozlog-ours-remote-cli46.21.moz.log"], "the originals are gone, the other run's file is not touched"
+    assert mozlog.compress("ours-direct-cli46", tmp_path) == [], "a second call finds nothing to compress"
+    assert mozlog.compress("retail-cli46_standard", tmp_path) == [], "a run with no file is an empty list, not an error"
+
+
+def test_the_report_says_which_file_each_selected_run_made_or_no_file_and_keeps_the_raw_trap_log(tmp_path):
+    import gzip
+    import json
+    import _dualstack_mozlog as mozlog
+    import test_dualstack_matrix_e2e as e2e
+
+    work, report = tmp_path / "work", tmp_path / "report"
+    (work / "mozlog").mkdir(parents=True)
+    (work / "mozlog" / "mozlog-ours-direct-cli46.7.moz.log").write_bytes(b"line\n")
+    made = mozlog.compress("ours-direct-cli46", work / "mozlog")
+    trap = work / "trap-log.jsonl"
+    trap.write_text('{"name": "a.test"}\n', encoding="utf-8")
+    world = e2e.World("linux", work, None, work / "ca", work / "geo", lambda net: [], work / "s.jsonl", [], trap, {}, None, {"ours-direct-cli46": made, "retail-cli46_standard": []})
+    said = e2e.write_diagnostic_logs(world, report, "dualstack-matrix-linux-1of4")
+    assert said["ran"] == {"ours-direct-cli46": ["dualstack-matrix-linux-1of4.mozlog/mozlog-ours-direct-cli46.7.moz.log.gz"], "retail-cli46_standard": mozlog.NO_FILE}
+    assert said["dns_trap_log"] == "dualstack-matrix-linux-1of4.mozlog/dns-trap-log.jsonl.gz" and said["modules"] == mozlog.MOZ_LOG
+    folder = report / "dualstack-matrix-linux-1of4.mozlog"
+    assert gzip.open(folder / "mozlog-ours-direct-cli46.7.moz.log.gz").read() == b"line\n"
+    assert json.loads(gzip.open(folder / "dns-trap-log.jsonl.gz").read())["name"] == "a.test"
+    world.trap_log = None
+    assert e2e.write_diagnostic_logs(world, report, "dualstack-matrix-windows-1of3")["dns_trap_log"] == mozlog.NO_FILE
