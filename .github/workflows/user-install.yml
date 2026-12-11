@@ -249,7 +249,7 @@ jobs:
         run: |
           set -o pipefail   # or the tee below would swallow pytest's exit code
           if [ "${{ runner.os }}" = "Linux" ]; then
-            xvfb-run -a python -m pytest tests/test_release_e2e.py tests/test_upgrade_e2e.py -m e2e \
+            xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python -m pytest tests/test_release_e2e.py tests/test_upgrade_e2e.py -m e2e \
               -o addopts="" -v -rs | tee e2e-report.txt
           else
             python -m pytest tests/test_release_e2e.py tests/test_upgrade_e2e.py -m e2e \
