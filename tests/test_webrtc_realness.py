@@ -248,13 +248,14 @@ def test_shipped_webrtc_baseline_is_the_validated_config():
     assert "zoom.stealth.webrtc.disable_ipv6" not in prefs
     assert "media.peerconnection.ice.disableIPv6" not in prefs
     # The single source is the environment (STEALTHFOX_WEBRTC_NETWORK, drawn from
-    # the seed), declared with or without a proxy.
+    # the seed and the measured exit), declared with or without a proxy.
     from invisible_core import network_to_declare
     from invisible_core.launch import build_launch_env
     from invisible_playwright._session import build_env
+    from _lab_egress import an_exit
     for build_fn in (lambda **k: build_launch_env({}, **k), build_env):
-        env = build_fn(network_declared=network_to_declare(42), base_env={})
-        assert env["STEALTHFOX_WEBRTC_NETWORK"] == network_to_declare(42)
+        env = build_fn(network_declared=network_to_declare(42, an_exit()), base_env={})
+        assert env["STEALTHFOX_WEBRTC_NETWORK"] == network_to_declare(42, an_exit())
     # peerconnection stays ON (a disabled WebRTC is itself a tell).
     assert prefs["media.peerconnection.enabled"] is True
 
@@ -816,7 +817,7 @@ class _Watch:
         self.cells["seed"] = seed
         try:
             from invisible_core import network_to_declare
-            self.cells["network_the_core_declares_to_the_engine (STEALTHFOX_WEBRTC_NETWORK)"] = network_to_declare(seed)
+            self.cells["network_the_core_declares_to_the_engine (STEALTHFOX_WEBRTC_NETWORK)"] = network_to_declare(seed, session._exit)
         except Exception as problem:
             self.cells["network_the_core_declares_to_the_engine"] = "not read: %r" % (problem,)
 
@@ -899,7 +900,7 @@ def _gather_behind_a_coherent_gateway(monkeypatch, credentials, ice_prefs, rtt_m
         exit_ip = gateway.tcp_exit
         # The session asks the gateway for its TCP exit over HTTPS, which no local gateway can answer as itself: the
         # answer is the gateway's. The UDP probe that follows is NOT replaced: it runs through the relay, for real.
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True, **ice_prefs}
         watch.arm()
         launched = _launch_behind(gateway, binary_path=binary, extra_prefs=extra_prefs)
@@ -1035,7 +1036,7 @@ def test_the_first_candidate_of_a_gather_does_not_wait_for_a_gateway_that_is_far
     from _waits import watch
     stun = f"stun:{STUN_NUMBER}:{STUN_PORT}"
     with coherent(user="alice", password="s3cret", relay_host=this_host_address()) as gateway:
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True, **ice_prefs}
         with _launch_behind(gateway, binary_path=binary, extra_prefs=extra_prefs) as browser:
             page = browser.new_context().new_page()
@@ -1090,7 +1091,7 @@ def test_a_gather_after_the_page_loaded_through_the_gateway_costs_only_the_road_
         evidence.note_cells(cells)
         with coherent(user="alice", password="s3cret", relay_host=relay_host, rtt_ms=250) as gateway, \
                 _Watch(gateway, monkeypatch, evidence, relay_host) as record:
-            monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+            monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
             extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
             launched = _launch_behind(gateway, binary_path=binary, extra_prefs=extra_prefs)
             record.mark("launch starts")
@@ -1139,7 +1140,7 @@ def test_two_contexts_with_two_proxies_each_gets_the_srflx_of_its_own(monkeypatc
     host = this_host_address()
     with coherent(exit_ip="203.0.113.7", user="alice", password="s3cret", relay_host=host) as first,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as second:
         # Each gateway reports the TCP exit of its own: the context proxy is measured against ITS exit, not the session's.
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(first, second))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(first, second))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
         with _launch_behind(first, binary_path=binary, extra_prefs=extra_prefs) as browser:
             of_the_session = browser.new_context().new_page()
@@ -1171,7 +1172,7 @@ def test_the_turn_over_tcp_of_a_context_goes_through_the_proxy_of_that_context(m
     host = this_host_address()
     turn_host, turn_port = "198.51.100.9", 3478
     with coherent(exit_ip="203.0.113.7", user="alice", password="s3cret", relay_host=host) as session,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as context:
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(session, context))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(session, context))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
         with _launch_behind(session, binary_path=binary, extra_prefs=extra_prefs) as browser:
             page = browser.new_context(proxy=context.proxy).new_page()
@@ -1207,7 +1208,7 @@ def _gather_where_the_udp_is_dropped(gateway, monkeypatch, measured):
 
     from _socks_servers import STUN_NUMBER
     stun = f"stun:{STUN_NUMBER}:{STUN_PORT}"
-    monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+    monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
     extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
     with _launch_behind(gateway, binary_path=binary, extra_prefs=extra_prefs) as browser:
         page = browser.new_context().new_page()
@@ -1294,24 +1295,26 @@ def test_a_proxy_whose_relay_never_answers_gives_no_srflx_at_all(monkeypatch):
 def test_an_unchanged_egress_triggers_nothing(monkeypatch):
     """The check must STAY SILENT when the proxy behaves well."""
     from invisible_playwright import _session
-    monkeypatch.setattr("invisible_core._geo.discover_egress_ip",
-                        lambda *a, **k: "203.0.113.5")
+    from _lab_egress import an_exit
+    monkeypatch.setattr("invisible_core.measure_exit",
+                        lambda *a, **k: an_exit(v4="203.0.113.5"))
     outcome, current = _session.egress_ancora_valido(
-        {"server": "http://p:1"}, "203.0.113.5")
+        {"server": "http://p:1"}, an_exit(v4="203.0.113.5"))
     assert outcome == _session.USCITA_REGGE
-    assert current == "203.0.113.5"
+    assert current.seen == "203.0.113.5"
 
 
 @pytest.mark.unit
 def test_a_changed_egress_is_detected(monkeypatch):
     """The KNOWN-BAD INPUT. Without this, the check above proves nothing."""
     from invisible_playwright import _session
-    monkeypatch.setattr("invisible_core._geo.discover_egress_ip",
-                        lambda *a, **k: "198.51.100.9")
+    from _lab_egress import an_exit
+    monkeypatch.setattr("invisible_core.measure_exit",
+                        lambda *a, **k: an_exit(v4="198.51.100.9"))
     outcome, current = _session.egress_ancora_valido(
-        {"server": "http://p:1"}, "203.0.113.5")
+        {"server": "http://p:1"}, an_exit(v4="203.0.113.5"))
     assert outcome == _session.USCITA_DERIVATA
-    assert current == "198.51.100.9"
+    assert current.seen == "198.51.100.9"
 
 
 @pytest.mark.unit
@@ -1329,13 +1332,14 @@ def test_a_failed_discovery_is_not_a_drift(monkeypatch):
     things separately: it is not a drift, AND it is not a confirmation.
     """
     from invisible_playwright import _session
+    from _lab_egress import an_exit
 
     def explode(*a, **k):
         raise RuntimeError("network is down")
 
-    monkeypatch.setattr("invisible_core._geo.discover_egress_ip", explode)
+    monkeypatch.setattr("invisible_core.measure_exit", explode)
     outcome, current = _session.egress_ancora_valido(
-        {"server": "http://p:1"}, "203.0.113.5")
+        {"server": "http://p:1"}, an_exit(v4="203.0.113.5"))
     assert outcome != _session.USCITA_DERIVATA, "a timeout is not a drift"
     assert outcome != _session.USCITA_REGGE, (
         "and it is not a confirmation either: no measurement took place")
@@ -1396,8 +1400,7 @@ def test_both_classes_are_checked(monkeypatch):
 
 def _with_probe(monkeypatch, behavior):
     """Replaces the network probe with `behavior`, which may also raise."""
-    from invisible_core import _geo
-    monkeypatch.setattr(_geo, "discover_egress_ip", behavior)
+    monkeypatch.setattr("invisible_core.measure_exit", behavior)
 
 
 def test_a_dropped_probe_is_not_a_confirmation(monkeypatch):
@@ -1411,12 +1414,13 @@ def test_a_dropped_probe_is_not_a_confirmation(monkeypatch):
     printed CONSISTENCY PASS when `visitor_id` was silent on both runs.
     """
     from invisible_playwright import _session
+    from _lab_egress import an_exit
 
     def explode(*a, **k):
         raise OSError("network is down")
 
     _with_probe(monkeypatch, explode)
-    outcome, ip = _session.egress_ancora_valido({"server": "socks5://x"}, "203.0.113.5")
+    outcome, ip = _session.egress_ancora_valido({"server": "socks5://x"}, an_exit(v4="203.0.113.5"))
     assert outcome == _session.USCITA_NON_MISURABILE, (
         "a dropped probe cannot answer 'holds': it measured nothing")
     assert outcome != _session.USCITA_REGGE
@@ -1425,19 +1429,21 @@ def test_a_dropped_probe_is_not_a_confirmation(monkeypatch):
 
 def test_the_three_outcomes_are_distinct_and_all_reachable(monkeypatch):
     from invisible_playwright import _session
+    from _lab_egress import an_exit
 
-    _with_probe(monkeypatch, lambda *a, **k: "203.0.113.5")
-    assert _session.egress_ancora_valido({"server": "s"}, "203.0.113.5")[0] == _session.USCITA_REGGE
+    launched = an_exit(v4="203.0.113.5")
+    _with_probe(monkeypatch, lambda *a, **k: an_exit(v4="203.0.113.5"))
+    assert _session.egress_ancora_valido({"server": "s"}, launched)[0] == _session.USCITA_REGGE
 
-    _with_probe(monkeypatch, lambda *a, **k: "198.51.100.9")
-    drifted = _session.egress_ancora_valido({"server": "s"}, "203.0.113.5")
+    _with_probe(monkeypatch, lambda *a, **k: an_exit(v4="198.51.100.9"))
+    drifted = _session.egress_ancora_valido({"server": "s"}, launched)
     assert drifted[0] == _session.USCITA_DERIVATA
-    assert drifted[1] == "198.51.100.9", "the current IP feeds the rejection message"
+    assert drifted[1].seen == "198.51.100.9", "the exit measured now feeds the rejection message"
 
     def explode(*a, **k):
         raise RuntimeError("boom")
     _with_probe(monkeypatch, explode)
-    assert (_session.egress_ancora_valido({"server": "s"}, "203.0.113.5")[0]
+    assert (_session.egress_ancora_valido({"server": "s"}, launched)[0]
             == _session.USCITA_NON_MISURABILE)
 
     assert len({_session.USCITA_REGGE, _session.USCITA_DERIVATA,

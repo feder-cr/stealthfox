@@ -59,7 +59,7 @@ def test_the_first_datagram_does_not_wait_for_a_handshake(local_https_page, monk
         # the TCP exit it discovered; a hermetic test gives it the gateway's TCP exit as every e2e of the line does (the probe that
         # follows still runs through the relay, for real). The hermetic world has no network but the gateway, so the core's own discovery of the
         # exit (third-party echo services) fails and the verdict would be `unmeasured`.
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
         prefs = {"network.proxy.allow_hijacking_localhost": True, "network.proxy.no_proxies_on": ""}
         with _launch(binary_path=binary, proxy=gateway.proxy, extra_prefs=prefs, seed=7) as browser:
             page = browser.new_context().new_page()

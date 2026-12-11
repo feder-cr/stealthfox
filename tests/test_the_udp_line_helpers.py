@@ -63,7 +63,7 @@ def test_the_helper_refuses_a_name_or_a_bad_port():
 def test_the_gateway_answers_the_core_measurement_the_way_its_name_says(make, verdict):
     """The real measurement of the core, against the gateway, asked at the server the helper hands out."""
     with make() as gateway:
-        got = _udp_exit.measure_udp_exit(gateway.proxy, gateway.tcp_exit, udp_stun_servers=measure_servers(gateway),
+        got = _udp_exit.measure_udp_exit(gateway.proxy, gateway.tcp_exit, None, udp_stun_servers=measure_servers(gateway),
                                          budget=1.5)
         assert got == verdict
         if gateway.udp == "relay":
@@ -76,32 +76,45 @@ def test_the_chain_answers_the_core_measurement_coherent():
     address its datagrams leave from, which is its TCP exit."""
     with chain_mod.Chain(rtt_ms=0, relay_host="127.0.0.1") as chain:
         assert chain.tcp_exit == chain_mod.EXIT_HOST
-        got = _udp_exit.measure_udp_exit(chain.proxy, chain.tcp_exit, udp_stun_servers=measure_servers(chain), budget=1.5)
+        got = _udp_exit.measure_udp_exit(chain.proxy, chain.tcp_exit, None, udp_stun_servers=measure_servers(chain), budget=1.5)
         assert got == "coherent"
         # And the TCP exit the e2e hands the core is the chain's own: with any other address it would read ``no``.
-        other = _udp_exit.measure_udp_exit(chain.proxy, EXIT, udp_stun_servers=measure_servers(chain), budget=1.5)
+        other = _udp_exit.measure_udp_exit(chain.proxy, EXIT, None, udp_stun_servers=measure_servers(chain), budget=1.5)
         assert other == "no"
 
 
 def test_each_proxy_has_the_tcp_exit_of_its_own_gateway():
+    url = _geo._NAME_ECHOES["v4"][0]
     with coherent(exit_ip="203.0.113.7") as first, coherent(exit_ip="198.51.100.77") as second:
-        discover = egress_by_proxy(first, second)
-        assert discover(first.proxy) == "203.0.113.7"
-        assert discover(dict(second.proxy, username="x")) == "198.51.100.77"
-        assert discover(first.proxy, timeout=3) == "203.0.113.7"
+        echo = egress_by_proxy(first, second)
+
+        def proxies(proxy, **credentials):
+            server = proxy["server"]
+            if credentials:
+                scheme, rest = server.split("://", 1)
+                server = "%s://%s:%s@%s" % (scheme, credentials["username"], credentials["password"], rest)
+            return {"http": server, "https": server}
+
+        assert echo(url, proxies(first.proxy)).text == "203.0.113.7"
+        assert echo(url, proxies(second.proxy, username="x", password="y")).text == "198.51.100.77"
+        assert echo(url, proxies(first.proxy), timeout=3).text == "203.0.113.7"
+        assert echo(_geo._LITERAL_ECHOES["v4"][0], proxies(first.proxy)).text == "fl=1\nip=203.0.113.7\nts=0\n"
+        with pytest.raises(ConnectionError):
+            echo(_geo._NAME_ECHOES["v6"][0], proxies(first.proxy))      # the gateway has no IPv6 exit
         with pytest.raises(AssertionError):
-            discover({"server": "socks5://127.0.0.1:1"})
+            echo(url, {"https": "socks5://127.0.0.1:1"})
         with pytest.raises(AssertionError):
-            discover(None)
-        assert egress_by_proxy(first, direct="192.0.2.9")(None) == "192.0.2.9"
+            echo(url, None)
+        assert egress_by_proxy(first, direct="192.0.2.9")(url).text == "192.0.2.9"
 
 
 def test_what_the_launch_declared_is_what_the_core_rendered_and_an_absent_declaration_is_not_unmeasured(monkeypatch):
     with silent_udp() as mute, coherent(exit_ip="198.51.100.77") as good:
-        monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(mute, good))
+        monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(mute, good))
         with pytest.raises(AssertionError):
             declared_udp(mute.proxy)          # nothing declared yet
-        assert _udp_exit.context_proxy_command(good.proxy, measure_servers(good))["udp"] == "coherent"
+        exit = _udp_exit.context_exit(good.proxy, measure_servers(good))
+        assert _udp_exit.context_proxy_command(good.proxy, exit)["udp"] == "coherent"
         assert declared_udp(good.proxy) == "coherent"
         # a declaration made for ANOTHER proxy is not this one
         with pytest.raises(AssertionError):

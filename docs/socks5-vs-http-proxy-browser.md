@@ -173,13 +173,13 @@ proxy supports.
 This library measures before it relies on UDP. Before launch, and before a context that
 brings its own SOCKS5 proxy, it opens a UDP ASSOCIATE, sends a STUN Binding request
 through the relay, and compares the address the STUN server saw with the proxy's TCP
-exit. The measurement fits in about three seconds and runs in parallel with the exit
-discovery. Only if a reply comes back and the two addresses are equal does the browser
-send WebRTC's UDP through the relay; the server-reflexive candidate is then the proxy's
+exit, for every address family the exit has. The measurement fits in about three seconds
+and runs in parallel with the measurement of the exit. Only if a reply comes back and the
+addresses are equal does the browser send WebRTC's UDP through the relay; the server-reflexive candidate is then the proxy's
 exit, produced by a real STUN reply.
 
-Anything else (ASSOCIATE refused, no reply, a different address, an IPv6 TCP exit, a
-proxy that is not SOCKS5) makes the browser treat the proxy as a router that drops UDP: no
+Anything else (ASSOCIATE refused, no reply, a different address, an IPv6 exit whose
+relay carries only IPv4, a proxy that is not SOCKS5) makes the browser treat the proxy as a router that drops UDP: no
 datagram leaves the machine, neither through the proxy nor directly, there is no
 server-reflexive candidate, and the host candidates stay `.local` names. Gathering ends
 with one `icecandidateerror` (701) for the STUN request after about eleven seconds. There is
@@ -189,8 +189,8 @@ own SOCKS5 proxy gets its own server-reflexive candidate.
 
 HTTP/3 follows the same road: over the relay when the proxy carries coherent UDP,
 otherwise the browser falls back to HTTP/2. The only knob is which STUN servers the
-measurement uses (IPv4 literals, used by the Python process only; two public ones by
-default):
+measurement uses (IP literals, `"ip:port"` for IPv4 and `"[ipv6]:port"` for IPv6, used by the Python process to measure the exit and by the engine to observe its IPv6 address; the core ships its
+own defaults):
 
 ```python
 from invisible_playwright import InvisiblePlaywright

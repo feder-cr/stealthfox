@@ -39,12 +39,13 @@ import time
 import pytest
 
 import _socks_servers as servers
+from _ipv6_documentation import V6_NOT_THE_LAB
 from _socks_servers import Socks5TcpOnly, coherent, is_lab_destination
 
 pytestmark = pytest.mark.unit
 
 PUBLIC_V4 = "8.8.8.8"
-PUBLIC_V6 = "2606:4700:4700::1111"
+PUBLIC_V6 = V6_NOT_THE_LAB   # an IPv6 destination the lab refuses: of 3fff::/20, and not of ``_socks_servers.LAB_NETWORKS`` nor an echo of the core
 NAME = "detectportal.firefox.com"
 
 #: Address types of a SOCKS5 request (RFC 1928).
@@ -149,6 +150,17 @@ def test_these_are_the_labs(host):
 ])
 def test_these_are_not_the_labs(host):
     assert not is_lab_destination(host), host
+
+
+def test_the_ipv6_destination_the_tests_refuse_is_a_documentation_address_and_not_the_labs():
+    """``PUBLIC_V6`` names no service that exists (RFC 9637) and is none of the lab's: a gateway refuses it for that and for no other reason."""
+    import ipaddress
+
+    address = ipaddress.ip_address(PUBLIC_V6)
+    assert address in ipaddress.ip_network("3fff::/20"), "%s is not of 3fff::/20, the documentation range of IPv6 the tests use" % PUBLIC_V6
+    assert not any(address in network for network in servers.LAB_NETWORKS), "%s is of the networks of the lab, so the gateway would carry it" % PUBLIC_V6
+    assert not is_lab_destination(PUBLIC_V6)
+    assert is_lab_destination("2001:db8::1"), "the control: a documentation address that IS the lab's is carried"
 
 
 def test_an_address_of_an_interface_of_this_host_is_the_labs_and_no_other_private_one(monkeypatch):

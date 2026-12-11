@@ -101,7 +101,7 @@ def observed(request, firefox_binary):
     trap = None
     watcher = Watcher(match=("firefox", Path(firefox_binary).stem.lower()))
     try:
-        patch.setattr(_geo, "discover_egress_ip", egress_by_proxy(gateway))
+        patch.setattr(_geo, "_http_get", egress_by_proxy(gateway))
         trap = _start_trap()
         watcher.start()
         with _launch(firefox_binary, gateway) as browser:

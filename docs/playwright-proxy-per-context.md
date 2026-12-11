@@ -26,9 +26,9 @@ process on one machine.
 So five contexts on five proxies are not five users. They are one machine appearing from
 five countries at once, and the constant fingerprint links them to each other.
 
-This page is what a context actually separates, what it does not, the timezone problem
-the pattern creates, when it is nonetheless the right choice, and what to do when it is
-not.
+This page is what a context actually separates, what it does not, what follows the exit
+of a context's proxy and what does not, when the pattern is nonetheless the right choice,
+and what to do when it is not.
 
 ## Isolated vs shared per context, at a glance
 
@@ -41,12 +41,13 @@ reports. In one table:
 | Cache and service workers | Yes |
 | Permissions and their grants | Yes |
 | Proxy / exit IP (when set per context) | Yes |
+| IPv6, timezone, language and position (when the context has a proxy) | Yes, those of the exit of that proxy |
 | Canvas hash | No, shared |
 | WebGL renderer and numeric parameters | No, shared |
 | Font set, audio profile, speech voices, codecs | No, shared |
 | Screen dimensions, `hardwareConcurrency`, `deviceMemory` | No, shared |
 | TLS handshake shape | No, shared |
-| Timezone and locale | No, carried from the launch-time exit |
+| Timezone, locale and position (when the context has no proxy of its own) | No, those of the launch |
 
 ## What a BrowserContext genuinely isolates
 
@@ -86,28 +87,36 @@ The pattern therefore produces the worst of both: **you paid for several IPs and
 identity**, and the identity now has a suspicious property, which is that it is in
 several countries simultaneously.
 
-## The timezone problem the pattern creates
+## The timezone problem the pattern creates, and what follows the exit here
 
-**A timezone resolved from the exit address has to be resolved per exit, and this pattern
-resolves it only once, at launch.** That is specific and it bites the careful: it looks
-like a setting you configured correctly, and it behaves like one that was never applied
-to most of the browser.
-
-If your tool resolves the timezone at browser launch, it resolved it for the launch-time
-exit, and every context afterwards carries that zone regardless of where its own proxy
-leaves from.
-
-Context one leaves from Germany with a German timezone. Context two leaves from Japan
-with a German timezone. The second one is the mismatch that
+**A timezone resolved from the exit address has to be resolved per exit.** A tool that
+resolves it once, at browser launch, resolved it for the launch-time exit, and every
+context afterwards carries that zone regardless of where its own proxy leaves from. It
+looks like a setting you configured correctly, and it behaves like one that was never
+applied to most of the browser: context one leaves from Germany with a German timezone,
+context two leaves from Japan with a German timezone. The second one is the mismatch that
 [the timezone page](timezone-proxy-mismatch.md) is entirely about, and the recommended
-proxy pattern created it.
+proxy pattern creates it in a tool that decides the zone once.
 
-The same applies to the locale. WebRTC, by contrast, uses the proxy of each context for its
-UDP, and [has its own failure mode behind a proxy](webrtc-leak-proxy.md).
+Here a context with a proxy of its own does not inherit the launch's exit. When you call
+`browser.new_context(proxy=...)` the exit of that proxy is measured before the context is
+created (once per proxy in a browser, so a second context behind the same proxy does not
+measure again), and the context gets what that exit has:
 
-If you use per-context proxies, you have to set `timezone_id` and `locale` per context to
-match each proxy's country, by hand, and keep that mapping correct. Nothing does it for
-you, because the tool that resolves it does so once.
+- its **IPv6**: a context whose proxy exits over IPv6 gets IPv6, and one whose proxy has none
+  gets none, whatever the launch has;
+- its **timezone**, its **language** and its **position**, decided from that exit by the same
+  rule the launch uses.
+
+A value you write for the context wins: `timezone_id=`, `locale=` and `geolocation=` in
+`new_context` are used as written, and the others still follow the exit. A context with no
+proxy of its own keeps the launch's. A context whose proxy exit cannot be seen, and whose zone
+you did not write, is refused with the cause, instead of being given another exit's zone.
+
+What this does not change is everything above: the canvas, the GPU, the fonts and the
+rest are one machine's, and a context behind a proxy in another country still reports them.
+WebRTC uses the proxy of each context for its UDP, and
+[has its own failure mode behind a proxy](webrtc-leak-proxy.md).
 
 ## When per-context proxies are still right
 
@@ -156,8 +165,9 @@ If your target only counts requests per IP, rotate proxies per context and enjoy
 savings. If your target compares sessions, rotate processes, because the fingerprint is
 what it is comparing and the fingerprint does not change between contexts.
 
-And whichever you choose, make the timezone and locale follow the exit each session
-actually leaves from, since that is the mismatch this pattern most reliably creates.
+And whichever you choose, the timezone and locale must follow the exit each session
+actually leaves from, since that is the mismatch this pattern most reliably creates: here
+a context with its own proxy follows that proxy's exit unless you wrote its own values.
 
 ## Short answers to the questions that lead here
 
@@ -174,8 +184,10 @@ when the contexts claim to be in different places while reporting the same hardw
 **How do I rotate IPs properly then?** Per context if you only need a different address.
 Per process if you need a different identity.
 
-**Why is my timezone wrong on some contexts?** Because it was resolved once, at launch,
-for the launch-time exit. Set it per context to match that context's proxy country.
+**Why is my timezone wrong on some contexts?** In a tool that resolves it once, at
+launch, it is the launch-time exit's. Here a context with a proxy of its own takes the
+timezone, language and position of that proxy's exit, and a context without one keeps the
+launch's; a value you wrote for the context is used as written.
 
 **Does a new context reset the fingerprint?** No. Only a new browser with a different
 seed does.
@@ -194,8 +206,8 @@ and [Playwright SOCKS5 proxy with authentication](playwright-socks5-proxy-authen
   listed above: [MDN: hardwareConcurrency](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/hardwareConcurrency),
   [MDN: deviceMemory](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory).
 - The surfaces listed above are each documented on their own page, linked in place.
-- This project resolves the timezone and locale from one lookup per
-  launch, which is why one identity is one launch here.
+- This project resolves the timezone, locale and position of the launch from the exit of the launch,
+  and of a context with a proxy of its own from the exit of that proxy; one identity is still one launch.
 
 ---
 

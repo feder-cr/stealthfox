@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- The declared network follows the exit of the session. When the exit has IPv6, measured on the road the session uses, the browser has IPv6
+  too, with the /64 of the exit. Before, every session declared that it had no IPv6 (#651).
+- On a dual-stack network the time zone, the language and the position come from the IPv6 address of the exit. The language build is chosen
+  by the network of the exit: the IPv4 address, or the /64 for IPv6. For the same user the build can change once, with this version.
+- The periodic check that the exit still holds compares addresses only: the IPv4 exit, the IPv6 /64 and the address a site sees. It no longer
+  opens a UDP exchange with the proxy. A family that the new measurement does not see counts as "not measurable", not as a drift.
+
+### Fixed
+- `udp_stun_servers` accepts IPv6 servers in the form `"[ipv6]:port"`, and the list keeps the brackets.
+
 ## [0.63.1] - 2026-12-10
 
 ### Changed

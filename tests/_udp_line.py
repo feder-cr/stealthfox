@@ -2,9 +2,9 @@
 launch declared, and the sequence of protocols a page reads on each road.
 
 THE CORE MEASURES THE UDP EXIT of a SOCKS5 proxy before it declares it (``invisible_core._udp_exit``): a STUN Binding sent
-through the ASSOCIATE of the proxy to a list of servers, compared with the TCP exit it discovers through the same proxy. Only
+through the ASSOCIATE of the proxy to a list of servers, compared with the TCP exit it measures through the same proxy (``measure_exit``). Only
 ``udp: coherent`` makes the engine send UDP to the relay; ``no`` and ``unmeasured`` are "a router that drops UDP" (HTTP/3
-too). The list of servers is the explicit launch parameter ``udp_stun_servers`` (``"ip:port"``, IPv4 literals), so a hermetic
+too). The list of servers is the explicit launch parameter ``udp_stun_servers`` (``"ip:port"`` for IPv4, ``"[ipv6]:port"`` for IPv6), so a hermetic
 test points the measurement at the fake STUN server only its gateway's relay reaches. The caller never declares ``udp``.
 
 Nothing here opens a browser; the unit test ``test_the_udp_line_helpers.py`` holds it to what it says.
@@ -35,8 +35,14 @@ ROADS = (_DIRECT_ROAD, _H3_PROXY_ROAD) + _H2_ROADS
 
 
 def _literal(entry: Any) -> str:
-    """``"ip:port"`` of an IPv4 literal and a port, or ValueError (the form the launch parameter takes)."""
-    host, sep, port = str(entry).rpartition(":")
+    """``"ip:port"`` of an IPv4 literal and a port, or ``"[ipv6]:port"`` of an IPv6 one, or ValueError (the forms the launch parameter takes)."""
+    text = str(entry)
+    if text.startswith("["):
+        host, close, rest = text[1:].partition("]")
+        if not close or not rest.startswith(":") or ipaddress.ip_address(host).version != 6 or not 1 <= int(rest[1:]) <= 65535:
+            raise ValueError("%r is not an \"[ipv6]:port\" IPv6 literal" % (entry,))
+        return "[%s]:%s" % (ipaddress.ip_address(host), int(rest[1:]))
+    host, sep, port = text.rpartition(":")
     if not sep or ipaddress.ip_address(host).version != 4 or not 1 <= int(port) <= 65535:
         raise ValueError("%r is not an \"ip:port\" IPv4 literal" % (entry,))
     return "%s:%s" % (ipaddress.ip_address(host), int(port))
@@ -48,24 +54,28 @@ def measure_servers(gateway: Any) -> List[str]:
     return [_literal(entry) for entry in gateway.measure_servers]
 
 
-def egress_by_proxy(*gateways: Any, direct: Optional[str] = None) -> Callable[..., str]:
-    """A replacement for ``invisible_core._geo.discover_egress_ip``: the TCP exit of the proxy it is asked about, which is
-    the one the gateway reports (no local gateway can answer the product's HTTPS question as itself). One gateway or
-    several (a session proxy and a context proxy have each their own); the UDP probe that follows is NOT replaced, it runs
-    through the relay for real. ``direct`` answers the discovery made with no proxy. An unknown proxy fails loudly."""
+def egress_by_proxy(*gateways: Any, direct: Optional[str] = None) -> Callable[..., Any]:
+    """A replacement for ``invisible_core._geo._http_get``, the echo seam of the measurement of the exit: the TCP exit of the proxy a request goes
+    through, which is the one the gateway reports (no local gateway can answer the product's HTTPS question as itself). One gateway or
+    several (a session proxy and a context proxy have each their own); the UDP probe that runs beside the echoes is NOT replaced, it goes
+    through the relay for real. ``direct`` answers a request made with no proxy. An unknown proxy fails loudly. Install it with
+    ``monkeypatch.setattr(_geo, "_http_get", egress_by_proxy(gateway))``."""
+    import _lab_egress
+
     exits = {gateway.server: gateway.tcp_exit for gateway in gateways}
 
-    def discover(proxy: Optional[Dict[str, Any]] = None, *_args: Any, **_kwargs: Any) -> str:
-        if not proxy:
+    def echo(url: str, proxies: Optional[Dict[str, Any]] = None, *_args: Any, **_kwargs: Any) -> Any:
+        if not proxies:
             if direct is None:
                 raise AssertionError("the TCP exit was asked with no proxy and the test gave none")
-            return direct
-        server = proxy.get("server") if isinstance(proxy, dict) else None
-        if server not in exits:
-            raise AssertionError("the TCP exit of %r was asked and no gateway of the test owns it: %s" % (server, sorted(exits)))
-        return exits[server]
+            return _lab_egress.answer(url, direct)
+        endpoint = (proxies.get("https") or proxies.get("http") or "").split("://", 1)[-1].rsplit("@", 1)[-1]
+        for server, tcp_exit in exits.items():
+            if server.split("://", 1)[-1].rsplit("@", 1)[-1].rstrip("/") == endpoint:
+                return _lab_egress.answer(url, tcp_exit)
+        raise AssertionError("the TCP exit of %r was asked and no gateway of the test owns it: %s" % (endpoint, sorted(exits)))
 
-    return discover
+    return echo
 
 
 #: What the core rendered into an engine proxy command during the running test, by proxy server: the ``udp`` of every
@@ -77,9 +87,10 @@ DECLARED: Dict[str, List[str]] = {}
 def record_declared(monkeypatch: Any) -> None:
     """Record, for the running test, the ``udp`` of every proxy command the core renders (autouse in ``conftest.py``).
 
-    It spies ``invisible_core._udp_exit._command``: the one function that builds the engine command from a proxy and a
-    verdict, whoever asks (the launch with the verdict the geo step made, a context after its own measurement). The spy
-    delegates, and changes nothing the engine is told."""
+    It spies the two functions of ``invisible_core._udp_exit`` that build the engine command from a proxy and a verdict:
+    ``_command`` (the launch, with the verdict the geo step made) and ``context_proxy_command`` (a context, after the measurement of
+    the exit of its proxy; the core 74 builds it from the exit and no longer through ``_command``). The spies delegate, and change
+    nothing the engine is told."""
     DECLARED.clear()
     try:
         from invisible_core import _udp_exit
@@ -93,7 +104,16 @@ def record_declared(monkeypatch: Any) -> None:
             DECLARED.setdefault(proxy.get("server"), []).append(command["udp"])
         return command
 
+    real_context = _udp_exit.context_proxy_command
+
+    def spy_context(proxy: Dict[str, Any], exit: Any) -> Dict[str, Any]:
+        command = real_context(proxy, exit)
+        if "udp" in command:
+            DECLARED.setdefault(proxy.get("server"), []).append(command["udp"])
+        return command
+
     monkeypatch.setattr(_udp_exit, "_command", spy)
+    monkeypatch.setattr(_udp_exit, "context_proxy_command", spy_context)
 
 
 def declared_udp(proxy: Dict[str, Any]) -> str:

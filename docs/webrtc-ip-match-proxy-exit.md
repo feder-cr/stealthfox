@@ -100,8 +100,8 @@ proxy alone does not stop the leak in a stock browser, whatever the proxy suppor
 ## When there is no srflx
 
 If the proxy refuses the UDP ASSOCIATE, the relay stays silent, UDP exits from another
-address than the TCP exit, or the TCP exit is an IPv6 address, the browser treats the
-proxy as a router that drops UDP. The same holds for a proxy that is not SOCKS5. No
+address than the TCP exit, or the exit is IPv6 and the relay carries only IPv4, the browser
+treats the proxy as a router that drops UDP. The same holds for a proxy that is not SOCKS5. No
 datagram leaves, neither through the proxy nor from the machine, so there is no `srflx`
 to disagree with the HTTP exit and nothing to leak. There is no fallback to a direct
 send: with a proxy set, a datagram never leaves directly from the machine.
@@ -115,8 +115,8 @@ send: with a proxy set, a datagram never leaves directly from the machine.
 
 The host candidates are never an address of the machine. The browser does not read the
 machine's network interfaces: the session declares one plausible home network, and the
-host candidates are `.local` names. No IPv6 candidate is produced, with or without a
-proxy.
+host candidates are `.local` names. IPv6 follows the exit of the session: an IPv6
+candidate appears only when the exit has IPv6, and it is never an address of the machine.
 
 ## One srflx per context, and the options that exist
 
@@ -126,8 +126,8 @@ gets its own `srflx`, whose address is the exit of that proxy.
 
 There is one option related to the measurement: `udp_stun_servers=["192.0.2.10:3478"]`,
 on the constructor and on `launch_server`. It chooses the STUN servers used for the
-measurement (IPv4 literals in `ip:port` form; by default two public ones are used), and
-they are used by the Python process only. No option forces UDP on, declares a public
+measurement (IP literals: `ip:port` for IPv4, `[ipv6]:port` for IPv6; by default the ones the core ships are used), and
+they are used by the Python process, to measure the exit, and by the engine, to observe the IPv6 address of the exit. No option forces UDP on, declares a public
 address, rewrites a candidate or disables WebRTC, and the result of the measurement
 cannot be overridden.
 

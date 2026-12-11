@@ -23,6 +23,7 @@ from invisible_core import SessionGeo, SessionLocale, decide_session_locale
 from invisible_core.juggler.connection import EventListeners
 from invisible_playwright._juggler.server import BrowserDispatcher, Server
 from _browser_census import closes_with_the_test
+from _lab_egress import an_exit
 
 _PKG_DIR = pathlib.Path(__file__).resolve().parent.parent / "src" / "invisible_playwright"
 
@@ -78,8 +79,8 @@ def test_a_context_locale_of_auto_is_refused_without_the_network(monkeypatch):
     from invisible_core import _geo
 
     def _no_network(*_a, **_k):
-        raise AssertionError("a context locale must not discover anything")
-    monkeypatch.setattr(_geo, "discover_egress_ip", _no_network)
+        raise AssertionError("a context locale must not measure anything")
+    monkeypatch.setattr(_geo, "measure_exit", _no_network)
     with pytest.raises(ValueError, match="auto"):
         _locale_commands({"locale": "auto"})
 
@@ -89,7 +90,7 @@ def test_a_context_locale_of_auto_is_refused_without_the_network(monkeypatch):
 def _decided(cls, requested):
     """A session past the geo step of __enter__, without the network."""
     obj = cls(seed=42, timezone="Europe/London", locale=requested)
-    obj._locale = SessionGeo("Europe/London", None,
+    obj._locale = SessionGeo("Europe/London", an_exit(),
                              locale=decide_session_locale(requested)).locale
     return obj
 

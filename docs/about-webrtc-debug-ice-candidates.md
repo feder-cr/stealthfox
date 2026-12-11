@@ -171,7 +171,8 @@ Three things hold in every case:
 - Host candidates are mDNS names (`<uuid>.local`), never an address of the machine.
   The browser does not read the machine's network interfaces; the session declares one
   plausible home network.
-- No IPv6 candidate is produced, with or without a proxy.
+- IPv6 follows the exit of the session: an IPv6 candidate appears only when the exit has
+  IPv6, and it is never an address of the machine.
 - The names of STUN and TURN servers in `iceServers` are resolved by the browser over
   DNS-over-HTTPS through the proxy of the context, not by the machine's resolver.
   Without a proxy the system resolver is used, as in retail Firefox.
@@ -181,10 +182,10 @@ that brings its own SOCKS5 proxy, it opens a SOCKS5 UDP ASSOCIATE, sends a STUN 
 request through the relay and compares the address the STUN server saw with the proxy's
 TCP exit. Only if a reply comes back and the two addresses are equal does the browser
 send WebRTC's UDP through the relay; anything else is treated as a router that drops
-UDP. No option forces UDP on. The measurement uses two public STUN servers by default;
-to choose them, pass IPv4 literals, for example `udp_stun_servers=["192.0.2.10:3478"]`,
-to `InvisiblePlaywright`. Each context uses its own proxy for WebRTC, so a context with
-its own SOCKS5 proxy gets its own `srflx`.
+UDP. No option forces UDP on. The measurement uses the STUN servers that the core ships as its defaults;
+to choose them, pass IP literals (`"ip:port"` for IPv4, `"[ipv6]:port"` for IPv6), for example
+`udp_stun_servers=["192.0.2.10:3478"]`, to `InvisiblePlaywright`. Each context uses its own proxy for WebRTC, so a context with
+its own SOCKS5 proxy gets its own `srflx`; the same list is what the engine observes the IPv6 address of the exit from.
 
 ## Driving the same session from Playwright
 
@@ -277,6 +278,8 @@ with InvisiblePlaywright(seed=42, proxy=PROXY) as browser:
     # A proxied session has exactly two shapes: a srflx from the relay (no error), or
     # no srflx and a single 701 for the STUN request.
     assert srflx or errors == [701], "no srflx must come with exactly one 701"
+    # The exit of this proxy is IPv4 only, so no IPv6 candidate either. A dual-stack exit
+    # gives an IPv6 srflx equal to the exit's IPv6 address instead.
     assert not any(":" in c.split()[4] for c in candidates), "no IPv6 candidate"
 ```
 

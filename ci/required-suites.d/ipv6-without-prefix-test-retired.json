@@ -1,0 +1,8 @@
+{
+ "wrapper.e2e.udp": -1,
+ "wrapper.e2e.suite.linux.1": -1,
+ "wrapper.e2e.suite.windows.2": -1,
+ "consumes": [
+  "tests/test_declared_host_network_e2e.py::test_ipv6_without_the_exit_prefix_is_no_ipv6"
+ ]
+}
