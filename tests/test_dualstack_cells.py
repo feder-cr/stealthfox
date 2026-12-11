@@ -1272,16 +1272,51 @@ def test_a_pref_of_the_case_wins_over_the_restored_one():
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the Firefox log of the selected runs (diagnosis)
 
-def test_the_selected_runs_of_the_firefox_log_are_four_and_named_as_the_runs_are(tmp_path):
+RED_CELLS_OF_48726788097 = {
+    "ours-proxy-socks5-both-v4first", "ours-proxy-socks5-both-v6first", "ours-e4-sym",
+    "retail-cli46_hint_network.http.happy_eyeballs_enabled_True", "retail-clipx_socks4-v6_standard",
+}
+
+
+def test_the_selected_runs_of_the_firefox_log_are_named_as_the_runs_are(tmp_path):
     import _dualstack_mozlog as mozlog
     import _dualstack_matrix as matrix
     import test_dualstack_matrix_e2e as e2e
 
-    assert mozlog.SELECTED_RUNS == {"ours-proxy-socks5-both-v4", "ours-direct-cli46", "ours-remote-cli46", "retail-cli46_standard"}
+    assert mozlog.SELECTED_RUNS == {"ours-proxy-socks5-both-v4", "ours-direct-cli46", "ours-remote-cli46", "retail-cli46_standard"} | RED_CELLS_OF_48726788097
     cell_ids = {c.id for c in matrix.cells_catalogue()}
     assert {r[len("ours-"):] for r in mozlog.SELECTED_RUNS if r.startswith("ours-")} <= cell_ids, "a selected cell that is not in the catalogue is never logged"
     assert e2e._run_name("retail-" + matrix.Reference("cli46", "standard").id) in mozlog.SELECTED_RUNS
     assert mozlog.MOZ_LOG.split(",") == ["timestamp", "sync", "nsHttp:5", "nsHostResolver:5", "TRR:5"] and "rotate" not in mozlog.MOZ_LOG
+
+
+def test_the_runs_of_the_red_cells_of_run_48726788097_are_selected_under_the_names_the_lab_gives_them(tmp_path):
+    import _dualstack_mozlog as mozlog
+    import _dualstack_matrix as matrix
+    import test_dualstack_matrix_e2e as e2e
+
+    cells = {c.id: c for c in matrix.cells_catalogue()}
+    for cell_id in ("proxy-socks5-both-v4first", "proxy-socks5-both-v6first", "e4-sym"):
+        assert mozlog.selected(e2e._run_name("ours-" + cell_id)), cell_id
+    assert cells["e4-sym"].ref_family.id == "cli46/hint/network.http.happy_eyeballs_enabled=True"
+    assert mozlog.selected(e2e._run_name("retail-" + cells["e4-sym"].ref_family.id))
+    socks4_v6 = [r for c in cells.values() for r in (c.ref_family, c.ref_udp) if r is not None and r.id == "clipx/socks4-v6/standard"]
+    assert socks4_v6, "the reference exists in the catalogue"
+    assert mozlog.selected(e2e._run_name("retail-" + socks4_v6[0].id))
+    assert RED_CELLS_OF_48726788097 <= mozlog.SELECTED_RUNS
+    assert len(mozlog.SELECTED_RUNS) == 9, "the list is declared run by run, not all of them"
+
+
+def test_only_the_retail_run_that_gathered_nothing_has_the_webrtc_modules_and_every_run_keeps_the_base_modules(tmp_path):
+    import _dualstack_mozlog as mozlog
+
+    run = "retail-clipx_socks4-v6_standard"
+    assert set(mozlog.EXTRA_MODULES) == {run}
+    modules = mozlog.environment(run, tmp_path)["MOZ_LOG"].split(",")
+    assert modules[:len(mozlog.MOZ_LOG.split(","))] == mozlog.MOZ_LOG.split(","), "nsHttp, nsHostResolver, TRR and the options stay"
+    assert {"signaling:5", "jsep:5", "mtransport:5", "nicer:5"} <= set(modules) and "rotate" not in modules
+    for other in sorted(mozlog.SELECTED_RUNS - {run}):
+        assert mozlog.environment(other, tmp_path)["MOZ_LOG"] == mozlog.MOZ_LOG, other
 
 
 def test_a_run_that_is_not_selected_gets_no_log_variable_and_a_selected_one_a_file_of_its_own(tmp_path):
@@ -1337,6 +1372,7 @@ def test_the_report_says_which_file_each_selected_run_made_or_no_file_and_keeps_
     said = e2e.write_diagnostic_logs(world, report, "dualstack-matrix-linux-1of4")
     assert said["ran"] == {"ours-direct-cli46": ["dualstack-matrix-linux-1of4.mozlog/mozlog-ours-direct-cli46.7.moz.log.gz"], "retail-cli46_standard": mozlog.NO_FILE}
     assert said["dns_trap_log"] == "dualstack-matrix-linux-1of4.mozlog/dns-trap-log.jsonl.gz" and said["modules"] == mozlog.MOZ_LOG
+    assert said["extra_modules"] == mozlog.EXTRA_MODULES
     folder = report / "dualstack-matrix-linux-1of4.mozlog"
     assert gzip.open(folder / "mozlog-ours-direct-cli46.7.moz.log.gz").read() == b"line\n"
     assert json.loads(gzip.open(folder / "dns-trap-log.jsonl.gz").read())["name"] == "a.test"

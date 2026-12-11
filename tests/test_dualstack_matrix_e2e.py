@@ -394,7 +394,7 @@ def write_diagnostic_logs(world: World, folder: Path, stem: str) -> Dict[str, An
         with open(world.trap_log, "rb") as source, gzip.open(target / name, "wb") as sink:
             shutil.copyfileobj(source, sink)
         trap = stem + ".mozlog/" + name
-    return {"modules": mozlog.MOZ_LOG, "selected": sorted(mozlog.SELECTED_RUNS), "ran": ran, "dns_trap_log": trap}
+    return {"modules": mozlog.MOZ_LOG, "extra_modules": dict(sorted(mozlog.EXTRA_MODULES.items())), "selected": sorted(mozlog.SELECTED_RUNS), "ran": ran, "dns_trap_log": trap}
 
 
 def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
