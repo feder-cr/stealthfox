@@ -94,7 +94,8 @@ jobs:
   linux-deps-e2e:
     name: linux-deps-e2e
     needs: core-on-index
-    if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a'
+    # diagnosis branch: Windows parts only
+    if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a' && github.ref_name != 'test/nvs-diag-win'
     uses: ./.github/workflows/linux-deps.yml
     with:
       name: e2e
@@ -1592,7 +1593,8 @@ jobs:
   e2e-dualstack-linux:
     name: e2e (dualstack, linux, pair ${{ matrix.pair }})
     needs: [core-on-index, linux-deps-e2e]
-    if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a'
+    # diagnosis branch: Windows parts only
+    if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a' && github.ref_name != 'test/nvs-diag-win'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
