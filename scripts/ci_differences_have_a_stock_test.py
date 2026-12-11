@@ -20,7 +20,7 @@ repository has `tools/failure.py` it builds the line with that constructor, and 
 
 THE CHECK
 1. SCAN. Every tracked text file (`git ls-files`; a NUL byte in the first 8 KiB means binary and the file is skipped), except this script, the
-   configuration, the rule file (the decision that defines the form) and the exception files (EXCEPTION FILES below), is searched, case-insensitively and on word edges, for the sentence that
+   configuration, the rule file (the decision that defines the form), the exception files (EXCEPTION FILES below) and the excluded files (EXCLUDED FILES below), is searched, case-insensitively and on word edges, for the sentence that
    says the browser is not as retail or stock is. A sentence counts when it says "the browser differs from retail or stock" and NAMES retail
    or stock in that same sentence (stock Playwright is another product: not a term), or when it calls a difference declared, known, residual,
    intentional, deliberate or remaining with no reference named at all (the bare form, below). Four shapes say so (the name of the marker is the
@@ -76,6 +76,14 @@ EXCEPTION FILES (`exception_files` in the configuration, a list of {"file": "<re
   file exists, holds the test, the test is in a round); an entry without it, or with a reference that is not good, is a problem, and an entry of an
   exception file never goes to the debt. An empty list requires nothing and is no debt. A listed file that is not there, is not JSON, or whose key
   is not a list refuses the check (exit 2), as any other broken configuration does.
+
+EXCLUDED FILES (`exclude` in the configuration, a list of {"path": "<path>", "why": "<why>"}; absent is the same as empty)
+  A file that only speaks of a comparison between two builds of ours (a tool that judges the published engine against a candidate, its tests and
+  its data) is taken out of the scan by its file, not by a rule of the text. `path` is an exact path of the repository or a strict glob: fnmatch on
+  each segment between the slashes, so `*` never crosses a `/`, and `**` is not read (the entry is a problem). The scan skips every tracked file an
+  entry takes, and `--inventory` prints, for each entry, the files it takes. Red, each as a line with where, what and how to correct it: an entry
+  with no `path` or no `why` (or an empty one); an entry whose `path` takes no tracked file (an old exclusion); an entry that `--main-ref` does not
+  have, once main has an `exclude` list (as for the debt, the list may only shorten; while main has no `exclude`, the one of the change is the base).
 
 KINDS (`kind` in the configuration; a test is in a round when ANY round of its kind covers it)
   core      {"kind": "core", "selection_from": "<tests/test_...py>"}
@@ -701,18 +709,18 @@ def debt_key(entry: dict) -> tuple:
     return entry.get("file"), entry.get("marker"), entry.get("nth")
 
 
-def main_debt(root: Path, ref: str, config_rel: str) -> list | None:
-    """The debt of the configuration of `ref`; None when main has no configuration (or no debt in it) yet."""
+def main_list(root: Path, ref: str, config_rel: str, key: str) -> list | None:
+    """The list `key` (`debt` or `exclude`) of the configuration of `ref`; None when main has no configuration (or no such list in it) yet."""
     if git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False).returncode != 0:
         raise Refused(refusal("%s cannot be read: the debt may only shorten against it" % ref, "fetch it with git fetch origin main, or give --main-ref a ref that exists"))
     if Path(config_rel).is_absolute() or not git(root, "ls-tree", "--name-only", ref, "--", config_rel).stdout.strip():
         return None   # a configuration given from outside the repository (--config) has no copy on main
     shown = git(root, "show", "%s:%s" % (ref, config_rel))
     try:
-        debt = json.loads(shown.stdout).get("debt")
+        found = json.loads(shown.stdout).get(key)
     except ValueError as err:
         raise Refused(refusal("the configuration of %s is not JSON: %s" % (ref, err), "correct the JSON of the configuration on %s" % ref))
-    return debt if isinstance(debt, list) else None
+    return found if isinstance(found, list) else None
 
 
 def entry_lines(config_text: str) -> list[int]:
@@ -722,6 +730,54 @@ def entry_lines(config_text: str) -> list[int]:
     for m in re.finditer(r"\{[^{}]*\}", config_text[start:] if start >= 0 else ""):
         lines.append(config_text.count("\n", 0, start + m.start()) + 1)
     return lines
+
+
+# ---------------------------------------------------------------------------------------------------------------------- the excluded files
+def list_of_objects(cfg: dict, key: str, config_rel: str, shape: str) -> list:
+    """The list `key` of the configuration (absent: empty); refuses (exit 2) a value that is not a list of objects."""
+    listed = cfg.get(key, [])
+    if not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
+        raise Refused(refusal("`%s` of %s is not a list of objects" % (key, config_rel), "write `%s` in %s as a list of %s" % (key, config_rel, shape)))
+    return listed
+
+
+def matches_path(pattern: str, rel: str) -> bool:
+    """A path is an exact path of the repository or a strict glob: fnmatch on each segment, so `*` never crosses a `/`."""
+    parts, names = pattern.split("/"), rel.split("/")
+    return len(parts) == len(names) and all(fnmatch.fnmatchcase(n, p) for p, n in zip(parts, names))
+
+
+def excluded_files(cfg: dict, config_rel: str, files: list[str]) -> list[tuple[dict, list[str]]]:
+    """Each entry of `exclude` with the tracked files it takes ([] for an entry that is malformed or takes none)."""
+    out = []
+    for e in list_of_objects(cfg, "exclude", config_rel, "{path, why}"):
+        pattern = e.get("path")
+        ok = isinstance(pattern, str) and pattern.strip() and "**" not in pattern and not pattern.startswith("/")
+        out.append((e, [rel for rel in files if matches_path(pattern, rel)] if ok else []))
+    return out
+
+
+def judge_exclude(cfg: dict, config_rel: str, config_text: str, files: list[str], main: list | None, main_ref: str) -> list[str]:
+    """The problems of `exclude`: an entry with no `path` (or a recursive or absolute one), with no `why`, that takes no tracked file (an old
+    exclusion), or, when main has the list, that main does not have."""
+    problems: list[str] = []
+    lines = element_lines(config_text, "exclude")
+    main_paths = None if main is None else {m.get("path") for m in main if isinstance(m, dict)}
+    for i, (e, taken) in enumerate(excluded_files(cfg, config_rel, files)):
+        where = "%s:%d" % (config_rel, lines[i] if i < len(lines) else 1)
+        pattern = e.get("path")
+        if not isinstance(pattern, str) or not pattern.strip() or "**" in pattern or pattern.startswith("/"):
+            problems.append(report(where, "an entry of `exclude` has no usable `path` (%r)" % (pattern,),
+                                    "write `path` as a path of the repository or a glob with no `**`, e.g. \"scripts/ci_ab_*.py\""))
+            continue
+        if not isinstance(e.get("why"), str) or not e["why"].strip():
+            problems.append(report(where, "the entry `%s` of `exclude` has no `why`" % pattern, "say why the files only speak of what they are, never of a difference from retail or stock"))
+        if not taken:
+            problems.append(report(where, "the entry `%s` of `exclude` takes no tracked file: an old exclusion" % pattern, "remove the entry, or correct its `path`"))
+        if main_paths is not None and pattern not in main_paths:
+            problems.append(report(where, "`exclude` grows: the entry `%s` is not in `exclude` of %s" % (pattern, main_ref),
+                                    "`exclude` may only shorten; write the test that measures the difference, or " + FIX_WRITE))
+    return problems
 
 
 # ---------------------------------------------------------------------------------------------------------------------- the exception files
@@ -827,6 +883,8 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
         entries[debt_key(e)] = i
 
     problems += judge_exception_files(root, cfg, config_rel)
+    files = tracked_files(root)
+    problems += judge_exclude(cfg, config_rel, config_text, files, main_list(root, main_ref, config_rel, "exclude"), main_ref)
     occurrences = scan(root, skip)
     in_debt: set[tuple] = set()
     referenced = 0
@@ -851,7 +909,7 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
             problems.append(report(at(i), "stale debt entry: no occurrence without a reference is the #%s \"%s\" of %s" % (key[2], key[1], key[0]),
                                     "remove the entry (the debt shortens with the code), and renumber `nth` if an occurrence before it went"))
 
-    main = main_debt(root, main_ref, config_rel)
+    main = main_list(root, main_ref, config_rel, "debt")
     if main is not None:
         main_keys = {debt_key(e) for e in main if isinstance(e, dict)}
         for key, i in entries.items():
@@ -891,11 +949,14 @@ def run(argv: list[str]) -> int:
         except ValueError as err:
             raise Refused(refusal("%s is not JSON: %s" % (config_rel, err), "correct the JSON of %s" % config_rel))
         bind_rule(root, config_rel, cfg)
-        skip = {config_rel, cfg["rule"], Path(__file__).name} | {rel for rel, _ in exception_files(cfg, config_rel)}
+        excluded = excluded_files(cfg, config_rel, tracked_files(root))
+        skip = {config_rel, cfg["rule"], Path(__file__).name} | {rel for rel, _ in exception_files(cfg, config_rel)} | {rel for _, taken in excluded for rel in taken}
         if args.inventory:
             for occ in scan(root, skip):
                 print("%s:%d: %s #%d %s | %s" % (occ.file, occ.line, occ.marker, occ.nth,
                                                   "; ".join("%s::%s" % r for r in occ.refs) or "NO REFERENCE", occ.text))
+            for e, taken in excluded:
+                print("exclude %s: %d files: %s | %s" % (e.get("path"), len(taken), ", ".join(taken) or "none", e.get("why")))
             return 0
         problems, counts = judge(root, cfg, config_rel, config_text, args.main_ref, skip)
     except Refused as err:

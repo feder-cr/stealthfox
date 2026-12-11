@@ -522,6 +522,105 @@ def test_a_sentence_that_names_retail_keeps_its_marker_and_the_bare_form_counts_
     assert code == 1 and out.count('"%s" is declared with no' % MARKER) == 1 and BARE not in out, out
 
 
+# ------------------------------------------------------------------------------------------------------------------ the excluded files
+def exclusion(path: str, why: str = "these files only compare two builds of ours") -> dict:
+    return {"path": path, "why": why}
+
+
+def test_a_file_taken_by_exclude_gives_no_occurrences_and_one_that_is_not_taken_does(tmp_path):
+    files = {"tools/ab_one.py": declared("one"), "tools/ab_two.py": declared("two"), "docs/other.md": declared("three")}
+    code, out = run(wrapper_repo(tmp_path / "none", files, debt=[entry("tools/ab_one.py"), entry("tools/ab_two.py"), entry("docs/other.md")]))
+    assert code == 0 and "3 occurrences" in out, out
+    code, out = run(wrapper_repo(tmp_path / "taken", files, debt=[entry("docs/other.md")], exclude=[exclusion("tools/ab_*.py")]))
+    assert code == 0 and "1 occurrences" in out, out
+    code, out = run(wrapper_repo(tmp_path / "left", files, debt=[entry("docs/other.md")], exclude=[exclusion("tools/ab_one.py")]))
+    assert code == 1 and "tools/ab_two.py:1:" in out and "is declared with no" in out, out
+
+
+def test_a_glob_of_exclude_never_crosses_a_slash(tmp_path):
+    files = {"tools/ab_one.py": declared("one"), "tools/deep/ab_two.py": declared("two")}
+    code, out = run(wrapper_repo(tmp_path, files, exclude=[exclusion("tools/*.py")]))
+    assert code == 1 and "tools/deep/ab_two.py:1:" in out and "tools/ab_one.py" not in out.split("Rule:")[0], out
+
+
+def test_an_entry_of_exclude_with_no_why_is_red(tmp_path):
+    for i, why in enumerate((None, "", "  ")):
+        item = {"path": "tools/ab_one.py"} if why is None else exclusion("tools/ab_one.py", why)
+        code, out = run(wrapper_repo(tmp_path / str(i), {"tools/ab_one.py": declared("one")}, exclude=[item]))
+        assert code == 1 and "has no `why`" in out and "tools/ab_one.py" in out and "Fix:" in out, (why, out)
+
+
+def test_an_entry_of_exclude_that_takes_no_tracked_file_is_red(tmp_path):
+    code, out = run(wrapper_repo(tmp_path, {"tools/ab_one.py": declared("one")}, exclude=[exclusion("tools/ab_*.py"), exclusion("tools/gone_*.py")]))
+    assert code == 1 and "`tools/gone_*.py` of `exclude` takes no tracked file" in out and out.count("takes no tracked file") == 1, out
+
+
+def test_an_entry_of_exclude_with_no_path_or_a_recursive_one_is_red(tmp_path):
+    for i, item in enumerate(({"why": "a reason"}, exclusion("tools/**/ab_one.py"), exclusion("/tools/ab_one.py"))):
+        code, out = run(wrapper_repo(tmp_path / str(i), {"tools/ab_one.py": declared("one")}, exclude=[item]))
+        assert code == 1 and "no usable `path`" in out and "Fix:" in out, (item, out)
+
+
+def test_an_exclude_that_is_not_a_list_of_objects_cannot_be_checked(tmp_path):
+    code, out = run(wrapper_repo(tmp_path, {}, exclude=["tools/ab_one.py"]))
+    assert code == 2 and "`exclude` of" in out and "is not a list of objects" in out, out
+
+
+def test_exclude_may_only_shorten_against_main_and_is_the_base_while_main_has_none(tmp_path):
+    files = {"tools/ab_one.py": declared("one"), "tools/ab_two.py": declared("two")}
+    code, out = run(wrapper_repo(tmp_path / "base", files, main=[], exclude=[exclusion("tools/ab_*.py")]))
+    assert code == 0, out                               # main has `exclude` too (the helper copies the key): nothing grows
+    repo = wrapper_repo(tmp_path / "grows", files, main=[], exclude=[exclusion("tools/ab_one.py")])
+    config = json.loads((repo / CONFIG).read_text(encoding="utf-8"))
+    config["exclude"] = [exclusion("tools/ab_one.py"), exclusion("tools/ab_two.py")]
+    (repo / CONFIG).write_text(json.dumps(config), encoding="utf-8")
+    code, out = run(repo)
+    assert code == 1 and "`exclude` grows: the entry `tools/ab_two.py` is not in `exclude` of origin/main" in out, out
+    assert out.count("`exclude` grows") == 1, out
+    repo = wrapper_repo(tmp_path / "nokey", files, main=[])                  # main has no `exclude` at all: the one of the change is the base
+    config = json.loads((repo / CONFIG).read_text(encoding="utf-8"))
+    assert "exclude" not in config
+    config["exclude"] = [exclusion("tools/ab_*.py")]
+    (repo / CONFIG).write_text(json.dumps(config), encoding="utf-8")
+    code, out = run(repo)
+    assert code == 0 and "0 occurrences" in out, out
+
+
+def test_the_inventory_lists_the_files_each_entry_of_exclude_takes(tmp_path):
+    files = {"tools/ab_one.py": declared("one"), "tools/ab_two.py": declared("two"), "docs/other.md": declared("three")}
+    repo = wrapper_repo(tmp_path, files, exclude=[exclusion("tools/ab_*.py", "the two tools"), exclusion("tools/nothing.py")])
+    done = subprocess.run([sys.executable, str(SCRIPT), "--root", str(repo), "--inventory"], capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "exclude tools/ab_*.py: 2 files: tools/ab_one.py, tools/ab_two.py | the two tools" in done.stdout, done.stdout
+    assert "exclude tools/nothing.py: 0 files: none |" in done.stdout, done.stdout
+    assert "docs/other.md:1:" in done.stdout and "tools/ab_one.py:1:" not in done.stdout, done.stdout
+
+
+# The files the `exclude` of the real configuration takes, one list for each entry: only the tools of the A/B oracles (the published engine against the
+# candidate, two builds of ours) and their tests. A path or a glob that takes a file that is not one of them is red here.
+EXPECTED_EXCLUDED = {
+    "scripts/ci_ab_host.py": ["scripts/ci_ab_host.py"],
+    "scripts/ci_ab_network.py": ["scripts/ci_ab_network.py"],
+    "scripts/ci_ab_oracle.py": ["scripts/ci_ab_oracle.py"],
+    "tests/test_ab_host.py": ["tests/test_ab_host.py"],
+    "tests/test_ab_host_e2e.py": ["tests/test_ab_host_e2e.py"],
+    "tests/test_ab_oracle_declared_differences.py": ["tests/test_ab_oracle_declared_differences.py"],
+}
+
+
+def test_the_exclude_of_the_wrapper_takes_exactly_the_files_of_the_ab_tools():
+    done = subprocess.run([sys.executable, str(SCRIPT), "--root", str(ROOT), "--inventory"], capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stdout + done.stderr
+    taken = {}
+    for line in done.stdout.splitlines():
+        if line.startswith("exclude "):
+            head = line[len("exclude "):].split(" | ")[0]
+            path, _, rest = head.partition(": ")
+            taken[path] = [] if rest.endswith("none") else rest.partition(" files: ")[2].split(", ")
+    assert taken == EXPECTED_EXCLUDED, taken
+    assert [e["path"] for e in json.loads((ROOT / CONFIG).read_text(encoding="utf-8"))["exclude"]] == list(EXPECTED_EXCLUDED)
+
+
 # ------------------------------------------------------------------------------------------------------------------ the exception files
 EXCEPTIONS = "ci/exceptions.json"
 LISTED = [{"file": EXCEPTIONS, "list": "exceptions"}]
@@ -582,7 +681,7 @@ def test_a_listed_file_that_is_missing_or_not_json_or_has_no_list_cannot_be_chec
     assert code == 2 and "is not a list of {file, list}" in out, out
 
 
-PINNED_SHA256 = "b3b8516f42c188d3f163722b7d8d8731483721e260e12b3361b04612847e32a1"
+PINNED_SHA256 = "f282a978059aebf708be48e3be1ccc8c00ed0b212afd97ed258614efb86178ce"
 
 
 def test_the_script_of_this_repository_is_the_pinned_copy_of_the_reference():
