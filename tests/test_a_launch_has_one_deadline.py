@@ -122,9 +122,10 @@ def test_an_actionability_timeout_is_playwright_s_timeout():
 
 
 @pytest.mark.unit
-def test_context_options_have_no_bound_of_their_own(monkeypatch):
+def test_context_options_have_no_bound_of_their_own(monkeypatch, lab_exit):
     """newContext carries no timeout in Playwright, like newPage (#321). The exit of the context's proxy is a made-up one (the subject is
-    the commands, not the measurement), and the zone is written because the lab address is in no geoip database."""
+    the commands, not the measurement), and the GeoIP database is the lab's (``lab_exit``): the core looks the exit up for the position of the session even when the zone is
+    written, and with no database declared it asks GitHub which one is the latest."""
     from invisible_core import _geo
     from _lab_egress import an_exit
     monkeypatch.setattr(_geo, "measure_exit", lambda proxy=None, stun_servers=(), **kw: an_exit(verdict="coherent"))
