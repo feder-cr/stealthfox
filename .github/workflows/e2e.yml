@@ -1593,6 +1593,7 @@ jobs:
   # The number of parts is written in no job: a step counts the rows of its system in ci/required-suites.json (DUALSTACK_PARTS: the rows, times the parts a job runs), and
   # tests/test_the_e2e_suite_is_accounted_for.py holds the `part` (Windows) or `pair` (Linux) list of each job to the numbers of those rows. The input `core_ref` (a dispatch only) installs a commit
   # of oss-invisible/core in place of the pinned core, for a proof of the matrix on a core that is not on the index yet.
+  # Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
   e2e-dualstack-linux:
     name: e2e (dualstack, linux, pair ${{ matrix.pair }})
     needs: [core-on-index, linux-deps-e2e]
@@ -1677,7 +1678,7 @@ jobs:
       - name: The GeoIP database (made by the repository, same bytes every run)
         shell: bash
         run: python scripts/ci_lab_geoip.py build
-      - name: origin/main of the wrapper, for the file of known differences (DUALSTACK_MAIN_KNOWN)
+      - name: origin/main of the wrapper, for tests/gates/dualstack_known_differences.json (DUALSTACK_MAIN_KNOWN)
         shell: bash
         run: |
           git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
@@ -1757,6 +1758,7 @@ jobs:
           pair, temp, parts = sys.argv[1], sys.argv[2], sys.argv[3:]
           row = ci_verdict.find_suite(ci_verdict.effective_rows("ci/required-suites.json"), "wrapper.e2e.dualstack.linux." + pair, "linux")
           # The row counts the tests of the junits of its parts together: every part is the same three tests (the control of the lab, the file of known differences, the cells).
+          # Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
           total, bad = 0, []
           for part in parts:
               try:
@@ -1914,7 +1916,7 @@ jobs:
         run: echo "FF=$(cd "$RUNNER_TEMP" && python -m invisible_playwright fetch | tail -1)" >> "$GITHUB_ENV"
       - name: The GeoIP database (made by the repository, same bytes every run)
         run: python scripts/ci_lab_geoip.py build
-      - name: origin/main of the wrapper, for the file of known differences (DUALSTACK_MAIN_KNOWN)
+      - name: origin/main of the wrapper, for tests/gates/dualstack_known_differences.json (DUALSTACK_MAIN_KNOWN)
         run: |
           git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
           if git show origin/main:tests/gates/dualstack_known_differences.json > "$RUNNER_TEMP/known-main.json" 2>/dev/null; then

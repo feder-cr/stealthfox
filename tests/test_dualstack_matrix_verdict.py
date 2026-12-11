@@ -12,6 +12,7 @@ What is held:
 * THE CONTROLS: retail not reaching IPv6 on cli46 and cli6, or reaching it on cli4, or a run that did not launch or read something, is red whatever ours does;
 * THE FILE of known differences: its shape, a reason and a line for every entry, only cells of the catalogue, no duplicate, no difference that was not measured, only a shortening against ``origin/main`` (and a
   pull request that introduces the file is free); and the verdict: undeclared is red, declared is not, a declared difference no longer seen is red, a slot a system cannot read is not judged;
+* Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared.
 * WINDOWS' PERIMETER: each cell that does not run there says which configuration of ``lab.WINDOWS_WHY_OS`` it lacks.
 """
 from __future__ import annotations
@@ -1003,6 +1004,7 @@ def test_a_retail_run_that_did_not_launch_was_not_made_or_did_not_read_something
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the file of known differences
+# stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
 
 def entry(cell: str = "proxy-http-v4first", signature: str = "tcp.dual ours=ok/4/h2 retail=ok/6/h2", **changes: str) -> Dict[str, str]:
     return {**{"cell": cell, "signature": signature, "why": "a reason", "closes": "74: a line"}, **changes}
@@ -1263,7 +1265,7 @@ def test_the_strict_socks5_relay_is_read_like_socks5_both_and_its_ice_must_succe
     assert m.road_references(m.road("socks5", "v6first", "strict")) == (m.Reference("cli46", "standard"), None)
     config = [c for c in m.proxy_configs(m.WHERE_PX, FAKE_HOST, ("c", "k")) if c["name"] == "socks5-strict-v4"]
     assert len(config) == 1 and config[0]["udp"] == "strict" and proxies.ProxyConfig.from_dict(config[0]).udp == proxies.UDP_STRICT
-    # a srflx born through the relay is the column that says the ICE succeeded: its loss is a difference against retail on cli4
+    # a srflx born through the relay is the column that says the ICE succeeded: when it is lost, the comparison on cli4 finds the column missing on ours
     retail = record(rtc=webrtc([candidate("host", None, "mdns"), candidate("srflx", 4, "rt4.wan4")], [{"family": 4, "protocol": "udp", "matches_host": False}]))
     ours = record(rtc=webrtc([candidate("host", None, "mdns")]))
     differences, _ = m.compare(m.readings(ours, dests=[]), m.readings(retail, dests=[]), m.readings(retail, dests=[]))

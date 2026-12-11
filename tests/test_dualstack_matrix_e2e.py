@@ -10,6 +10,7 @@ writes a report (JSON and Markdown, one pair for each part) in the folder ``DUAL
 * ``INVPW_BINARY_PATH`` is the engine under test and ``INVPW_RETAIL_FIREFOX`` the retail 159; either one missing is red, never a skip.
 * The v6 the core declares is read from the environment of the browser's own process (``STEALTHFOX_WEBRTC_NETWORK``) while the cell runs: what the core wrote, never a comment.
 * The known differences are ``tests/gates/dualstack_known_differences.json``: a difference nobody declares is red, and a declared one that is no longer seen is red.
+* Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared.
 
 Windows runs the cells it can (the dual-stack adapter with the services' ``--declared-exits``) and says, with ``lab.WINDOWS_WHY_OS``, why each other one is not there; the report holds that perimeter.
 """

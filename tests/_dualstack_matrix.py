@@ -27,6 +27,7 @@ no proxy road). On cli46u and behind a proxy without a UDP relay HTTP/3 cannot a
 
 THE KNOWN DIFFERENCES (``tests/gates/dualstack_known_differences.json``): one entry per difference, ``cell``, ``signature`` (the text ``judge`` recomputes from the records), ``why``, ``closes``, and ``until_engine`` where an engine closes it (the entry declares nothing from that engine on). A difference no entry declares
 is red; an entry whose difference is no longer seen is red; the file may only shorten against ``origin/main`` (``known_problems``).
+Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared.
 """
 from __future__ import annotations
 
@@ -441,7 +442,9 @@ def cells_catalogue() -> Tuple[Cell, ...]:
 
 
 def judged_ids() -> List[str]:
-    """The ids an entry of the file of known differences may name: the cells of the catalogue and the proxy diagnoses (ours is judged there)."""
+    """The ids an entry of the file of known differences may name: the cells of the catalogue and the proxy diagnoses (ours is judged there).
+    stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
+    """
     return [c.id for c in cells_catalogue()] + [d.id for d in PROXY_DIAGNOSES]
 
 
@@ -1482,6 +1485,7 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the known differences
+# stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
 
 KNOWN_KEYS = ("cell", "signature", "why", "closes")
 #: ``until_engine`` is the number of the first engine that closes the difference: an entry that has it declares nothing for an engine at or after that number (the difference is red there if it is seen, and
@@ -1504,7 +1508,9 @@ def entry_applies(entry: Dict[str, Any], engine: Optional[int] = None) -> bool:
 
 def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, Any]], main_status: str = "present") -> List[str]:
     """What is wrong with the file of known differences ``raw``: its shape, an entry without a reason, a cell the catalogue lacks, a difference nobody can declare (one that was not measured), a duplicate,
-    and (``main`` is the file of ``origin/main``, None when main has none) an entry main does not have: the file may only shorten, and the pull request that introduces it is free."""
+    and (``main`` is the file of ``origin/main``, None when main has none) an entry main does not have: the file may only shorten, and the pull request that introduces it is free.
+    stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
+    """
     if main_status == "unknown":
         return ["the file of main cannot be read (%s is not in this checkout): fetch it with `git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main`" % MAIN_REF]
     problems: List[str] = []
@@ -1618,6 +1624,7 @@ def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perime
         if slot in perimeters.get(cell_id, Perimeter()).skip_slots:
             continue
         verdict.rows.append({"cell": cell_id, "column": entry["signature"].split(" ", 1)[0], "signature": entry["signature"], "status": "no longer seen", "why": entry["why"], "closes": entry["closes"]})
+        # Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
         verdict.red.append("cell %s: the known difference %r is no longer seen (%s). Where: %s. How: delete the entry, the product closed it (a known difference that is not seen anymore fails the gate)"
                            % (cell_id, entry["signature"], entry["closes"], KNOWN_RELATIVE))
     return verdict

@@ -270,7 +270,7 @@ def effective_prefs(case: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def side_prefs(side: str, case: Dict[str, Any]) -> Dict[str, Any]:
-    """The prefs that differ from the retail default on ``side``: ``effective_prefs`` for both, and for the retail one also ``RETAIL_RESTORED_PREFS`` (what Marionette's recommended prefs changed, put back; a pref of the case wins)."""
+    """The prefs set on ``side`` beyond the defaults of the retail build: ``effective_prefs`` for both, and for the retail one also ``RETAIL_RESTORED_PREFS`` (what Marionette's recommended prefs changed, put back; a pref of the case wins)."""
     prefs = dict(effective_prefs(case))
     if side == "retail":
         for name, value in RETAIL_RESTORED_PREFS.items():

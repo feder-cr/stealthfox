@@ -622,7 +622,7 @@ def test_the_wrapper_is_launched_with_the_prefs_the_road_and_the_certificates_of
     assert seen["kwargs"]["proxy"] == {"server": "http://px.test:8", "username": "u", "password": "p"}
     assert seen["kwargs"]["extra_prefs"] == {"a.b": 1, HTTP3_PREF: False, "media.navigator.permission.disabled": True, "media.navigator.permission.fake": True,
                                          "media.navigator.streams.fake": True}
-    assert record["prefs_that_differ"][HTTP3_PREF] is False, "the record lists it among the prefs that differ from the retail default"
+    assert record["prefs_that_differ"][HTTP3_PREF] is False, "the record lists it among the prefs set beyond the defaults of the retail build"
     assert seen["page_options"] == {"ignore_https_errors": True}
     assert seen["environment"] == {"REQUESTS_CA_BUNDLE": "ca.pem", "STEALTHFOX_GEOIP_MMDB": "geo.mmdb", "STEALTHFOX_WEBRTC_NETWORK": "v4=a;v6=0;p6="}
     assert record["declaration"] == "v4=a;v6=0;p6=" and "password" not in json.dumps(record) and record["road"] == {"kind": "http", "host": "px.test", "port": 8}
