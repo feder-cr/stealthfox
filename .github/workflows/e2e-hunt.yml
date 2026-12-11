@@ -156,9 +156,9 @@ jobs:
           AB_NETWORK_HUNT: webrtc:${{ inputs.ab_network_webrtc_seed }}:${{ inputs.runs }}
         run: |
           set -u
-          if [ "$RUNNER_OS" = "Linux" ]; then PRE="xvfb-run -a"; else PRE=""; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then PRE=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"); else PRE=(); fi
           mkdir -p network
-          $PRE python -u scripts/ci_ab_network.py ab --a-a --out network --published-binary "$FF"
+          "${PRE[@]}" python -u scripts/ci_ab_network.py ab --a-a --out network --published-binary "$FF"
 
       - name: Loop until it catches one
         if: inputs.ab_network_webrtc_seed == ''
@@ -173,13 +173,13 @@ jobs:
           # variable contains backslashes and does not cross bash reliably.
           # xvfb only where it exists; on Windows the browser goes to the
           # runner's desktop.
-          if [ "$RUNNER_OS" = "Linux" ]; then PRE="xvfb-run -a"; else PRE=""; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then PRE=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"); else PRE=(); fi
           captured=0
           for n in $(seq 1 "$runs"); do
             log="evidence/runs/run_$(printf '%02d' "$n").log"
             t0=$(date +%s)
             set +e
-            $PRE python -u scripts/run_e2e.py "$FF" > "$log" 2>&1
+            "${PRE[@]}" python -u scripts/run_e2e.py "$FF" > "$log" 2>&1
             code=$?
             set -e
             dur=$(( $(date +%s) - t0 ))

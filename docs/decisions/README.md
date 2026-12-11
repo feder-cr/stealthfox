@@ -24,3 +24,4 @@ the engine in [firefox_antidetect_patch](https://github.com/oss-invisible/firefo
 | [wrapper-14](wrapper-14-no-timed-wait-the-tab-waits-for-the-event.md) | No timed wait, the tab waits for the event. |
 | [wrapper-15](wrapper-15-cli-with-two-commands.md) | The CLI has two commands, and no cache management. |
 | [wrapper-16](wrapper-16-narrow-public-surface-core-is-the-one-implementation.md) | A narrow public surface, and the core is the one implementation. |
+| [wrapper-17](wrapper-17-a-difference-from-retail-cites-its-stock-test.md) | A written gap with retail or stock needs the test that compares it. |

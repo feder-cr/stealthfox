@@ -1,0 +1,80 @@
+{
+  "rule": "docs/decisions/wrapper-17-a-difference-from-retail-cites-its-stock-test.md",
+  "kind": "wrapper",
+  "lists": [
+    "ci/required-suites.json"
+  ],
+  "debt": [
+    {
+      "file": "docs/ipv6-vs-ipv4-which-does-your-proxy-use.md",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: E1/E4, #651",
+      "why": "With no proxy, on a machine that has IPv4 and IPv6, the page sees IPv4 candidates only and a retail browser also shows IPv6; no round compares the two on a dual-stack network (the lab of #651)."
+    },
+    {
+      "file": "docs/webrtc-ipv6-leak-proxy.md",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: E1/E4, #651",
+      "why": "The same difference as the page on the proxy family (IPv4 only with no proxy on a dual-stack machine, IPv6 too on retail); it closes with the dual-stack comparison against retail."
+    },
+    {
+      "file": "tests/data/ab_host_expected_firefox_72.json",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: da assegnare (riga solo host del confronto sull'host)",
+      "why": "A host-only row: our firefox.exe differs from retail in its resources and no page reads them. The row is written by hand (the retail derivation refuses a path retail windowed does not read), so no test has this difference as its expected outcome against retail."
+    },
+    {
+      "file": "tests/test_ab_host.py",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: da assegnare (riga solo host del confronto sull'host)",
+      "why": "The test pins the reason of the same host-only row (our firefox.exe differs from retail in its resources); the comparison with retail that makes the row an expectation is not written."
+    },
+    {
+      "file": "tests/fakeweb/JOURNEY.md",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: da assegnare (fakeweb, fetch annullata dalla pagina)",
+      "why": "A fetch that the page aborts never ends on stock Firefox and ours closes it with requestfailed; the fake-web round compares the two but avoids the case on purpose, so no test has this difference as its expected outcome."
+    },
+    {
+      "file": "tests/test_the_maximized_window_frames_and_popups_read_retail_e2e.py",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: da assegnare (finestra massimizzata, scarto di un pixel)",
+      "why": "The docstring of the e2e test says that, away from scale 1.0, the offset of the events may differ from retail by one pixel; no `stock-test:` reference names the test that holds this as its declared expectation."
+    },
+    {
+      "file": "tests/test_webgpu_adapter_is_declared_e2e.py",
+      "marker": "difference from retail",
+      "nth": 1,
+      "closes": "74: da assegnare (webgpu, adattatore dell'host)",
+      "why": "The docstring says that the features and limits of the adapter of the host differ from retail's; no `stock-test:` reference names the test that compares them against retail."
+    }
+  ],
+  "exclude": [
+    {
+      "path": "scripts/ci_ab_host.py",
+      "why": "The host oracle: it records the footprint of a run of the published engine and of the candidate and judges the difference between the two builds of ours; every sentence of it that speaks of a declared difference is about that comparison (published against candidate), never about retail or stock."
+    },
+    {
+      "path": "scripts/ci_ab_network.py",
+      "why": "The network oracle: it compares the requests of the published engine with those of the candidate; its declared differences are the ones a release is known to make between two builds of ours, never a difference from retail or stock."
+    },
+    {
+      "path": "scripts/ci_ab_oracle.py",
+      "why": "The page oracle: it compares the dumps of the published engine with those of the candidate; its declared differences are the rows that say how a release differs from the published set, never a difference from retail or stock."
+    },
+    {
+      "path": "tests/test_ab_host_e2e.py",
+      "why": "The end-to-end run of the host oracle: it reads the declared differences of the A/B between the published engine and the candidate (two builds of ours)."
+    },
+    {
+      "path": "tests/test_ab_oracle_declared_differences.py",
+      "why": "The declared differences of the page oracle, judged against the runs of the published engine and of its final candidate (two builds of ours), not against retail or stock."
+    }
+  ]
+}
