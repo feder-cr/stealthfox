@@ -713,7 +713,7 @@ def test_every_tag_the_protocol_validator_accepts_is_a_tag_this_module_handles()
     assert set(_arguments.VALUE_TAGS) == (validator - {"id"}) | page_side
 
 
-# --- the divergences from stock, each pinned by the TEXT it answers with -------------------------------------------------------------------
+# --- the divergences from stock Playwright, each pinned by the TEXT it answers with -------------------------------------------------------------------
 
 REFUSED_HANDLE = ("%s cannot carry a JSHandle: it is read in the utility world, through the core, where the handle's object does not exist, and used to "
                   "arrive as null. Pass the handle's value (json_value) or its properties instead")
