@@ -215,6 +215,8 @@ def _page(engine):
     page._screencast_lock = threading.Lock()
     page._screencast_starting = False
     page._screencast_early = None
+    page._screencast_stop_pending = False
+    page._screencast_changed = threading.Condition(page._screencast_lock)
     page.context = SimpleNamespace(browser=SimpleNamespace(conn=engine))
     engine.page = page
     return page, up
@@ -479,6 +481,7 @@ def test_a_stop_while_the_early_frame_is_handed_up_returns_after_its_ack():
     conn.page = page
     page.server.attach(Client())
     page._screencast_lock = _WatchedLock(stop_is_over_or_waiting)
+    page._screencast_changed = threading.Condition(page._screencast_lock)
 
     failures = []
 

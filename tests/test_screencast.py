@@ -71,6 +71,8 @@ def _bare_page(conn):
     page._screencast_lock = threading.Lock()
     page._screencast_starting = False
     page._screencast_early = None
+    page._screencast_stop_pending = False
+    page._screencast_changed = threading.Condition(page._screencast_lock)
     page.context = SimpleNamespace(browser=SimpleNamespace(conn=conn))
     return page, up
 

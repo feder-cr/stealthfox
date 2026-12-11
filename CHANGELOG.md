@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   its acknowledgement go out after `stop()` had returned. The effect was small: the bundled client clears `on_frame` before
   it sends the stop, so the frame never reached the callback, and the engine ignores the acknowledgement of a screencast
   that is no longer running.
+- A `page.screencast.stop()`, a page close or a detach that arrives while `page.screencast.start()` is still waiting for the
+  engine's reply now stops the engine's screencast. Before, it returned without stopping it, the engine kept capturing, and the
+  next `start()` raised "a screencast is already running".
 
 ## [0.63.1] - 2026-12-10
 

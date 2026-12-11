@@ -3371,6 +3371,13 @@ class PageDispatcher(Dispatcher):
         self._screencast_lock = threading.Lock()
         self._screencast_starting = False
         self._screencast_early: Optional[Dict] = None
+        # ⛔ A STOP DURING A START (see `op_screencast_start`). `op_screencast_stop`
+        # waits on this condition, built on the lock above, until the start has
+        # ended; `_stop_screencast` cannot wait (it can run on the reader thread,
+        # the one that delivers the start's reply), so it leaves the flag and the
+        # start stops the engine's screencast itself.
+        self._screencast_stop_pending = False
+        self._screencast_changed = threading.Condition(self._screencast_lock)
         conn = context.browser.conn
         # ⛔ THIS PAGE'S OWN EVENTS ARE HELD FROM HERE, not dropped. A page the
         # SITE opened has usually sent its document request, and often had the
@@ -3942,6 +3949,12 @@ class PageDispatcher(Dispatcher):
             running = self._screencast_id
             self._screencast_id = None
             self._screencast_early = None
+            # ⛔ NO WAIT HERE: this can run on the reader thread, which is the
+            # one that delivers the reply of a start in progress. The start
+            # sees the flag where it would store the id and stops the engine
+            # itself (`op_screencast_start`).
+            if self._screencast_starting:
+                self._screencast_stop_pending = True
         if running:
             self.conn.post("Page.stopScreencast", {}, session=self.session)
 
@@ -4969,9 +4982,18 @@ class PageDispatcher(Dispatcher):
             })
             screencast_id = result["screencastId"]
         except BaseException:
+            # ⛔ EVERY WAY THE START ENDS WITHOUT AN ID COMES HERE, and a stop
+            # waiting for it is woken from here: an error reply, a closed
+            # pipe (the reader answers each pending command with a "closed"
+            # mark, `Connection._read_loop`, and `send` raises
+            # `TargetClosedError`), a detach that interrupts the session's
+            # waits (`Interrupted`). Nothing is running in the engine, so
+            # there is nothing to stop.
             with self._screencast_lock:
                 self._screencast_starting = False
                 self._screencast_early = None
+                self._screencast_stop_pending = False
+                self._screencast_changed.notify_all()
             raise
         # ⛔ THE FRAME HELD DURING THE START IS HANDED UP UNDER THE LOCK, in the
         # block that stores the id. Handed up after the lock was let go, a stop
@@ -4982,18 +5004,46 @@ class PageDispatcher(Dispatcher):
         # until frame and ack are out. The reader's frames do not take this
         # path: they hand up outside the lock, in wire order before the reply
         # to the stop.
+        #
+        # ⛔ A STOP THAT CAME DURING THE START IS DONE HERE. The engine had not
+        # answered yet, so `_stop_screencast` (close, detach) found no id and
+        # returned, and the engine kept capturing a screencast nobody owned,
+        # frames handed up and acknowledged, the next `start()` told "already
+        # running". It left `_screencast_stop_pending`: the id is not stored,
+        # the held frame is dropped (no hand-up) and the engine is stopped
+        # from here, with `post` like `_stop_screencast` (the page may be
+        # closing, and a failed stop is not this start's to report). The post
+        # goes out under the lock, before `_screencast_starting` is cleared,
+        # so a new start cannot send its command ahead of it. A stop from
+        # `op_screencast_stop` waits instead: `notify_all` wakes it once the
+        # id is in (it then stops that id) or the flag was handled.
         with self._screencast_lock:
-            self._screencast_id = screencast_id
-            self._screencast_starting = False
-            early, self._screencast_early = self._screencast_early, None
-            if early is not None:
-                self._hand_up_screencast_frame(screencast_id, early)
+            try:
+                self._screencast_starting = False
+                early, self._screencast_early = self._screencast_early, None
+                if self._screencast_stop_pending:
+                    self._screencast_stop_pending = False
+                    self.conn.post("Page.stopScreencast", {}, session=self.session)
+                else:
+                    self._screencast_id = screencast_id
+                    if early is not None:
+                        self._hand_up_screencast_frame(screencast_id, early)
+            finally:
+                # Also when the hand-up raises: a stop must never be left waiting.
+                self._screencast_changed.notify_all()
         # The client's `start()` reads an optional `artifact` from the reply
         # for the video-file case, which does not exist here.
         return {}
 
     def op_screencast_stop(self, params: Dict) -> Any:
-        with self._screencast_lock:
+        with self._screencast_changed:
+            # ⛔ A START IN PROGRESS IS WAITED FOR, on its end and nothing else:
+            # until it stores the id this stop would find none, return, and
+            # leave the engine's screencast running. The start always ends
+            # (its reply, an error reply, or the connection closing wakes the
+            # pending command) and notifies from both of its exits.
+            while self._screencast_starting:
+                self._screencast_changed.wait()
             running = self._screencast_id
             self._screencast_id = None
             self._screencast_early = None
