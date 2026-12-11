@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """No difference from retail is declared without the test that compares it (Python >= 3.11, standard library only).
 
-THE RULE is the decision file named by the `rule` of the repository's configuration (a path such as `docs/decisions/<id>.md`): a residual,
-known or intended difference of the browser from Firefox retail or stock, written in code, in a document, in a decision or in an exception file,
-exists only with the reference to a test that measures it against retail or stock, on the network or the machine where it shows. That test is in
-a round, and the difference is its declared expectation. The case that bought the rule is #651: the text said "only IPv4" and no round had IPv6.
+THE RULE is the decision file named by the `rule` of the repository's configuration (a path such as `docs/decisions/<id>.md`): a sentence
+that says "the browser differs from Firefox retail or stock" as a residual, known or intended gap, written in code, in a document, in a decision or
+in an exception file, exists only with the reference to a test that measures it against retail or stock, on the network or the machine where it
+shows. That test is in a round, and the gap is its declared expectation. The case that bought the rule is #651: the text said "only IPv4" and no round had IPv6.
 
     python <this script> [--root <repo>] [--config <file>] [--main-ref origin/main] [--inventory]
 
@@ -16,16 +16,16 @@ repository has `tools/failure.py` it builds the line with that constructor, and 
 
 THE CHECK
 1. SCAN. Every tracked text file (`git ls-files`; a NUL byte in the first 8 KiB means binary and the file is skipped), except this script, the
-   configuration and the rule file (the decision that defines the form), is searched for a DIFFERENCE FROM RETAIL OR STOCK, case-insensitively, on
-   word edges. A sentence is a difference only when it says the browser differs from retail or stock and NAMES retail or stock in that same sentence
-   (stock Playwright is another product: not a term). Two shapes say so (the name of the marker is the `marker` of a debt entry):
+   configuration, the rule file (the decision that defines the form) and the exception files (EXCEPTION FILES below), is searched, case-insensitively and on word edges, for the sentence that
+   says the browser is not as retail or stock is. A sentence counts only when it says "the browser differs from retail or stock" and NAMES retail
+   or stock in that same sentence (stock Playwright is another product: not a term). Two shapes say so (the name of the marker is the `marker` of a debt entry):
      * "difference from retail": (1) a word of difference (difference, deviation, divergence, differ, differs, different, diverge) followed by
        from, against, versus or vs and then retail or stock, with or without "the", "our" or "Firefox" ("a difference from retail", "differs from
        Firefox stock", "different from the stock one"); (2) a difference that is declared, known, residual, intentional, deliberate or remaining,
-       with retail or stock in the same sentence, before it or after it ("a known difference of the screen against the retail", "a retail browser
+       in a sentence that also names its reference, before it or after it ("a known difference of the screen against the retail", "a retail browser
        would also show IPv6, and that is a known difference");
      * "differenza dal retail": the same in Italian (differenza, divergenza, diverso, differisce, scostamento; dal, dallo, contro, rispetto al;
-       differenza residua, nota, dichiarata);
+       differenza residua, nota, dichiarata).
      * "unlike retail": "unlike retail", "unlike stock", "unlike the Firefox retail".
    A sentence ends at a full stop, an exclamation or a question mark followed by a space or a line break, and at a blank line; shape (1) is also
    cut at a colon or a semicolon. A line break inside a sentence (and a comment leader after it) does not end it; in code it ends it unless the
@@ -34,10 +34,13 @@ THE CHECK
    of the A/B between our release and our candidate"); retail or stock in the next sentence; a statement about retail or stock ("stock does not
    read the adapters", "behaves like stock"); "undeclared differences"; "unlike retail-capture.yml" (a name that goes on with a hyphen or a letter
    is another word); a phrase quoted whole ("ours differs from stock"); and a clause that, before the word of difference, states a condition, a
-   negation, a hypothesis, the past, a verdict or a generic rule: when, whenever, if, unless, until, whether, where, no, not, never, nothing, without,
-   would, was, were, red, every, any, each, all ("fails when the lists differ from retail", "every difference from retail is a leak", "RED, ours
-   differs from stock"); in Markdown, a sentence under the `**Why.**` or `**Don't.**` part of a decision; in Python, the message of a `raise`
-   (the verdict of a check).
+   verdict or a generic rule: when, whenever, if, unless, until, whether, where, se, red, every, any, each, all ("fails when the lists differ from
+   retail", "every difference from retail is a leak", "RED, ours differs from stock"); and a negation, the past or a hypothesis that stands next
+   to the word of difference: no, not, never, nothing, without, nessun, nessuno, nessuna, was, were, would, with at most 3 words between it and the
+   marker, the words separated only by spaces or by a line break and a comment leader, and no punctuation between ("no difference from retail",
+   "it does not differ from retail", "it was the only divergence from stock"; with a comma between, or 4 words, the sentence is read as it
+   stands: in "not met, the rows differ from stock" the negation no longer reaches the marker); in Markdown, a sentence under the `**Why.**` or `**Don't.**`
+   part of a decision; in Python, the message of a `raise` (the verdict of a check).
 2. REFERENCE. Every occurrence needs `stock-test: <path>::<name>` in the same paragraph. The paragraph is
      * text and Markdown: up to the blank line;
      * a code comment: the contiguous block of comment lines; a docstring or any multi-line string: its paragraph up to the blank line inside it;
@@ -51,6 +54,13 @@ THE CHECK
    line: lines move), the line of the plan that closes it ("<plan>: <label>"), and why it is not done yet. The debt is compared with the one of
    `origin/main` and may only SHORTEN. Red: an entry that main does not have; an occurrence with no reference and no entry; an entry that matches no
    occurrence without a reference ("stale"). While main has no configuration, or no debt in it, the debt of the change that creates it is the base.
+
+EXCEPTION FILES (`exception_files` in the configuration, a list of {"file": "<repo path>", "list": "<key of the list in that JSON file>"})
+  A file that lists exceptions to a comparison with retail or stock is read by its structure, never by its description: the scan skips it, and the
+  check reads the JSON. Every entry of the list is an object with "stock_test": "<path>::<name>" that passes the reference check of step 3 (the
+  file exists, holds the test, the test is in a round); an entry without it, or with a reference that is not good, is a problem, and an entry of an
+  exception file never goes to the debt. An empty list requires nothing and is no debt. A listed file that is not there, is not JSON, or whose key
+  is not a list refuses the check (exit 2), as any other broken configuration does.
 
 KINDS (`kind` in the configuration; a test is in a round when ANY round of its kind covers it)
   core      {"kind": "core", "selection_from": "<tests/test_...py>"}
@@ -96,11 +106,11 @@ CONFIG_PATHS = ("ci/differences-have-a-stock-test.json", "tools/differences-have
 SYSTEMS = ("linux", "windows")
 NO_RULE = "none (the configuration that names it was not read)"
 
-# A difference from retail or stock is one sentence that says the browser differs from retail or stock and names retail or stock in it. Two
-# shapes say so. (1) A word of difference followed by what it is from: "a difference from retail", "differs from Firefox stock". (2) A difference
-# that is declared, known, residual, intentional or deliberate, with retail or stock in the same sentence, before it or after it ("a known difference
+# What the check looks for is one sentence that says the browser is not as retail or stock is and names retail or stock in it. Two shapes say
+# so. (1) A word of difference followed by what it is from: "a difference from retail", "differs from Firefox stock". (2) A difference that is
+# declared, known, residual, intentional or deliberate, in a sentence that also names its reference, before it or after it ("a known difference
 # of the screen against retail", "a retail browser would also show IPv6, and that is a known difference"). Nothing else is a marker: a "declared
-# difference" that names no retail or stock is not one (two builds of ours compared with each other), and a statement about retail or stock
+# difference" that names no reference is not one (two builds of ours compared with each other). A statement about retail or stock
 # ("stock does not read") says no difference. A sentence goes on over a line break (and a comment leader) and ends at a full stop, "!" or "?"
 # followed by a space and at a blank line; shape (1) is also cut at ":" and ";" (a clause). GAP is what may stand inside one.
 _LEAD = r"(?:(?:///?|#|\*)[ \t]*)?"
@@ -130,13 +140,19 @@ MARKERS = (
 )
 MARKER_RE = re.compile("|".join("(?P<m%d>(?<!\\w)(?:%s))" % (i, m[1]) for i, m in enumerate(MARKERS)), re.IGNORECASE)
 MARKER_NAMES = tuple(m[0] for m in MARKERS)
-# What comes before the marker, in its own clause, can take the claim away: a condition ("fails when the lists differ from retail"), a negation
-# ("no difference from retail"), a hypothesis ("would be a divergence from retail"), the past ("it was the only divergence from stock") or the
-# verdict of a comparison ("RED, ours differs from stock"), or a generic statement ("every difference from retail is a leak") says no difference
-# of the browser from retail is declared now.
+# What comes before the marker, in its own clause, can take the claim away: a condition ("fails when the lists differ from retail"), the verdict
+# of a comparison ("RED, ours differs from stock"), a generic statement ("every difference from retail is a leak"), a negation ("no difference
+# from retail"), a hypothesis ("would be a divergence from retail") or the past ("it was the only divergence from stock") says no difference of
+# the browser from retail is declared now. The condition words, the verdict and the generic words bear on the whole clause: one of them in the last
+# 60 characters before the marker is enough (_NO_CLAIM). The words of negation, of the past and of hypothesis bear on the marker only when they stand
+# next to it: at most 3 words between the word and the start of the marker, the words separated only by spaces or by a line break followed by a
+# comment leader, with no punctuation between (a comma, a colon, a semicolon, a quote or a bracket breaks it), so that the
+# negation of "not met, the rows differ from stock" does not reach the marker (_NO_CLAIM_NEXT).
 _CLAUSE_START = re.compile(r"[.!?:;][ \t]*(?:\r?\n|[ \t])|\r?\n[ \t]*\r?\n")
-_NO_CLAIM = re.compile(r"(?<![\w-])(?:when|whenever|if|unless|until|whether|where|no|not|never|nothing|without|would|was|were|red|every|any|each|all|"
-                       r"nessun[oa]?|se)(?![\w-])", re.IGNORECASE)
+_NO_CLAIM = re.compile(r"(?<![\w-])(?:when|whenever|if|unless|until|whether|where|red|every|any|each|all|se)(?![\w-])", re.IGNORECASE)
+_NEXT_SEP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*(?:(?:/{2,3}|/\*|#|\*)[ \t]*)?)"
+_NO_CLAIM_NEXT = re.compile(r"(?<![\w-])(?:no|not|never|nothing|without|nessun[oa]?|was|were|would)(?![\w-])(?:%s[\w-]+){0,3}%s?$" % (_NEXT_SEP, _NEXT_SEP),
+                            re.IGNORECASE)
 
 
 _RULE_PART = re.compile(r"^\*\*(Rule|Enforced by|Why|Files|Don't)\.\*\*")
@@ -160,15 +176,16 @@ def raise_spans(text: str) -> list[tuple[int, int]]:
 
 
 def is_claim(text: str, suffix: str, lines: list[str], facts, found: re.Match, raises: list) -> bool:
-    """Does the match state a difference of the browser from retail or stock? False for what a clause before it takes away (_NO_CLAIM), for
-    a phrase quoted whole ("ours differs from stock": a mention), and for a match that runs over lines that are not one comment, one string or one paragraph of prose, in Markdown for a sentence under the
-    `**Why.**` or `**Don't.**` part of a decision, and in Python for the message of a `raise`."""
+    """Does the match state a gap between the browser and retail or stock? False for what a clause before it takes away (_NO_CLAIM, and
+    _NO_CLAIM_NEXT when the word stands next to the marker), for a phrase quoted whole ("ours differs from stock": a mention), for a match that
+    runs over lines that are not one comment, one string or one paragraph of prose, in Markdown for a sentence under the `**Why.**` or
+    `**Don't.**` part of a decision, and in Python for the message of a `raise`."""
     start = found.start()
     before = text[max(0, start - 400):start]
     boundaries = list(_CLAUSE_START.finditer(before))
     if boundaries:
         before = before[boundaries[-1].end():]
-    if _NO_CLAIM.search(before[-60:]):      # the words that bear on the marker are the ones next to it
+    if _NO_CLAIM.search(before[-60:]) or _NO_CLAIM_NEXT.search(before):
         return False
     if suffix not in JSON_SUFFIXES:
         quote = re.search(r"([\"`])[^\"`\n]{0,20}$", text[max(0, start - 21):start])
@@ -190,16 +207,11 @@ def is_claim(text: str, suffix: str, lines: list[str], facts, found: re.Match, r
     if suffix in HASH_SUFFIXES or suffix in SLASH_SUFFIXES:
         return all(lines[n - 1].lstrip().startswith(("#", "//", "/*", "*")) for n in range(first, last + 1))
     return not (suffix == ".md" and lines[first - 1].lstrip().startswith("#"))      # a Markdown heading is a sentence of its own
-    if suffix in JSON_SUFFIXES:
-        return False                    # a JSON string does not wrap
-    if suffix in PY_SUFFIXES and facts is not None:
-        comment_only, spans, _ = facts
-        return all(n in comment_only or any(s <= first <= n <= e for s, e in spans) for n in range(first + 1, last + 1))
-    if suffix in HASH_SUFFIXES or suffix in SLASH_SUFFIXES:
-        return all(lines[n - 1].lstrip().startswith(("#", "//", "/*", "*")) for n in range(first + 1, last + 1))
-    return True
 
-REF_RE = re.compile(r"stock-test:[ \t]*(?P<path>[^\s:`'\"<>()\[\]|]+)::(?P<name>\"[^\"\r\n]+\"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)")
+
+_NAME = r"\"[^\"\r\n]+\"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?"
+REF_RE = re.compile(r"stock-test:[ \t]*(?P<path>[^\s:`'\"<>()\[\]|]+)::(?P<name>%s)" % _NAME)
+EXC_REF_RE = re.compile(r"(?P<path>[^\s:]+)::(?P<name>%s)" % _NAME)
 REF_JSON_RE = re.compile(r"\"stock_test\"[ \t]*:[ \t]*\"(?P<path>[^\"\s:]+)::(?P<name>[^\"\s]+)\"")
 CLOSES_RE = re.compile(r"^\d+: \S.*$")
 
@@ -658,8 +670,76 @@ def entry_lines(config_text: str) -> list[int]:
     return lines
 
 
+# ---------------------------------------------------------------------------------------------------------------------- the exception files
+def exception_files(cfg: dict, config_rel: str) -> list[tuple[str, str]]:
+    """The `exception_files` of the configuration as [(file, list key)]; refuses (exit 2) a value that is not a list of {file, list}."""
+    listed = cfg.get("exception_files", [])
+    well_formed = isinstance(listed, list) and all(
+        isinstance(e, dict) and isinstance(e.get("file"), str) and e["file"].strip() and isinstance(e.get("list"), str) and e["list"].strip() for e in listed)
+    if not well_formed:
+        raise Refused(refusal("`exception_files` of %s is not a list of {file, list}" % config_rel,
+                              "write `exception_files` in %s as a list of {\"file\": \"<repo path>\", \"list\": \"<key of the list in that JSON file>\"}" % config_rel))
+    return [(Path(e["file"]).as_posix(), e["list"]) for e in listed]
+
+
+def element_lines(text: str, key: str) -> list[int]:
+    """The line each element of the list `key` starts on in the JSON text (empty when the list cannot be walked: the caller falls back to line 1)."""
+    found = re.search(r'"%s"\s*:\s*\[' % re.escape(key), text)
+    if not found:
+        return []
+    decoder, pos, out = json.JSONDecoder(), found.end(), []
+    try:
+        while True:
+            while text[pos] in " \t\r\n,":
+                pos += 1
+            if text[pos] == "]":
+                return out
+            _, end = decoder.raw_decode(text, pos)
+            out.append(text.count("\n", 0, pos) + 1)
+            pos = end
+    except (ValueError, IndexError):
+        return out
+
+
+def judge_exception_files(root: Path, cfg: dict, config_rel: str) -> list[str]:
+    """The problems of the exception files: every entry of each list needs a `stock_test` that passes the reference check. Refuses (exit 2) a listed
+    file that is not there, is not JSON, or whose key is not a list."""
+    problems: list[str] = []
+    for rel, key in exception_files(cfg, config_rel):
+        path = (root / rel).resolve()
+        if root.resolve() not in path.parents or not path.is_file():
+            raise Refused(refusal("the exception file %s named in `exception_files` of %s is not a file of this repository" % (rel, config_rel),
+                                  "write the file, or remove it from `exception_files` in %s" % config_rel))
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            data = json.loads(text)
+        except ValueError as err:
+            raise Refused(refusal("the exception file %s is not JSON: %s" % (rel, err), "correct the JSON of %s, or remove it from `exception_files` in %s" % (rel, config_rel)))
+        items = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise Refused(refusal("the key %r of the exception file %s is not a list" % (key, rel),
+                                  "make %r a list in %s, or correct `list` in `exception_files` of %s" % (key, rel, config_rel)))
+        lines = element_lines(text, key)
+        fix = "add \"stock_test\": \"<path>::<name>\" naming the test that runs the comparison these exceptions are an expected outcome of, or remove the entry"
+        for i, item in enumerate(items):
+            where = "%s:%d" % (rel, lines[i] if i < len(lines) else 1)
+            reference = item.get("stock_test") if isinstance(item, dict) else None
+            if not isinstance(reference, str) or not reference.strip():
+                problems.append(report(where, "an entry of the exception list `%s` has no `stock_test`" % key, fix))
+                continue
+            parsed = EXC_REF_RE.fullmatch(reference.strip().replace("\\", "/"))
+            if not parsed:
+                problems.append(report(where, "the `stock_test` %r of an entry of the exception list `%s` is not written <path>::<name>" % (reference, key), fix))
+                continue
+            wrong, _ = check_reference(root, cfg, parsed.group("path"), parsed.group("name"))
+            if wrong:
+                problems.append(report(where, "the `stock_test` %s of an entry of the exception list `%s` is not good: %s" % (reference, key, wrong),
+                                        "point it at a test that exists and runs in a round, or " + fix))
+    return problems
+
+
 # ---------------------------------------------------------------------------------------------------------------------- the verdict
-FIX_WRITE = ("write the test that measures the difference against retail or stock and put `stock-test: <path>::<name>` in the paragraph, "
+FIX_WRITE = ("write the test that measures it against retail or stock and put `stock-test: <path>::<name>` in the paragraph, "
              "or remove the difference")
 
 
@@ -692,6 +772,7 @@ def judge(root: Path, cfg: dict, config_rel: str, config_text: str, main_ref: st
             problems.append(report(at(i), "two debt entries name the same occurrence (%s, %s, %s)" % debt_key(e), "delete the second of the two entries"))
         entries[debt_key(e)] = i
 
+    problems += judge_exception_files(root, cfg, config_rel)
     occurrences = scan(root, skip)
     in_debt: set[tuple] = set()
     referenced = 0
@@ -756,7 +837,7 @@ def run(argv: list[str]) -> int:
         except ValueError as err:
             raise Refused(refusal("%s is not JSON: %s" % (config_rel, err), "correct the JSON of %s" % config_rel))
         bind_rule(root, config_rel, cfg)
-        skip = {config_rel, cfg["rule"], Path(__file__).name}
+        skip = {config_rel, cfg["rule"], Path(__file__).name} | {rel for rel, _ in exception_files(cfg, config_rel)}
         if args.inventory:
             for occ in scan(root, skip):
                 print("%s:%d: %s #%d %s | %s" % (occ.file, occ.line, occ.marker, occ.nth,

@@ -31,6 +31,7 @@ as every retail fission frame, does not. The ``box`` of the steps where the fram
 The record also has the scales of each browser (page and chrome ``devicePixelRatio``, and the real scale of the screen from chrome scope).
 
 The engine that answers these values is not released yet: with a matrix moved and a rect not moved, the readings and the lazy loads differ from stock's, so this test is RED there, on purpose.
+stock-test: tests/test_intersection_and_lazy_loading_in_a_frame_of_another_site_e2e.py::test_the_intersection_of_a_frame_of_another_site_is_what_stock_reads
 """
 from __future__ import annotations
 
