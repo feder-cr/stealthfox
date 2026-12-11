@@ -1639,13 +1639,13 @@ def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the
         assert declared[cell] == wanted, cell
     for cell in ("proxy-http-v6", "proxy-https-v6"):
         assert declared[cell] == {"webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}, cell
-    alt_svc = "75: E5 (record HTTPS dietro SOCKS5 con UDP)"
-    assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4", "https_rr.h3hint ours=no retail=yes": alt_svc}
+    alt_svc = "75: E5 (record HTTPS dietro SOCKS4)"
+    assert declared["proxy-socks5-extra-v4"] == {"doh.types ours=A+AAAA expected=A": "74: E4"}      # run 48726788097: the HTTPS record is asked behind every SOCKS5 road, so only the SOCKS4 cells keep the difference
     for cell, sigs in declared.items():
         for sig, closes in sigs.items():
             assert not (sig.startswith("tcp.h3hint") and re.search(r"/h\d", sig)), (cell, sig, "the protocol of the first visit to a destination with an HTTPS record is a reading, never in a signature")
             if sig.startswith("https_rr."):
-                assert cell.startswith("proxy-socks") and sig == "https_rr.h3hint ours=no retail=yes" and closes == alt_svc, (cell, sig, "the HTTPS record ours never asks behind a SOCKS proxy; an HTTP or an HTTPS proxy is not judged on it")
+                assert cell.startswith("proxy-socks4-") and sig == "https_rr.h3hint ours=no retail=yes" and closes == alt_svc, (cell, sig, "the HTTPS record ours never asks behind a SOCKS4 proxy; an HTTP or an HTTPS proxy is not judged on it")
     assert not [cell for cell, sigs in declared.items() if cell.startswith(("proxy-http-", "proxy-https-")) and any(sig.startswith("https_rr.") for sig in sigs)]
 
 
