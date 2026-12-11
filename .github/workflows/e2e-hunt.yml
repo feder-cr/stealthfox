@@ -37,6 +37,9 @@
 name: e2e hunt
 
 on:
+  # THIS BRANCH ONLY (hunt/input-74, never merged): a push to it starts the hunt of where a mouse event of the page lands (job `input-hunt`).
+  push:
+    branches: [hunt/input-74]
   workflow_dispatch:
     inputs:
       runs:
@@ -83,10 +86,85 @@ jobs:
       packages: xvfb
       playwright_wrapper_ref: ${{ github.sha }}
 
+  # THE HUNT OF INPUT-74 (this branch only). Seven shards, each the whole of tests/test_hunt_input74_e2e.py on a Windows runner, four workers at once as the e2e
+  # parts run: 60 repetitions of each of the four display cases of test A and 8 of each opener (plain and routed) of test B. Red is a trial that caught a
+  # mouse event at a point other than the one sent; the files that say where are the artifact `input-hunt-shard-<n>`: input-hunt/<worker>.jsonl (one line per
+  # trial) and invpw-evidence/ (the engine's own log and the page's events of a red trial, or a green one with an anomaly).
+  input-hunt:
+    name: input-hunt (shard ${{ matrix.shard }})
+    runs-on: windows-latest
+    timeout-minutes: 100
+    # TEMP and TMP on D:\a\_temp, as every Windows job that launches a browser (see e2e.yml).
+    env:
+      TEMP: 'D:\a\_temp'
+      TMP: 'D:\a\_temp'
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { fetch-depth: 1 }
+      # The runner's screen as e2e.yml's Windows parts make it (1920x1080, read back): the browser window is larger than the default 1024x768 and the pointer moves on it.
+      - name: The runner's screen is 1920x1080 (read back)
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          "the runner's screen: $($b.Width)x$($b.Height) at $($b.X),$($b.Y)"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: '3.11' }
+      - name: Install wrapper + test deps (+ pinned Playwright)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+          python -m pip install "playwright==$(cat scripts/playwright_pin.txt)"
+      - name: The security state (a fixed directory of the repository)
+        run: python scripts/ci_lab_security_state.py set --pin ci/security-state.pin.json
+      - name: Fetch the published firefox binary
+        run: echo "FF=$(python -m invisible_playwright fetch | tail -1)" >> "$GITHUB_ENV"
+      - name: The GeoIP database (made by the repository, same bytes every run)
+        run: python scripts/ci_lab_geoip.py build
+      # The run of an e2e part (scripts/run_e2e.py: -m e2e, -o addopts=, -p no:rerunfailures, --timeout 420 per test, the stack watchdog, the junit of the pass in
+      # $RUNNER_TEMP/e2e-junit-*.xml), four workers, one file. `--dist load`: the file's trials are handed out one by one (loadfile would give the whole file to one worker).
+      # The step never fails the job (the uploads below always run); the verdict is in the junit and the jsonl.
+      - name: The hunt (four workers)
+        continue-on-error: true
+        timeout-minutes: 80
+        env:
+          PYTHONUNBUFFERED: "1"
+          INVPW_TEST_WATCHDOG_FILE: ${{ runner.temp }}/e2e-watchdog.log
+          HUNT_REPS_A: "60"
+          HUNT_REPS_B: "8"
+        run: python -u scripts/run_e2e.py "$FF" -n 4 --dist load tests/test_hunt_input74_e2e.py
+      - name: Close every Firefox left
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process firefox -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          "left: " + @(Get-Process firefox -ErrorAction SilentlyContinue).Count
+      - name: Upload the hunt (the trials, the evidence, the junit)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: input-hunt-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/input-hunt
+            ${{ runner.temp }}/invpw-evidence
+            ${{ runner.temp }}/e2e-junit-*.xml
+            ${{ runner.temp }}/e2e-watchdog.log
+          if-no-files-found: warn
+          retention-days: 14
+
   hunt:
     name: hunt (${{ inputs.os }})
     needs: linux-deps-hunt
-    if: ${{ !cancelled() && (needs.linux-deps-hunt.result == 'success' || needs.linux-deps-hunt.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (needs.linux-deps-hunt.result == 'success' || needs.linux-deps-hunt.result == 'skipped') }}
     runs-on: ${{ inputs.os }}
     # TEMP and TMP on D:\a\_temp (the runner's temp folder): the Firefox profiles land in TEMP and on C: they saturate the disk (queue up to 144,
     # latencies up to 4 s, parent main thread still 40-60 s). On the job, not in a step: `runner.temp` is not readable in a job's `env`.
