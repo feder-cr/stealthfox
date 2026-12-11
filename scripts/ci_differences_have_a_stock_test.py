@@ -21,8 +21,10 @@ repository has `tools/failure.py` it builds the line with that constructor, and 
 THE CHECK
 1. SCAN. Every tracked text file (`git ls-files`; a NUL byte in the first 8 KiB means binary and the file is skipped), except this script, the
    configuration, the rule file (the decision that defines the form) and the exception files (EXCEPTION FILES below), is searched, case-insensitively and on word edges, for the sentence that
-   says the browser is not as retail or stock is. A sentence counts only when it says "the browser differs from retail or stock" and NAMES retail
-   or stock in that same sentence (stock Playwright is another product: not a term). Two shapes say so (the name of the marker is the `marker` of a debt entry):
+   says the browser is not as retail or stock is. A sentence counts when it says "the browser differs from retail or stock" and NAMES retail
+   or stock in that same sentence (stock Playwright is another product: not a term), or when it calls a difference declared, known, residual,
+   intentional, deliberate or remaining with no reference named at all (the bare form, below). Four shapes say so (the name of the marker is the
+   `marker` of a debt entry):
      * "difference from retail": (1) a word of difference (difference, deviation, divergence, differ, differs, different, diverge) followed by
        from, against, versus or vs and then retail or stock, with or without "the", "our" or "Firefox" ("a difference from retail", "differs from
        Firefox stock", "different from the stock one"); (2) a difference that is declared, known, residual, intentional, deliberate or remaining,
@@ -31,12 +33,17 @@ THE CHECK
      * "differenza dal retail": the same in Italian (differenza, divergenza, diverso, differisce, scostamento; dal, dallo, contro, rispetto al;
        differenza residua, nota, dichiarata).
      * "unlike retail": "unlike retail", "unlike stock", "unlike the Firefox retail".
+     * "residual difference", the bare form, English only: residual, known, declared, intentional, deliberate or remaining, then up to two words
+       on the same clause, then difference, deviation or divergence, singular or plural, and nothing is asked of the rest of the sentence ("a declared
+       residual difference", "DECLARED RESIDUAL DIFFERENCE.", "a known deviation of the screen"). A difference that is called declared is a difference
+       of the browser from something, and from retail or stock whether or not the sentence says so (the case #651 wrote "Declared residual
+       difference: ... shows only IPv4" and named no reference); it needs the reference as any other. A comparison of two builds of ours is written
+       without the adjective. The rules that take a sentence away (below) apply to it as to the others.
    A sentence ends at a full stop, an exclamation or a question mark followed by a space or a line break, and at a blank line; shape (1) is also
    cut at a colon or a semicolon. A line break inside a sentence (and a comment leader after it) does not end it; in code it ends it unless the
    lines are one comment or one string, and a Markdown heading is a sentence of its own.
-   NOT occurrences: a "declared difference", "known difference" or "residual difference" that names no retail or stock ("the declared differences
-   of the A/B between our release and our candidate"); retail or stock in the next sentence; a statement about retail or stock ("stock does not
-   read the adapters", "behaves like stock"); "undeclared differences"; "unlike retail-capture.yml" (a name that goes on with a hyphen or a letter
+   NOT occurrences: a statement about retail or stock ("stock does not read the adapters", "behaves like stock"); retail or stock in the next
+   sentence (it completes no shape but the bare form, which needs no reference at all); "undeclared differences"; "unlike retail-capture.yml" (a name that goes on with a hyphen or a letter
    is another word); a phrase quoted whole ("ours differs from stock"); and a clause that, before the word of difference, states a condition, a
    verdict or a generic rule: when, whenever, if, unless, until, whether, where, se, red, every, any, each, all ("fails when the lists differ from
    retail", "every difference from retail is a leak", "RED, ours differs from stock"); and a negation, the past or a hypothesis that stands next
@@ -110,11 +117,12 @@ CONFIG_PATHS = ("ci/differences-have-a-stock-test.json", "tools/differences-have
 SYSTEMS = ("linux", "windows")
 NO_RULE = "none (the configuration that names it was not read)"
 
-# What the check looks for is one sentence that says the browser is not as retail or stock is and names retail or stock in it. Two shapes say
-# so. (1) A word of difference followed by what it is from: "a difference from retail", "differs from Firefox stock". (2) A difference that is
-# declared, known, residual, intentional or deliberate, in a sentence that also names its reference, before it or after it ("a known difference
-# of the screen against retail", "a retail browser would also show IPv6, and that is a known difference"). Nothing else is a marker: a "declared
-# difference" that names no reference is not one (two builds of ours compared with each other). A statement about retail or stock
+# What the check looks for is one sentence that says the browser is not as retail or stock is. Three shapes name retail or stock in it. (1) A word
+# of difference followed by what it is from: "a difference from retail", "differs from Firefox stock". (2) A difference that is declared, known,
+# residual, intentional, deliberate or remaining, in a sentence that also names its reference, before it or after it ("a known difference of the screen
+# against retail", "a retail browser would also show IPv6, and that is a known difference"). (3) "unlike retail". A fourth, the bare form (English
+# only), is such an adjective and then a difference, a deviation or a divergence within two words, with no reference in the sentence: the case #651
+# wrote "Declared residual difference" and the paragraph named retail only in the sentence after it. A statement about retail or stock
 # ("stock does not read") says no difference. A sentence goes on over a line break (and a comment leader) and ends at a full stop, "!" or "?"
 # followed by a space and at a blank line; shape (1) is also cut at ":" and ";" (a clause). GAP is what may stand inside one.
 _LEAD = r"(?:(?:///?|#|\*)[ \t]*)?"
@@ -133,7 +141,10 @@ def _forms(plain: str, named: str, preposition: str, article: str) -> str:
                      r"%s%s{0,200}?(?<![\w-])%s" % (_TERM, _SENTENCE, named)))
 
 
-_EN_NAMED = r"(?:residual|known|declared|intentional|deliberate|remaining)%s(?:differences?|deviations?)(?![\w-])" % _SEP
+_EN_ADJECTIVES = r"(?:residual|known|declared|intentional|deliberate|remaining)"
+_EN_NAMED = r"%s%s(?:differences?|deviations?)(?![\w-])" % (_EN_ADJECTIVES, _SEP)
+# The bare form: the adjective, up to two words on the same clause, then the difference; no reference is asked of the sentence.
+_EN_BARE = r"(?<![\w-])%s(?:%s[\w'-]+){0,2}%s(?:differences?|deviations?|divergences?)(?![\w-])" % (_EN_ADJECTIVES, _SEP, _SEP)
 _IT_NAMED = r"(?:differenz[ae]%s(?:residu|not|dichiarat)[ae]|scostament[oi]%s(?:residu|not|dichiarat)[oi])(?![\w-])" % (_SEP, _SEP)
 MARKERS = (
     ("difference from retail", _forms(r"differences?|deviations?|differs?|differing|different|diverges?|divergences?", _EN_NAMED,
@@ -143,7 +154,19 @@ MARKERS = (
     ("unlike retail", r"unlike[ \t]+(?:the[ \t]+|our[ \t]+)?(?:Firefox[ \t]+)?(?:retail|stock)(?![\w-])(?![ \t]+Playwright)"),
 )
 MARKER_RE = re.compile("|".join("(?P<m%d>(?<!\\w)(?:%s))" % (i, m[1]) for i, m in enumerate(MARKERS)), re.IGNORECASE)
-MARKER_NAMES = tuple(m[0] for m in MARKERS)
+# The bare form is read after the others and only where none of them matched: a sentence that names retail or stock keeps the marker (and the
+# `nth`) it has always had, so the debt entries written for it stay as they are.
+BARE = ("residual difference", _EN_BARE)
+BARE_RE = re.compile("(?<!\\w)(?:%s)" % BARE[1], re.IGNORECASE)
+MARKER_NAMES = tuple(m[0] for m in MARKERS) + (BARE[0],)
+
+
+def find_markers(text: str) -> list[tuple[re.Match, str]]:
+    """Every marker of the text as (match, name), in the order of the text: the shapes that name retail or stock first, then the bare form
+    where it does not overlap one of them."""
+    named = [(m, MARKER_NAMES[int(m.lastgroup[1:])]) for m in MARKER_RE.finditer(text)]
+    bare = [(m, BARE[0]) for m in BARE_RE.finditer(text) if not any(n.start() < m.end() and m.start() < n.end() for n, _ in named)]
+    return sorted(named + bare, key=lambda pair: pair[0].start())
 # What comes before the marker, in its own clause, can take the claim away: a condition ("fails when the lists differ from retail"), the verdict
 # of a comparison ("RED, ours differs from stock"), a generic statement ("every difference from retail is a leak"), a negation ("no difference
 # from retail"), a hypothesis ("would be a divergence from retail") or the past ("it was the only divergence from stock") says no difference of
@@ -436,15 +459,14 @@ def scan(root: Path, skip: set[str]) -> list[Occurrence]:
         suffix = Path(rel).suffix.lower() if Path(rel).suffix else Path(rel).name.lower()
         lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         facts = python_facts(text) if suffix in PY_SUFFIXES else None
-        found = list(MARKER_RE.finditer(text))
+        found = find_markers(text)
         raises = raise_spans(text) if found and suffix in PY_SUFFIXES else []
-        matches = [m for m in found if is_claim(text, suffix, lines, facts, m, raises)]
+        matches = [(m, name) for m, name in found if is_claim(text, suffix, lines, facts, m, raises)]
         if not matches:
             continue
         newlines = [m.start() for m in re.finditer("\n", text)]
         counts: dict[str, int] = {}
-        for m in matches:
-            name = MARKER_NAMES[int(m.lastgroup[1:])]
+        for m, name in matches:
             counts[name] = counts.get(name, 0) + 1
             line = bisect.bisect_left(newlines, m.start()) + 1
             body, _ = paragraph(suffix, text, lines, m.start(), line, facts)
