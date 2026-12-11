@@ -28,6 +28,12 @@ pytestmark = pytest.mark.unit
 STORED = pc.DEFAULT_PATH
 
 
+def pool_renderers():
+    """The renderers of the core's Windows GPU pool: the count of renderers a seed can reach is the pool's, never a number written here."""
+    from invisible_core._webgl_personas import _gpu_pool
+    return {entry["prefs"]["zoom.stealth.webgl.renderer"] for entry in _gpu_pool()}
+
+
 @pytest.fixture(scope="module")
 def stored():
     return pc.load(STORED)
@@ -76,7 +82,7 @@ def test_candidate_reaches_every_renderer_and_every_dpr_with_the_fewest_seeds(st
         hit = {stored["features"][str(s)][dim] for s in stored["candidate"]}
         assert hit == set(stored["dimensions"][dim]), "%s: candidate does not reach %s" % (dim, sorted(set(stored["dimensions"][dim]) - hit))
     # one seed per renderer is the least a set can do: there are as many renderers as seeds, so no seed of the candidate is shared
-    assert len(stored["candidate"]) == len(stored["dimensions"]["webgl_renderer"]) == 5
+    assert len(stored["candidate"]) == len(stored["dimensions"]["webgl_renderer"]) == len(pool_renderers())
     assert all(stored["dpr"][str(s)] in (1.0, 1.25, 1.5) for s in stored["candidate"])
 
 
@@ -110,7 +116,7 @@ def test_a_stale_file_is_red_and_says_what_changed(stored, recomputed):
 def test_the_dimensions_are_those_of_the_whole_range_not_only_of_the_chosen_seeds(stored, recomputed):
     assert reachable_of(recomputed) == stored["dimensions"]
     sizes = {d: len(v) for d, v in stored["dimensions"].items()}
-    assert sizes["cores"] == 17 and sizes["webgl_renderer"] == 5 and sizes["gfx_device"] == 20 and sizes["dark_theme"] == 2
+    assert sizes["cores"] == 17 and sizes["webgl_renderer"] == len(pool_renderers()) and sizes["gfx_device"] == 20 and sizes["dark_theme"] == 2
 
 
 def reachable_of(features):
