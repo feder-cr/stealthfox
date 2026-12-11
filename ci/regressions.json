@@ -163,5 +163,16 @@
   "fix": "oss-invisible/playwright@da46984a6964a8a44da3b5d37bc3ad7f1efcad1e",
   "pr": "oss-invisible/playwright#654",
   "added": "2026-12-10"
+ },
+ {
+  "test": "tests/test_every_xvfb_run_keeps_its_server_when_the_last_client_leaves.py::test_every_xvfb_run_of_the_workflows_has_noreset_in_its_server_arguments",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "every xvfb-run of the workflows started its Xvfb without -noreset: e2e run 48680630126 (job 149630503456) was red on the second launch of tests/test_detectors_e2e.py::test_the_fingerprint_library_visitorid_is_stable_across_launches with only 'Error: cannot open display: :99', while another worker's browser on the same :99 was closing; e2e-hunt run 48692536402 proved the cause on the runner's Xvfb (2:21.1.12-1ubuntu1.9): without -noreset a client accepted but still in its connection setup when the last running client leaves is closed (eof), with -noreset it gets in; every xvfb-run now passes -noreset in -s, and a static test refuses one without it",
+  "fix": "oss-invisible/playwright@ca54d7d69a1d50897b61ef0caa353c0c7920173d",
+  "pr": "oss-invisible/playwright#661",
+  "added": "2026-12-11"
  }
 ]

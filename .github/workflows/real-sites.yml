@@ -232,7 +232,7 @@ jobs:
             shift 2
             if [ "$browser" = ours ]; then py="$OURS_PY"; fi
             if [ "$RUNNER_OS" = Linux ]; then
-              xvfb-run -a -s "-screen 0 1920x1080x24" "$py" scripts/run_real_sites.py --browser "$browser" --out "$out" "$@"
+              xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" "$py" scripts/run_real_sites.py --browser "$browser" --out "$out" "$@"
             else
               "$py" scripts/run_real_sites.py --browser "$browser" --out "$out" "$@"
             fi
@@ -328,7 +328,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then "$STOCK" -m playwright install --with-deps firefox; else "$STOCK" -m playwright install firefox; fi
           mkdir -p cells
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a -s "-screen 0 1920x1080x24" "$STOCK" scripts/run_real_sites.py --browser stock --diagnose --out "cells/stock-$REPEAT.json"
+            xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" "$STOCK" scripts/run_real_sites.py --browser stock --diagnose --out "cells/stock-$REPEAT.json"
           else
             "$STOCK" scripts/run_real_sites.py --browser stock --diagnose --out "cells/stock-$REPEAT.json"
           fi
