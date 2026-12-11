@@ -269,7 +269,11 @@ def test_the_spread_of_seeds_meets_every_scale_and_many_panels(declared_prefs):
     panels = {(p[W], p[H]) for p in declared_prefs}
     assert len(panels) >= 8, "only %d panels in %d seeds" % (len(panels), len(SEEDS))
     assert len({p["zoom.stealth.hw_concurrency"] for p in declared_prefs}) >= 3
-    assert len({p["zoom.stealth.webgl.renderer"] for p in declared_prefs}) >= 5
+    # every renderer the core's Windows GPU pool declares is met, and no other: the pool is the source, never a count written here
+    from invisible_core._webgl_personas import _gpu_pool
+    pool = {entry["prefs"]["zoom.stealth.webgl.renderer"] for entry in _gpu_pool()}
+    met = {p["zoom.stealth.webgl.renderer"] for p in declared_prefs}
+    assert met == pool, "the seeds %d..%d meet %s, the pool declares %s" % (SEEDS[0], SEEDS[-1], sorted(met), sorted(pool))
 
 
 def test_the_identity_exceptions_of_the_gate_cover_only_what_the_seeds_move(declared_prefs):

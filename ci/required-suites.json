@@ -1160,6 +1160,7 @@
    "tests/test_the_engine_is_born_in_the_job_e2e.py::test_a_launch_scans_no_process_of_the_machine",
    "tests/test_the_engine_is_born_in_the_job_e2e.py::test_after_close_no_process_of_the_session_is_left",
    "tests/test_the_hosts_file_of_the_host_is_never_read_e2e.py",
+   "tests/test_the_webgl_renderer_is_one_in_the_page_a_worker_and_a_frame_of_another_site_e2e.py",
    "tests/test_trial_does_not_act.py",
    "tests/test_turn_over_tcp_is_tried_for_real_e2e.py",
    "tests/test_ua_widget_not_selectable.py",
@@ -1424,6 +1425,7 @@
    "tests/test_the_engine_is_born_in_the_job_e2e.py",
    "tests/test_the_hosts_file_of_the_host_is_never_read_e2e.py",
    "tests/test_the_shutdown_ping_leaves_by_the_background_task_e2e.py",
+   "tests/test_the_webgl_renderer_is_one_in_the_page_a_worker_and_a_frame_of_another_site_e2e.py",
    "tests/test_trial_does_not_act.py",
    "tests/test_ua_widget_not_selectable.py",
    "tests/test_webgpu_canvas_readback_is_noised_e2e.py"
