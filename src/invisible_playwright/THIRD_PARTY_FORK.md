@@ -4,9 +4,8 @@ This package includes and redistributes a MODIFIED copy of
 [Playwright](https://github.com/microsoft/playwright), by Microsoft Corporation,
 under the **Apache-2.0** license. The `invisible_playwright` code that is not in
 the folder below is under the **PolyForm Noncommercial License 1.0.0** with an
-additional permission for commercial use (`LICENSE`; releases up to 0.62.0 keep
-the MIT License, `LICENSE-MIT`); `pyproject.toml` declares
-`license = "LicenseRef-PolyForm-Noncommercial-1.0.0 AND MIT AND Apache-2.0"`,
+additional permission for commercial use (`LICENSE`); `pyproject.toml` declares
+`license = "LicenseRef-PolyForm-Noncommercial-1.0.0 AND Apache-2.0"`,
 because declaring our license alone would misstate what the user receives.
 
 ## What is vendored

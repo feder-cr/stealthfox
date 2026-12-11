@@ -203,7 +203,7 @@ choosing, because the honest answer is usually lower than the marketing suggests
 
 ---
 
-*I maintain `invisible_playwright`, MIT, on PyPI: a Firefox patched at the C++ level
+*I maintain `invisible_playwright`, source-available, on PyPI: a Firefox patched at the C++ level
 and driven by stock Playwright, with a seeded deterministic fingerprint. I am
 obviously not neutral, so the costs of level 3 above are written from the inside
 rather than the outside.*

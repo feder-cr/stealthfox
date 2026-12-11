@@ -4,12 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- The license is declared in one file (`LICENSE`: PolyForm Noncommercial 1.0.0 with its additional permission for commercial use, and
+  Apache-2.0 for the Playwright fork in `src/invisible_playwright/_pw/`).
+
 ## [0.63.1] - 2026-12-10
 
 ### Changed
 - Pins invisible-core 73.87.0 on the engine firefox-73 (Firefox 159.0).
 - **License:** from this release the package is under the PolyForm Noncommercial License 1.0.0 with an additional permission for
-  commercial use (`LICENSE`). The releases up to and including 0.62.0 stay under the MIT License (`LICENSE-MIT`).
+  commercial use (`LICENSE`).
 - A context with a route keeps its HTTP cache, as a Firefox does. Playwright turns the cache off for a routed context; here a routed page
   asks the network what an unrouted one asks.
 - `page.request_gc()` releases the memory of the browser, not only the garbage of the page's script: after the collection the browser
@@ -2919,8 +2925,8 @@ browser reads that decision.
   carries four changes over upstream 1.61.1 - `set_content` waits for load the way a
   driven page needs, ~643 KB of unused subsystems removed (android, electron, bidi,
   recorder, chromium, webkit), `_exposeConsoleApi` neutralised, and `console.debug`
-  dropped from injected code. It is Apache-2.0 inside an otherwise MIT package;
-  `pyproject.toml` declares `MIT AND Apache-2.0` and `THIRD_PARTY_FORK.md` records
+  dropped from injected code. It is Apache-2.0, and
+  `pyproject.toml` declares Apache-2.0 for it, and `THIRD_PARTY_FORK.md` records
   the provenance.
 - Pins `invisible-core` 20.16.0.
 
