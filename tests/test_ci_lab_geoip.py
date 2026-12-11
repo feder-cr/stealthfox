@@ -65,6 +65,24 @@ def test_the_core_reads_what_it_reads_from_it(database):
         assert ip_to_coordinates(ip, database) == (lat, lon)
 
 
+def test_the_core_reads_the_ipv6_networks_of_the_lab_and_they_are_global_unicast_it_accepts(database):
+    """The dual-stack lab's public IPv6 prefixes (tests/_dualstack_lab.py takes them from NETWORKS6): the core finds each one, and none is documentation, Teredo or 6to4."""
+    import ipaddress
+
+    from invisible_core._geo import ip_to_coordinates, ip_to_country, ip_to_timezone
+
+    assert lab.NETWORKS6, "the lab database has no IPv6 network"
+    for cidr, (country, zone, lat, lon) in lab.NETWORKS6.items():
+        network = ipaddress.ip_network(cidr)
+        for offset in (2, (1 << 64) + 2):      # a client of the first /64, and a router of the link /64
+            ip = str(network.network_address + offset)
+            assert ip_to_country(ip, database) == country
+            assert ip_to_timezone(ip, database) == zone
+            assert ip_to_coordinates(ip, database) == (lat, lon)
+        assert network.network_address in ipaddress.ip_network(lab.addr6(0x3000, 0, 0, 0, 0, 0, 0, 0) + "/5"), "%s is outside 3000::/5" % cidr
+        assert not network.overlaps(ipaddress.ip_network(lab.addr6(0x2001, 0xDB8, 0, 0, 0, 0, 0, 0) + "/32")), "%s overlaps the documentation range" % cidr
+
+
 @pytest.mark.parametrize("address", ["198.51.100.4", "198.51.100.5", "198.51.100.6", "198.51.100.9", "203.0.113.7", "127.0.0.1",
                                      "2001:db8::1", "::1"])
 def test_an_address_that_is_not_in_it_is_not_in_the_database_and_never_an_error(database, address):

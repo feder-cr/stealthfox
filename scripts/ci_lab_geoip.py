@@ -60,6 +60,35 @@ NETWORKS = {
 }
 
 
+def addr6(*groups: int) -> str:
+    """The compressed text of an IPv6 address from its eight 16-bit groups (no address is written out as text here either)."""
+    if len(groups) != 8:
+        raise ValueError("an IPv6 address has eight groups, got %d" % len(groups))
+    value = 0
+    for group in groups:
+        value = (value << 16) | group
+    return str(ipaddress.IPv6Address(value))
+
+
+def net6(a: int, b: int, c: int) -> str:
+    """The /48 of a:b:c::."""
+    return addr6(a, b, c, 0, 0, 0, 0, 0) + "/48"
+
+
+#: The IPv6 networks of the dual-stack lab (tests/_dualstack_lab.py takes its public IPv6 prefixes from here, by country). They are in 3000::/5: IANA's registry "IPv6 Global
+#: Unicast Address Assignments" lists 3000::/5 as RESERVED, held by IANA since 1999-07-01 and never assigned, so it is global unicast that no real network uses. Our engine takes it
+#: as a public prefix (nr_stealth_network.cpp, which refuses the documentation range 2001:db8::/32) and so does the core (``prefix6_of``: global unicast, not Teredo, 6to4 or
+#: documentation). Each country is NOT the country of the IPv4 exit of the same home (Portugal against Germany, Spain against India, Korea against Brazil), so a test sees which of the two
+#: addresses the core used.
+NETWORKS6 = {
+    net6(0x3000, 0x651, 0x46): ("PT", "Europe/Lisbon", 38.7223, -9.1393),      # the dual-stack home
+    net6(0x3000, 0x651, 0x47): ("ES", "Europe/Madrid", 40.4168, -3.7038),      # the dual-stack home that filters UDP
+    net6(0x3000, 0x651, 0x6): ("CA", "America/Toronto", 43.6532, -79.3832),    # the IPv6-only client
+    net6(0x3000, 0x651, 0xA): ("KR", "Asia/Seoul", 37.5665, 126.978),          # the proxies
+    net6(0x3000, 0x651, 0xB): ("AU", "Australia/Melbourne", -37.8136, 144.9631),  # the proxies of context A (their IPv4 exit is the network of AU too: one zone for both)
+}
+
+
 class Refused(Exception):
     pass
 
@@ -152,6 +181,7 @@ def records() -> dict:
         return {"country": {"iso_code": country}, "location": {"latitude": lat, "longitude": lon, "time_zone": zone}}
 
     table = {cidr: one(*row) for cidr, row in NETWORKS.items()}
+    table.update({cidr: one(*row) for cidr, row in NETWORKS6.items()})
     table.update({str(net): one(*FALLBACK) for net in fallback_networks()})
     return table
 
@@ -171,10 +201,8 @@ def build_bytes() -> bytes:
     # the trie: nodes are [left, right]; a child is None (no data), ("node", index) or ("data", offset)
     nodes = [[None, None]]
     for net, offset in leaves:
-        if net.version != 4:
-            raise ValueError("this writer takes IPv4 networks: %s" % net)
         bits = int(net.network_address)
-        prefix = 96 + net.prefixlen  # the IPv4 space sits under ::/96
+        prefix = 96 + net.prefixlen if net.version == 4 else net.prefixlen  # the IPv4 space sits under ::/96
         index = 0
         for depth in range(prefix):
             bit = (bits >> (127 - depth)) & 1
