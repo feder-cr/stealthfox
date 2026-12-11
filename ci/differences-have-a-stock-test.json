@@ -6,20 +6,6 @@
   ],
   "debt": [
     {
-      "file": "docs/ipv6-vs-ipv4-which-does-your-proxy-use.md",
-      "marker": "difference from retail",
-      "nth": 1,
-      "closes": "74: E1/E4, #651",
-      "why": "With no proxy, on a machine that has IPv4 and IPv6, the page sees IPv4 candidates only and a retail browser also shows IPv6; no round compares the two on a dual-stack network (the lab of #651)."
-    },
-    {
-      "file": "docs/webrtc-ipv6-leak-proxy.md",
-      "marker": "difference from retail",
-      "nth": 1,
-      "closes": "74: E1/E4, #651",
-      "why": "The same difference as the page on the proxy family (IPv4 only with no proxy on a dual-stack machine, IPv6 too on retail); it closes with the dual-stack comparison against retail."
-    },
-    {
       "file": "tests/data/ab_host_expected_firefox_72.json",
       "marker": "difference from retail",
       "nth": 1,

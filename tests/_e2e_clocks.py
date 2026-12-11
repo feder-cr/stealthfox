@@ -773,12 +773,43 @@ GATE_FILE = TESTS / "gates" / "e2e_clock_exceptions.json"
 #: * ``instrument``: a measuring or a test-server tool: the test of ``wait_for_timeout`` itself, the pause that lets a value settle before it is READ back, the teardown of a
 #:   test server's loop.
 #: * ``virtual-port``: a port number that is never bound: the gateway of the test answers for it by name.
+#: * ``protocol-port``: a port number that a protocol imposes and that no address with a port can change (DNS 53, which a resolv.conf and a name-resolution policy rule do not
+#:   name; HTTP 80 and HTTPS 443, which a http URL and an https URL with no port imply, an HTTPS record with no port too). It is bound only inside the network of the lab (a namespace on Linux, the address
+#:   of the lab adapter alone on Windows), so no worker and no other program holds it. The kind is exact: the rule must be ``port`` and the number must be in ``PROTOCOL_PORTS``
+#:   (``protocol_port_problems`` says where, what and how to correct).
 #: * ``post-publication``: the round after a publication (``tests/_post_publication.py``).
 #: * ``hang-detector``: the deadline of a wait for a thing that must happen (a timer, a step or a limit of 30 s or more that ends the wait of a condition), a limit as high as
 #:   the product's own timeout, or a wait with no clock whose end is an event of the test's own server; it ends a hang, it judges no speed.
 #: * ``cpu-budget``: a bound on the CPU seconds of a process (user + kernel), not on a time that passes: a machine that is slow or stops stretches the clock and not the CPU,
 #:   and the bound has a margin measured on the runner (it is not a structure, so the reason says the numbers).
-KINDS = ("negative-window", "stimulus", "instrument", "virtual-port", "post-publication", "hang-detector", "cpu-budget")
+KINDS = ("negative-window", "stimulus", "instrument", "virtual-port", "protocol-port", "post-publication", "hang-detector", "cpu-budget")
+
+#: The ports a protocol fixes, with where the protocol says so: the only numbers a ``protocol-port`` entry may carry.
+PROTOCOL_PORTS = {53: "DNS (RFC 1035 section 4.2)", 80: "HTTP (RFC 9110 section 4.2.1)", 443: "HTTPS (RFC 9110 section 4.2.2)"}
+
+
+def port_of(text: str) -> Optional[int]:
+    """The number of a constant that is written ``NAME = 53`` (the text of a ``port`` occurrence); ``None`` for any other shape (a bind call, a keyword, a dict)."""
+    found = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]* = (\d+)", text.strip())
+    return int(found.group(1)) if found else None
+
+
+def protocol_port_problems(document: Dict[str, object], found: Iterable[Violation]) -> List[str]:
+    """Why a ``protocol-port`` entry is not one: it is on another rule, or its occurrence is not a port a protocol fixes. One line each: where, what, how to correct."""
+    texts = {v.key: v.text for v in found}
+    out: List[str] = []
+    for item in document["entries"]:  # type: ignore[union-attr]
+        if item.get("kind") != "protocol-port":
+            continue
+        where = "%s %s %s #%s" % (item["file"], item["scope"], item["rule"], item["nth"])
+        if item["rule"] != "port":
+            out.append("%s: kind protocol-port is only for the rule port, and this one is rule %s: give it the kind that says why this %s is deliberate" % (where, item["rule"], item["rule"]))
+            continue
+        number = port_of(texts.get(key_of(item), ""))
+        if number not in PROTOCOL_PORTS:
+            out.append("%s: the port %s (%r) is not one a protocol fixes (%s): bind port 0 and read the port back, or give the entry the kind that is true of it"
+                       % (where, number, texts.get(key_of(item), ""), ", ".join(str(n) for n in sorted(PROTOCOL_PORTS))))
+    return out
 
 #: What a ``debt`` item says, by rule: why the occurrence can be red for a reason that is nobody's fault, and what replaces it.
 DEBT_REASON = {

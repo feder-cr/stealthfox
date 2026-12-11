@@ -13,6 +13,10 @@ collection of ``-m e2e``:
   ``wrapper.e2e.udp.exit`` and ``wrapper.e2e.udp.sandbox`` (root, user namespaces: their own rows), the file of Linux that has no Windows counterpart, and the tests
   that skip on a system (a skip is red in the verdict, so a test that is for one system is not collected on the other: its row says so);
 * the Control+A row is that one file, which is also in a row of each system's partition.
+* the jobs `e2e-dualstack-linux` and `e2e-dualstack-windows` of ``.github/workflows/e2e.yml`` run the parts that the rows `wrapper.e2e.dualstack.<system>.1..n` of
+  the registry number, and write the number of parts in no step (a step counts the rows). Windows runs one part in a job (`part: [1..n]`); Linux runs as many parts in a job as it
+  has lab prefixes (`DUALSTACK_PREFIXES`, each valid and none twice) in a `pair: [1..n]` list, the parts of a pair never meeting the parts of another, and the junits of the parts of
+  a row make its `min_tests`.
 
 The files of the round after the publication (``tests/_post_publication.py``) are not collected by ``-m e2e`` and are in no row.
 
@@ -68,6 +72,8 @@ EXCLUDED = {
         (_BOTH, "wrapper.e2e.stock_twin.intersection: the same steps on a reference (Playwright's own Firefox, or retail Firefox 159 for the chrome popups) and on ours, which only the legs of that row install; the whole-suite rows have neither"),
     "tests/test_the_response_bodies_the_client_holds_are_not_read_by_a_page_e2e.py":
         (_BOTH, "wrapper.e2e.stock_twin.bodies: the same steps on retail Firefox 159 and on ours, which only the legs of that row install; the whole-suite rows have no reference"),
+    "tests/test_dualstack_matrix_e2e.py":
+        (_BOTH, "wrapper.e2e.dualstack.linux.1 to .4 and wrapper.e2e.dualstack.windows.1 to .3: the same cells in the dual-stack lab on retail Firefox 159 and on ours, split by DUALSTACK_PART, run as root on Linux (network namespaces) and as an administrator on Windows (a loopback adapter), in jobs of their own in e2e.yml; the whole-suite rows have neither the lab nor the retail build"),
     "tests/test_a_proxy_that_cannot_carry_udp_leaks_nothing_direct_e2e.py":
         (_BOTH, "wrapper.e2e.udp.exit: the lab's exit is an address held on lo as root (Linux only), run in the root step"),
     "tests/test_the_whole_udp_chain_by_name_e2e.py::test_a_turn_srflx_by_name_arrives_through_the_relay_before_the_tick":
@@ -110,7 +116,7 @@ EXCLUDED = {
         (("windows",), "skips on Windows: the Linux text path"),
 }
 #: Changed by hand, together with the list above: an exclusion is a test the candidate does not run, and it may not be added in silence.
-EXCLUDED_COUNT = 30
+EXCLUDED_COUNT = 31
 
 
 @functools.lru_cache(maxsize=None)
@@ -319,3 +325,233 @@ def test_a_control_a_row_that_is_not_that_file_or_a_file_in_no_partition_row_is_
     rows = _rows_fake(**{"w.1": _row([_A], 3, "windows")})
     found = accounting_problems(**_fake(rows=rows))
     assert any("has a test no row of windows names" in f for f in found), found
+
+
+# --- the parts of the dual-stack matrix: the `part` list of each job is the numbering of the rows of its system -----------------------------------
+E2E_YML = ROOT / ".github" / "workflows" / "e2e.yml"
+DUALSTACK_JOBS = {"linux": "e2e-dualstack-linux", "windows": "e2e-dualstack-windows"}
+#: The list each job runs its rows through: Windows one part to a job, Linux a pair of parts (one for each prefix of ``DUALSTACK_PREFIXES``).
+DUALSTACK_LIST = {"linux": "pair", "windows": "part"}
+
+
+def _job_text(text, name):
+    """The text of one job of e2e.yml, from its header to the next job."""
+    import re
+
+    start = text.index("\n  %s:\n" % name)
+    following = re.search(r"\n  [A-Za-z0-9_-]+:[ ]*\n", text[start + 1:])
+    return text[start:start + 1 + following.start()] if following else text[start:]
+
+
+def _row_numbers(ids, system):
+    prefix = "wrapper.e2e.dualstack.%s." % system
+    return sorted(int(i[len(prefix):]) for i in ids if i.startswith(prefix))
+
+
+#: How a Linux job numbers the parts of its pair from its prefixes: ``set -- $DUALSTACK_PREFIXES``, ``PER_JOB=$#``, and for each prefix ``SLOT`` 1, 2, ... this expression.
+LINUX_PART_OF_THE_PAIR = "PART=$(( (PAIR - 1) * PER_JOB + SLOT ))"
+LINUX_COUNT_OF_PARTS = 'print("DUALSTACK_PARTS=%d" % (len(rows) * len(os.environ["DUALSTACK_PREFIXES"].split())))'
+
+
+def parts_of_the_pair(pair, per_job):
+    """The parts the job of ``pair`` runs, by the expression of the workflow (read from it, and evaluated here with the numbers of the job)."""
+    import re
+
+    expression = re.fullmatch(r"PART=\$\(\( (.*) \)\)", LINUX_PART_OF_THE_PAIR).group(1)
+    assert re.fullmatch(r"[A-Z_ ()+*\-0-9]+", expression), expression
+    return [eval(expression, {"__builtins__": {}}, {"PAIR": pair, "PER_JOB": per_job, "SLOT": slot}) for slot in range(1, per_job + 1)]  # noqa: S307  (the expression above, checked to be arithmetic)
+
+
+def dualstack_part_problems(text, ids):
+    import re
+
+    out = []
+    for system, job in DUALSTACK_JOBS.items():
+        body = _job_text(text, job)
+        name = DUALSTACK_LIST[system]
+        listed = re.findall(r"^\s+%s: \[([0-9, ]*)\]\s*$" % name, body, re.M)
+        if len(listed) != 1:
+            out.append("%s: expected one `%s: [...]` list, found %d" % (job, name, len(listed)))
+            continue
+        numbers = [int(x) for x in listed[0].split(",") if x.strip()]
+        rows = _row_numbers(ids, system)
+        if not rows or rows != list(range(1, len(rows) + 1)):
+            out.append("%s: the rows wrapper.e2e.dualstack.%s.* are numbered %r, not 1..n" % (job, system, rows))
+        if numbers != rows:
+            out.append("%s: %s is %r and the rows of %s are numbered %r" % (job, name, numbers, system, rows))
+        if "DUALSTACK_PARTS=" not in body or "ci/required-suites.json" not in body:
+            out.append("%s: no step counts the rows of the registry" % job)
+        for m in re.finditer(r"DUALSTACK_PART=\"[^\"]*\"", body):
+            if system == "windows" and not re.fullmatch(r'DUALSTACK_PART="\$\{\{ matrix\.part \}\}/\$DUALSTACK_PARTS"', m.group(0)):
+                out.append("%s: %s writes the number of parts by hand" % (job, m.group(0)))
+            if system == "linux" and m.group(0) != 'DUALSTACK_PART="$PART/$DUALSTACK_PARTS"':
+                out.append("%s: %s writes the number of parts by hand" % (job, m.group(0)))
+        if system == "linux":
+            out += linux_pair_problems(body, rows)
+    return out
+
+
+def dualstack_prefixes(body):
+    """The prefixes the job names in ``DUALSTACK_PREFIXES``, in order (None when it names none)."""
+    import re
+
+    found = re.findall(r'^\s+DUALSTACK_PREFIXES: "([^"]*)"\s*$', body, re.M)
+    return found[0].split() if len(found) == 1 else None
+
+
+def linux_pair_problems(body, rows):
+    """What the Linux job owes the labs it runs side by side: valid prefixes, none twice, one lab and one cleanup for each of them, a count of parts that is the rows times the prefixes, and the
+    parts of the pairs that are the parts 1..N once each."""
+    import re
+    import _dualstack_lab as lab
+
+    out = []
+    prefixes = dualstack_prefixes(body)
+    if prefixes is None:
+        return ["e2e-dualstack-linux: expected one DUALSTACK_PREFIXES: \"...\" in the env of the job"]
+    for prefix in prefixes:
+        if not lab.PREFIX_PATTERN.fullmatch(prefix):
+            out.append("e2e-dualstack-linux: the prefix %r is not one of [a-z0-9]{1,4}" % prefix)
+    if len(set(prefixes)) != len(prefixes) or len(prefixes) < 1:
+        out.append("e2e-dualstack-linux: the prefixes %r are not distinct" % prefixes)
+    for needle, why in ((LINUX_COUNT_OF_PARTS, "the count of parts is the rows times the prefixes"), ("set -- $DUALSTACK_PREFIXES", "the parts of a job are one for each prefix"),
+                        ("PER_JOB=$#", "the parts of a job are one for each prefix"), (LINUX_PART_OF_THE_PAIR, "the part of a slot of a pair"),
+                        ('DUALSTACK_NS_PREFIX="$PREFIX"', "each part has the prefix of its slot"), ('cleanup --prefix "$PREFIX"', "each lab is torn down by its prefix"),
+                        ("--basetemp=", "each part has a folder of work of its own"), ("GEOIP_USED_OUT=", "each part has a GeoIP record of its own"),
+                        ('dualstack-report/part-$PART', "each part has a report folder of its own"), ('dualstack-e2e-$PART.xml', "each part has a junit of its own")):
+        if needle not in body:
+            out.append("e2e-dualstack-linux: %r is not in the job (%s)" % (needle, why))
+    for line in re.findall(r"^.*(?:DUALSTACK_NS_PREFIX=|--prefix )(?!\"\$PREFIX\").*$", body, re.M):
+        out.append("e2e-dualstack-linux: a prefix written by hand: %s" % line.strip())
+    if rows == list(range(1, len(rows) + 1)) and prefixes:
+        every = sorted(part for pair in rows for part in parts_of_the_pair(pair, len(prefixes)))
+        if every != list(range(1, len(rows) * len(prefixes) + 1)):
+            out.append("e2e-dualstack-linux: the parts of the pairs %r are not 1..%d once each" % (every, len(rows) * len(prefixes)))
+    return out
+
+
+def _ids():
+    import json
+
+    return [r["id"] for r in json.loads(REQUIRED.read_text(encoding="utf-8"))]
+
+
+def test_the_parts_of_each_dualstack_job_are_the_rows_of_its_system():
+    assert dualstack_part_problems(E2E_YML.read_text(encoding="utf-8"), _ids()) == []
+
+
+_FAKE_LINUX_JOB = """
+  e2e-dualstack-linux:
+    env:
+      DUALSTACK_PREFIXES: "{prefixes}"
+    strategy:
+      matrix:
+        pair: {pairs}
+    steps:
+      - run: python -c "open('ci/required-suites.json')" >> "$GITHUB_ENV"  # DUALSTACK_PARTS=
+      - run: print("DUALSTACK_PARTS=%d" % (len(rows) * len(os.environ["DUALSTACK_PREFIXES"].split())))
+      - run: |
+          set -- $DUALSTACK_PREFIXES
+          PER_JOB=$#
+          PART=$(( (PAIR - 1) * PER_JOB + SLOT ))
+          mkdir dualstack-report/part-$PART
+          sudo env DUALSTACK_NS_PREFIX="$PREFIX" DUALSTACK_PART="$PART/{den}" GEOIP_USED_OUT=x pytest --basetemp=/tmp/work-$PREFIX --junitxml=dualstack-e2e-$PART.xml
+      - run: dualstack_probe.py cleanup --prefix "$PREFIX"
+"""
+_FAKE_WINDOWS_JOB = """
+  e2e-dualstack-windows:
+    strategy:
+      matrix:
+        part: {parts}
+    steps:
+      - run: python -c "open('ci/required-suites.json')" >> "$GITHUB_ENV"  # DUALSTACK_PARTS=
+      - run: DUALSTACK_PART="${{{{ matrix.part }}}}/{den}" pytest
+"""
+_FAKE_IDS = ["wrapper.e2e.dualstack.linux.%d" % i for i in (1, 2, 3)] + ["wrapper.e2e.dualstack.windows.%d" % i for i in (1, 2)]
+
+
+def _fake_text(lin="[1, 2, 3]", win="[1, 2]", den="$DUALSTACK_PARTS", prefixes="d1 d2", linux_job=_FAKE_LINUX_JOB):
+    return (linux_job.format(pairs=lin, den=den, prefixes=prefixes) + _FAKE_WINDOWS_JOB.format(parts=win, den=den) + "\n  next-job:\n    steps: []\n")
+
+
+def test_the_fake_workflow_is_green():
+    assert dualstack_part_problems(_fake_text(), _FAKE_IDS) == []
+
+
+def test_a_part_list_that_differs_from_the_rows_is_red():
+    found = dualstack_part_problems(_fake_text(lin="[1, 2]"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-linux: pair is [1, 2] and the rows of linux are numbered [1, 2, 3]"], found
+    found = dualstack_part_problems(_fake_text(win="[1, 2, 3]"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-windows: part is [1, 2, 3] and the rows of windows are numbered [1, 2]"], found
+    found = dualstack_part_problems(_fake_text(), _FAKE_IDS + ["wrapper.e2e.dualstack.linux.4"])
+    assert found == ["e2e-dualstack-linux: pair is [1, 2, 3] and the rows of linux are numbered [1, 2, 3, 4]"], found
+
+
+def test_rows_that_are_not_numbered_from_one_without_a_gap_are_red():
+    ids = [i for i in _FAKE_IDS if not i.endswith("linux.2")]
+    found = dualstack_part_problems(_fake_text(lin="[1, 3]"), ids)
+    assert found == ["e2e-dualstack-linux: the rows wrapper.e2e.dualstack.linux.* are numbered [1, 3], not 1..n"], found
+
+
+def test_a_number_of_parts_written_by_hand_is_red():
+    found = dualstack_part_problems(_fake_text(den="8"), _FAKE_IDS)
+    assert len(found) == 2 and all("writes the number of parts by hand" in f for f in found), found
+
+
+def test_the_prefixes_of_the_labs_of_a_job_are_valid_and_distinct():
+    found = dualstack_part_problems(_fake_text(prefixes="d1 D2"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-linux: the prefix 'D2' is not one of [a-z0-9]{1,4}"], found
+    found = dualstack_part_problems(_fake_text(prefixes="d1 d12345"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-linux: the prefix 'd12345' is not one of [a-z0-9]{1,4}"], found
+    found = dualstack_part_problems(_fake_text(prefixes="d1 d1"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-linux: the prefixes ['d1', 'd1'] are not distinct"], found
+    found = dualstack_part_problems(_fake_text(prefixes="d-1"), _FAKE_IDS)
+    assert found == ["e2e-dualstack-linux: the prefix 'd-1' is not one of [a-z0-9]{1,4}"], found
+
+
+def test_a_prefix_written_by_hand_or_a_lab_without_its_own_folders_is_red():
+    by_hand = _FAKE_LINUX_JOB.replace('DUALSTACK_NS_PREFIX="$PREFIX"', 'DUALSTACK_NS_PREFIX="d1"')
+    found = dualstack_part_problems(_fake_text(linux_job=by_hand), _FAKE_IDS)
+    assert any("a prefix written by hand" in f for f in found) and any("each part has the prefix of its slot" in f for f in found), found
+    for needle, why in (("--basetemp=/tmp/work-$PREFIX", "a folder of work of its own"), ("GEOIP_USED_OUT=x", "a GeoIP record of its own"),
+                        ("dualstack-e2e-$PART.xml", "a junit of its own"), ('cleanup --prefix "$PREFIX"', "torn down by its prefix")):
+        found = dualstack_part_problems(_fake_text(linux_job=_FAKE_LINUX_JOB.replace(needle, "nothing")), _FAKE_IDS)
+        assert any(why in f for f in found), (needle, found)
+
+
+def test_a_count_of_parts_that_is_not_the_rows_times_the_prefixes_is_red():
+    wrong = _FAKE_LINUX_JOB.replace('len(rows) * len(os.environ["DUALSTACK_PREFIXES"].split())', "len(rows)")
+    found = dualstack_part_problems(_fake_text(linux_job=wrong), _FAKE_IDS)
+    assert any("the count of parts is the rows times the prefixes" in f for f in found), found
+
+
+def test_the_pairs_of_a_job_run_the_parts_one_to_n_once_each():
+    """The expression of the workflow, evaluated: the pairs 1..rows with the prefixes of the job make the parts 1..rows*prefixes, every part in one pair only (two labs never run the same part)."""
+    for rows, per_job in ((1, 1), (3, 2), (4, 2), (4, 3)):
+        parts = [part for pair in range(1, rows + 1) for part in parts_of_the_pair(pair, per_job)]
+        assert sorted(parts) == list(range(1, rows * per_job + 1)), (rows, per_job, parts)
+    assert parts_of_the_pair(3, 2) == [5, 6]
+
+
+def test_a_workflow_whose_pair_runs_a_part_twice_is_red():
+    wrong = _FAKE_LINUX_JOB.replace("PART=$(( (PAIR - 1) * PER_JOB + SLOT ))", "PART=$(( PAIR + SLOT ))")
+    found = dualstack_part_problems(_fake_text(linux_job=wrong), _FAKE_IDS)
+    assert any("the part of a slot of a pair" in f for f in found), found
+
+
+def test_a_linux_row_counts_the_tests_of_all_the_parts_of_its_job():
+    """The row of Linux holds the tests of the junits of the parts its job runs (the same three of each part as a row of Windows): the min_tests of a Linux row is the one of a Windows row
+    times the prefixes of the job, and every Linux row is exact, so the in-job check (the junits of the parts make the row's count) and the row say the same."""
+    import json
+    import re
+
+    rows = {r["id"]: r for r in json.loads(REQUIRED.read_text(encoding="utf-8")) if r["id"].startswith("wrapper.e2e.dualstack.")}
+    prefixes = dualstack_prefixes(_job_text(E2E_YML.read_text(encoding="utf-8"), DUALSTACK_JOBS["linux"]))
+    assert prefixes
+    per_part = {r["min_tests"] for i, r in rows.items() if ".windows." in i}
+    assert len(per_part) == 1, per_part
+    for i, row in rows.items():
+        if ".linux." in i:
+            assert row["min_tests"] == next(iter(per_part)) * len(prefixes) and row["exact"] is True, (i, row["min_tests"], len(prefixes))
+            n = int(i.rsplit(".", 1)[1])
+            assert re.search(r"Parts %d and %d of %d" % (2 * n - 1, 2 * n, len(prefixes) * sum(".linux." in k for k in rows)), row["note"]), i
