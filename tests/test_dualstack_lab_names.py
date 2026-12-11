@@ -352,6 +352,22 @@ NETSH_HOST_80 = """Request queue name: Request queue is unnamed.
         HTTP://WEB.EXAMPLE.TEST:80/status/
 """
 
+#: An IIS pool with no worker process attached (run 48691380194, Windows job): the queue lists no process id, its controller is the process that hosts WAS and W3SVC.
+NETSH_CONTROLLER_ONLY = """Snapshot of HTTP service state (Request Queue View):
+-----------------------------------------------------
+
+Request queue name: DefaultAppPool
+    Version: 2.0
+    State: Active
+    Request queue 503 verbosity level: Basic
+    Max requests: 1000
+    Number of active processes attached: 0
+    Controller process ID: 3316
+    Process IDs:
+    Registered URLs:
+        HTTP://*:80/
+"""
+
 NETSH_EMPTY = """Snapshot of HTTP service state (Request Queue View):
 -----------------------------------------------------
 
@@ -492,3 +508,46 @@ def test_an_unrelated_process_next_to_a_runner_agent_is_still_stopped(monkeypatc
     windows = lab.WindowsLab()
     windows._free_http_port()
     assert machine.stopped == [("process", 3100)] and len(windows.kept) == 1
+
+
+def test_a_queue_with_no_process_attached_is_read_with_the_controller_that_owns_its_registration() -> None:
+    queues = lab.parse_request_queues(NETSH_CONTROLLER_ONLY)
+    assert [(q.name, q.pids, q.urls, q.controller) for q in queues] == [("DefaultAppPool", (), ("HTTP://*:80/",), 3316)]
+    assert "Controller process ID: 3316" in queues[0].raw and "Number of active processes attached: 0" in queues[0].raw
+    assert [q.controller for q in lab.parse_request_queues(NETSH_PORT_80)] == [None, None], "a block with no controller line has no controller"
+
+
+def test_a_queue_held_by_its_controller_with_no_process_attached_is_freed_through_the_services_of_the_controller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run 48691380194: DefaultAppPool (pid none): HTTP://*:80/ held the port and nothing was stopped, because only the attached processes were looked at. The controller (3316) is stopped through its services."""
+    machine = _Machine(monkeypatch, NETSH_CONTROLLER_ONLY, {3316: ["W3SVC", "WAS"]}, refusals=[[]])
+    windows = lab.WindowsLab()
+    windows._free_http_port()
+    assert machine.stopped == [("service", "W3SVC"), ("service", "WAS")], machine.stopped
+    assert len(windows.freed) == 2 and all("controller of request queue DefaultAppPool" in line and "pid 3316" in line for line in windows.freed), windows.freed
+    plain = _Machine(monkeypatch, NETSH_CONTROLLER_ONLY, {}, refusals=[[]])
+    lab.WindowsLab()._free_http_port()
+    assert plain.stopped == [("process", 3316)], "a controller that hosts no service is stopped as a process"
+
+
+def test_the_controller_of_a_queue_is_never_stopped_when_it_is_the_system_an_ancestor_or_a_runner_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    for pid, names in ((4, {}), (999002, {}), (5001, {5001: "Runner.Worker.exe"})):
+        machine = _Machine(monkeypatch, NETSH_CONTROLLER_ONLY.replace("3316", str(pid)), {pid: ["W3SVC"]}, refusals=[[lab.SITE4 + ": [WinError 10013]"]], names=names)
+        windows = lab.WindowsLab()
+        with pytest.raises(lab.LabError):
+            windows._free_http_port()
+        assert machine.stopped == [] and windows.freed == [] and len(windows.kept) == 1 and "controller of request queue DefaultAppPool" in windows.kept[0], (pid, windows.kept)
+
+
+def test_the_refusal_carries_the_netsh_text_of_the_queues_left_on_the_port_up_to_2000_characters(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Machine(monkeypatch, NETSH_CONTROLLER_ONLY, {3316: ["W3SVC"]}, refusals=[[lab.SITE4 + ": [WinError 10013]"]])
+    with pytest.raises(lab.LabError) as raised:
+        lab.WindowsLab()._free_http_port()
+    text = str(raised.value)
+    assert "DefaultAppPool (pid none, controller 3316): HTTP://*:80/" in text and "\n" not in text
+    assert "netsh text of those queues: Request queue name: DefaultAppPool Version: 2.0" in text and "Controller process ID: 3316 Process IDs: Registered URLs: HTTP://*:80/" in text, text
+    filler = "".join("    Filler line %04d\n" % n for n in range(400))
+    _Machine(monkeypatch, NETSH_CONTROLLER_ONLY.replace("    Version: 2.0\n", "    Version: 2.0\n" + filler), {}, refusals=[[lab.SITE4 + ": [WinError 10013]"]])
+    with pytest.raises(lab.LabError) as long:
+        lab.WindowsLab()._free_http_port()
+    tail = str(long.value).split("netsh text of those queues: ", 1)[1].split("; sockets", 1)[0]
+    assert len(tail) <= 2003 and tail.endswith("..."), len(tail)

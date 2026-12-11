@@ -41,7 +41,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -887,16 +887,30 @@ NETSH_REQUEST_QUEUES = ["netsh", "http", "show", "servicestate", "view=requestq"
 UNSTOPPABLE_PIDS = (0, 4)
 #: The runner's own agents (image names without .exe), which run the job and are never stopped as a holder.
 RUNNER_AGENTS = ("Runner.Listener", "Runner.Worker", "hosted-compute-agent", "provisioner")
+_CONTROLLER_PID = re.compile(r"^controller process id\s*:\s*(\d+)\s*$", re.IGNORECASE)
 _URL_PORT = re.compile(r"^[a-z]+://(?:\[[^\]]*\]|[^:/]*):(\d+)(?:/|$)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class RequestQueue:
-    """One request queue of http.sys as ``netsh http show servicestate view=requestq`` lists it: its name, the processes attached to it and the URLs registered on it."""
+    """One request queue of http.sys as ``netsh http show servicestate view=requestq`` lists it: its name, the processes attached to it, the URLs registered on it, the process that controls the
+    queue (``Controller process ID:``: the registration belongs to it, and for an IIS pool with no worker attached it is the only process there is) and the text of its block as netsh printed it."""
 
     name: str
     pids: Tuple[int, ...]
     urls: Tuple[str, ...]
+    controller: Optional[int] = None
+    raw: str = field(default="", compare=False)
+
+    def raw_lines_without_urls_off(self, port: int) -> List[str]:
+        """The lines of the block as netsh printed them (stripped), without the registered URLs of another port: the format as it is, and no URL that is not the holder's."""
+        out = []
+        for part in self.raw.splitlines():
+            part = part.strip()
+            match = _URL_PORT.match(part)
+            if part and (match is None or int(match.group(1)) == port):
+                out.append(part)
+        return out
 
     def urls_on(self, port: int) -> Tuple[str, ...]:
         """The registered URLs whose port is ``port`` (``HTTP://+:80/``, ``HTTP://*:80/x``, ``HTTP://host:80/``; not 8080)."""
@@ -910,24 +924,32 @@ class RequestQueue:
 
 def parse_request_queues(text: str) -> List[RequestQueue]:
     """The request queues in the text of ``netsh http show servicestate view=requestq verbose=yes``: each starts at a ``Request queue name:`` line; the integers under ``Process IDs:`` and the
-    URLs under ``Registered URLs:`` (until the next line that is neither) belong to it."""
+    URLs under ``Registered URLs:`` (until the next line that is neither) belong to it, and so does the integer of its ``Controller process ID:`` line; the lines of the block are kept as they are."""
     queues: List[RequestQueue] = []
     name: Optional[str] = None
     pids: List[int] = []
     urls: List[str] = []
+    controller: Optional[int] = None
+    block: List[str] = []
     section = ""
 
     def close() -> None:
         if name is not None:
-            queues.append(RequestQueue(name, tuple(pids), tuple(urls)))
+            queues.append(RequestQueue(name, tuple(pids), tuple(urls), controller, "\n".join(block)))
 
     for raw in text.splitlines():
         line = raw.strip()
         if line.lower().startswith("request queue name:"):
             close()
-            name, pids, urls, section = line.split(":", 1)[1].strip(), [], [], ""
-        elif name is None or not line:
+            name, pids, urls, controller, block, section = line.split(":", 1)[1].strip(), [], [], None, [raw.rstrip()], ""
             continue
+        if name is not None and line:
+            block.append(raw.rstrip())
+        if name is None or not line:
+            continue
+        match = _CONTROLLER_PID.match(line)
+        if match is not None:
+            controller, section = int(match.group(1)), ""
         elif line.lower().startswith("process ids"):
             section = "pids"
         elif line.lower().startswith("registered urls"):
@@ -1071,24 +1093,29 @@ class WindowsLab:
         addresses, port = http_port_target()
         own = ancestor_pids()
         for queue_ in queues_holding(parse_request_queues(netsh_request_queues()), port):
-            for pid in queue_.pids:
+            # A queue with processes attached is held by them; a queue with none (an IIS pool with no worker process) is held by the process that controls it.
+            holders = [(pid, "request queue") for pid in queue_.pids] or ([(queue_.controller, "controller of request queue")] if queue_.controller is not None else [])
+            for pid, role in holders:
                 if pid in UNSTOPPABLE_PIDS or pid in own or is_runner_agent(pid):
                     why = "the System process" if pid in UNSTOPPABLE_PIDS else "an ancestor of the lab process" if pid in own else "a runner agent"
-                    self.kept.append("process %d %s (request queue %s, %s) is %s and is not stopped" % (pid, process_name(str(pid)), queue_.name, ", ".join(queue_.urls_on(port)), why))
+                    self.kept.append("process %d %s (%s %s, %s) is %s and is not stopped" % (pid, process_name(str(pid)), role, queue_.name, ", ".join(queue_.urls_on(port)), why))
                     continue
                 services = services_of_pid(pid)
                 for name in services:
                     stop_service(name)
-                    self.freed.append("service %s (pid %d, request queue %s, %s)" % (name, pid, queue_.name, ", ".join(queue_.urls_on(port))))
+                    self.freed.append("service %s (pid %d, %s %s, %s)" % (name, pid, role, queue_.name, ", ".join(queue_.urls_on(port))))
                 if not services:
                     stop_process(pid)
-                    self.freed.append("process %d (request queue %s, %s)" % (pid, queue_.name, ", ".join(queue_.urls_on(port))))
+                    self.freed.append("process %d (%s %s, %s)" % (pid, role, queue_.name, ", ".join(queue_.urls_on(port))))
         for line in self.freed:
             print("the lab stopped the holder of port %d: %s" % (port, line), file=sys.stderr, flush=True)
         refused = port_refusals(addresses, port)
         if refused:
             left = queues_holding(parse_request_queues(netsh_request_queues()), port)
-            lines = "; ".join("%s (pid %s): %s" % (q.name, ", ".join(str(p) for p in q.pids) or "none", ", ".join(q.urls_on(port))) for q in left) or "none"
+            lines = "; ".join("%s (pid %s%s): %s" % (q.name, ", ".join(str(p) for p in q.pids) or "none", "" if q.controller is None else ", controller %d" % q.controller, ", ".join(q.urls_on(port))) for q in left) or "none"
+            raw = " / ".join(" ".join(q.raw_lines_without_urls_off(port)) for q in left)
+            if raw:
+                lines += "; netsh text of those queues: " + (raw if len(raw) <= 2000 else raw[:2000] + "...")
             raise LabError(
                 "the lab was not built, no finding about ours: port %d cannot be bound on %s: %s (tests/_dualstack_lab.py, WindowsLab._free_http_port); stopped before: %s; "
                 "not stopped: %s; http.sys request queues with a URL on port %d: %s; sockets%s; "
