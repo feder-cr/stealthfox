@@ -18,6 +18,8 @@ module needs from the code of the change is imported INSIDE its tests, so that t
 """
 from __future__ import annotations
 
+import ipaddress
+
 import pytest
 
 from invisible_core import _geo
@@ -28,8 +30,10 @@ import _lab_egress
 
 pytestmark = pytest.mark.unit
 
-#: Two addresses of the lab database (``scripts/ci_lab_geoip.py``): Japan and Germany. The launch of these tests is in New York.
-JAPAN, GERMANY = "1.0.16.5", "1.178.10.5"
+#: Two addresses of the lab database (``scripts/ci_lab_geoip.py``): Japan and Germany, each the .5 of the /24 that ``NETWORKS`` gives for its country
+#: (found by country, not copied by hand). The launch of these tests is in New York.
+JAPAN, GERMANY = (str(ipaddress.ip_network(cidr)[5]) for country in ("JP", "DE")
+                  for cidr, (code, *_rest) in _lab_egress.lab_geoip().NETWORKS.items() if code == country)
 SEED = 20261210
 HTTP_JAPAN = {"server": "http://192.0.2.1:8080"}
 SOCKS_JAPAN = {"server": "socks5://192.0.2.3:1080"}
