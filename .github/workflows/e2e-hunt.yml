@@ -130,6 +130,9 @@ jobs:
         run: python scripts/ci_lab_security_state.py set --pin ci/security-state.pin.json
       - name: Fetch the published firefox binary
         run: echo "FF=$(python -m invisible_playwright fetch | tail -1)" >> "$GITHUB_ENV"
+      - name: "input-74: the chrome diagnostic in Juggler (shards 1-5; 6 and 7 run the published bytes)"
+        if: matrix.shard <= 5
+        run: python -u scripts/hunt_input74_diag_engine.py "$FF"
       - name: The GeoIP database (made by the repository, same bytes every run)
         run: python scripts/ci_lab_geoip.py build
       # The run of an e2e part (scripts/run_e2e.py: -m e2e, -o addopts=, -p no:rerunfailures, --timeout 420 per test, the stack watchdog, the junit of the pass in
