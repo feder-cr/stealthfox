@@ -23,6 +23,7 @@ REQUIRED = ROOT / "ci" / "required-suites.json"
 FIELDS = ("runner_image", "timeout_minutes", "needs_userns", "core_dumps", "stock_firefox", "location_service", "run", "extra_steps", "moz_log",
           "juggler_trace", "artifact")
 WIN2022 = {"windows": "windows-2022"}
+WIN2025 = {"windows": "windows-2025"}
 
 #: The rows that carry any of the leg fields, and the value of each. Every other row carries none (the plain leg).
 EXPECTED = {
@@ -48,9 +49,9 @@ EXPECTED = {
     "wrapper.e2e.dualstack.linux.2": {"timeout_minutes": 15},
     "wrapper.e2e.dualstack.linux.3": {"timeout_minutes": 15},
     "wrapper.e2e.dualstack.linux.4": {"timeout_minutes": 15},
-    "wrapper.e2e.dualstack.windows.1": {"runner_image": WIN2022, "timeout_minutes": 15},
-    "wrapper.e2e.dualstack.windows.2": {"runner_image": WIN2022, "timeout_minutes": 15},
-    "wrapper.e2e.dualstack.windows.3": {"runner_image": WIN2022, "timeout_minutes": 15},
+    "wrapper.e2e.dualstack.windows.1": {"runner_image": WIN2025, "timeout_minutes": 15},
+    "wrapper.e2e.dualstack.windows.2": {"runner_image": WIN2025, "timeout_minutes": 15},
+    "wrapper.e2e.dualstack.windows.3": {"runner_image": WIN2025, "timeout_minutes": 15},
     "wrapper.e2e.ab_oracle": {"timeout_minutes": 50, "core_dumps": "cores", "extra_steps": ["keep_oracle_files"], "artifact": "ab-oracle"},
     "wrapper.e2e.ab_network": {"timeout_minutes": 75, "core_dumps": "cores", "extra_steps": ["keep_oracle_files"]},
     "wrapper.e2e.ab_host": {"runner_image": WIN2022, "timeout_minutes": 50, "core_dumps": "cores", "stock_firefox": ["windows"],

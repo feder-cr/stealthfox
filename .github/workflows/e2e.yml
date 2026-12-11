@@ -1815,7 +1815,7 @@ jobs:
     name: e2e (dualstack, windows, part ${{ matrix.part }})
     needs: core-on-index
     if: needs.core-on-index.outputs.available == 'true' && inputs.only != 'windows-control-a'
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 15
     # TEMP and TMP on D:\a\_temp, as every Windows job that launches a browser (see e2e-windows): on C: the profiles saturate the disk.
     env:
@@ -1934,6 +1934,41 @@ jobs:
         run: |
           python core/scripts/retail/firefox_build.py fetch --version 159.0 --work "$RUNNER_TEMP/retail"
           python scripts/dualstack_probe.py retail-env --work "$RUNNER_TEMP/retail" >> "$GITHUB_ENV"
+      # The lab makes its adapter (Microsoft KM-TEST Loopback Adapter) with devcon.exe, which comes with the Windows Driver Kit, and this image has no WDK. Two proofs: actions/runner-images
+      # images/windows/scripts/build/Install-WDK.ps1 installs the WDK only when Test-IsWin22-X64 holds, and Windows2025-Readme.md does not list "Windows Driver Kit". Without devcon.exe
+      # tests/_dualstack_lab.py raises a LabError (find_devcon, DEVCON_PATTERNS). So this step takes the one file from the NuGet package microsoft.windows.wdk.x64 10.0.26100.6584 (the SHA-512 is the
+      # packageHash of the NuGet catalog entry data/2025.09.23.23.30.47) and puts it where the second pattern of DEVCON_PATTERNS looks, so the code of the lab does not change.
+      # It does nothing when a devcon.exe is already at one of the two patterns.
+      - name: devcon.exe for the loopback adapter (the image has no Windows Driver Kit; the file of the WDK NuGet package, SHA-512 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $patterns = @('C:\Program Files (x86)\Windows Kits\10\Tools\*\x64\devcon.exe', 'C:\Program Files (x86)\Windows Kits\10\Tools\x64\devcon.exe')
+          foreach ($pattern in $patterns) {
+            $found = @(Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue)
+            if ($found.Count -gt 0) { "devcon.exe is already at $($found[-1].FullName), nothing downloaded"; exit 0 }
+          }
+          $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/10.0.26100.6584/microsoft.windows.wdk.x64.10.0.26100.6584.nupkg'
+          $sha512 = '8e175d6819e1303aaddc656bdf64554ed691d0a1e66438d8d09093327d74390a64e3e01285708af50034f6f05ace9f278b5323bbce2a3394865df21f9f2389fa'
+          $nupkg = Join-Path $env:RUNNER_TEMP 'microsoft.windows.wdk.x64.10.0.26100.6584.nupkg'
+          $dest = 'C:\Program Files (x86)\Windows Kits\10\Tools\x64\devcon.exe'
+          Invoke-WebRequest -Uri $url -OutFile $nupkg -UseBasicParsing
+          $got = (Get-FileHash -Algorithm SHA512 -Path $nupkg).Hash.ToLowerInvariant()
+          if ($got -ne $sha512) { Write-Error "the NuGet package has SHA-512 $got, expected $sha512"; exit 1 }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($nupkg)
+          try {
+            $entries = @($zip.Entries | Where-Object { $_.FullName -match '/x64/devcon\.exe$' })
+            if ($entries.Count -ne 1) { Write-Error "expected one entry ending in /x64/devcon.exe in the package, found $($entries.Count)"; exit 1 }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $dest, $true)
+            "extracted $($entries[0].FullName)"
+          } finally {
+            $zip.Dispose()
+          }
+          "devcon.exe: $dest"
+          "sha256: $((Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant())"
+          Remove-Item -Force -Path $nupkg
       - name: The matrix, part ${{ matrix.part }}, as administrator (a loopback adapter), alone on the machine
         env:
           PYTHONUNBUFFERED: "1"
