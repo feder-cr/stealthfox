@@ -1213,6 +1213,29 @@ class WindowsLab:
         out["addresses"] = powershell("Get-NetIPAddress -InterfaceAlias '%s' | Format-Table IPAddress, PrefixLength, AddressState -AutoSize | Out-String" % ADAPTER_ALIAS, check=False).stdout
         return out
 
+    def dns_proof(self, name: str = NAMES["dual"]) -> str:
+        """What this Windows says about ``name`` once the rule of ``_nrpt`` is in and the lab's DNS answers: the rule as the system lists it, then Resolve-DnsName of ``name`` for A and for AAAA. The text is printed by the
+        job, never judged: a reading that fails puts its error in the text and the next one goes on. These are questions of the diagnosis, not of a run: the caller marks the log of the lab's DNS after them, and the
+        cache of the DNS client is cleared again at the end, so no browser finds ``name`` in it because of them."""
+        rule = self.nrpt_rule
+        readings = [("NRPT rule %s" % rule, "Get-DnsClientNrptRule -Name '%s' | Format-List Name, Namespace, NameServers | Out-String" % rule if rule else "throw 'no rule was added'")]
+        readings += [("%s %s" % (name, kind), "Resolve-DnsName -Name '%s' -Type %s -DnsOnly | Select-Object Name, Type, IPAddress | ConvertTo-Json -Compress" % (name, kind)) for kind in ("A", "AAAA")]
+        parts: List[str] = []
+        try:
+            for title, script in readings:
+                try:
+                    done = powershell(script, check=False)
+                    text = done.stdout.strip() or "(no output) " + done.stderr.strip()
+                except Exception as failure:      # noqa: BLE001  a reading that cannot be made is said, never a stop
+                    text = "error: %s: %s" % (type(failure).__name__, failure)
+                parts.append("%s: %s" % (title, text[:600]))
+        finally:
+            try:
+                powershell("Clear-DnsClientCache", check=False)
+            except Exception as failure:      # noqa: BLE001
+                parts.append("Clear-DnsClientCache: error: %s: %s" % (type(failure).__name__, failure))
+        return "\n".join(parts)
+
     def state(self) -> Dict[str, Any]:
         return {"nrpt_rule": self.nrpt_rule, "adapter_made": self.adapter_made, "freed": list(self.freed), "kept": list(self.kept)}
 
