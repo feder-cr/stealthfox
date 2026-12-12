@@ -185,5 +185,27 @@
   "fix": "oss-invisible/playwright@57d47258a682e505e25c13d03dcad7459f8aae6a",
   "pr": "oss-invisible/playwright#657",
   "added": "2026-12-10"
+ },
+ {
+  "test": "tests/test_dualstack_matrix_verdict.py::test_under_the_seal_of_the_candidate_74_the_cells_that_ask_it_launch_with_the_stun_of_the_lab_and_an_entry_until_engine_74_does_not_apply",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the dual-stack lab read the engine under test from the core's CONTRACT_N, which the core sets to 0 for a candidate seal (seal.py:225-237), so under the candidate 74 no cell launched with the lab's STUN (udp_stun) and every entry until_engine 74 was judged as still open (run 48882421045); it now reads the number from the tag of the active seal, firefox-N or firefox-N-candidate, and any other tag is an error that names it",
+  "fix": "oss-invisible/playwright@6bfbeccf6efcbcf9081abd9a7f1297e2108a499a",
+  "pr": "oss-invisible/playwright#670",
+  "added": "2026-12-12"
+ },
+ {
+  "test": "tests/test_dualstack_services.py::test_the_dns_leaves_no_thread_alive_the_moment_stop_returns",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "the lab DNS server returned from stop() with its UDP and TCP loops and the thread of an open connection still alive: on Linux close() does not wake a thread blocked in recvfrom or accept (N7c, run 48882421045); stop() now shuts each socket down, then joins the loops and the connection threads, and names any thread that does not end",
+  "fix": "oss-invisible/playwright@90937ca07db6966935b8b269d6dd5c61064c41cc",
+  "pr": "oss-invisible/playwright#670",
+  "added": "2026-12-12"
  }
 ]
