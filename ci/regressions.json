@@ -174,5 +174,16 @@
   "fix": "oss-invisible/playwright@ca54d7d69a1d50897b61ef0caa353c0c7920173d",
   "pr": "oss-invisible/playwright#661",
   "added": "2026-12-11"
+ },
+ {
+  "test": "tests/test_screencast_ack_race.py::test_a_stop_while_the_early_frame_is_handed_up_returns_after_its_ack",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "op_screencast_start handed the frame that arrived with the start's reply up to the client and acknowledged it after letting go of _screencast_lock, so page.screencast.stop() on another worker thread could clear the id and return before that frame reached on_frame and its ack went to the engine; the hand-up now happens under the lock, and a stop either comes first or returns after frame and ack",
+  "fix": "oss-invisible/playwright@0579dcd6dcd0b29217245b72f5288c17f5daa279",
+  "pr": "oss-invisible/playwright#659",
+  "added": "2026-12-10"
  }
 ]
