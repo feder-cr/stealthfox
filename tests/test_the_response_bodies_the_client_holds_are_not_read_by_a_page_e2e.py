@@ -334,7 +334,8 @@ def _twin(firefox_binary: str, measure: Callable[[Driver], Dict[str, Any]]) -> T
     except Exception as exc:        # noqa: BLE001  whatever stops the reference stops no finding about ours
         raise BrokenControl("BROKEN CONTROL, no finding about ours: retail Firefox 159 could not be driven through the steps of %s: %s: %s" % (CASE, type(exc).__name__, exc)) from exc
     with launch_case(firefox_binary, CASE, extra_args=MARIONETTE_ARGS, extra_prefs={"marionette.port": 0}) as browser:
-        page = browser.new_page()       # first: the window the chrome session below waits for
+        context = browser.new_context()     # the pages of the steps come from a context of browser.new_context(): the context of browser.new_page() refuses more pages, as on stock
+        page = context.new_page()       # first: the window the chrome session below waits for
         chrome = Chrome(page)
         try:
             ours = measure(PlaywrightDriver(page, chrome))
