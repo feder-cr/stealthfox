@@ -183,7 +183,7 @@
   ],
   "defect": "the exits of the fake proxies of the tests sat in reserved ranges that the lab GeoIP database leaves absent, and the core of the 74 looks the exit of a context proxy up there and refuses one that is absent: the exit of the session (203.0.113.7) left wrapper.e2e.context.egress red on 14 tests (\"egress IP 203.0.113.7 not present in the geoip database\", run 48882421045, job 150370460995), and the exit of the second fake proxy (198.51.100.77) left tests/test_webrtc_realness.py::test_two_contexts_with_two_proxies_each_gets_the_srflx_of_its_own and ::test_the_turn_over_tcp_of_a_context_goes_through_the_proxy_of_that_context red (\"new_context(proxy=...) cannot be applied: egress IP 198.51.100.77 not present in the geoip database\", run 48882421045, job 150370461547 line 2121 and job 150370460879 line 1465); the exits are now 192.0.2.7 (EXIT) and 192.0.2.8 (SECOND_EXIT), /32 records of the database in two different countries",
   "fix": "oss-invisible/playwright@fc94c32b40e0dd4248c190af54bd4e69e6ecb501",
-  "pr": "oss-invisible/playwright#666",
+  "pr": "oss-invisible/playwright#668",
   "added": "2026-12-12"
  }
 ]
