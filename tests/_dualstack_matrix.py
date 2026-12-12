@@ -51,7 +51,8 @@ import _dualstack_lab as lab
 import _dualstack_proxies as proxies
 import _dualstack_services as services
 from _doh_servers import DOH_PROVIDER_PREFS
-from invisible_core import constants as core_constants
+from _engine_tag import engine_number_of_tag
+from invisible_core import seal as core_seal
 from _waits import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -311,9 +312,14 @@ ENGINE_WITH_MOZILLA_AUTHORITY = 74
 
 
 def engine_number() -> int:
-    """The number of the engine the installed core is sealed to: the ``N`` of the ``firefox-N`` tag of its ``seal.json`` (``invisible_core.constants.CONTRACT_N``, 0 for a local seal). Never the
+    """The number of the engine under test: the ``N`` of the tag of ``invisible_core.seal.active_seal()``, ``firefox-N`` or ``firefox-N-candidate``, read at each call. Not
+    ``invisible_core.constants.CONTRACT_N``: the core sets it to 0 for the seal of a candidate by its own choice. A tag with no number (``local``) is an error that names the tag, never 0. Never the
     ``.dist-info`` of the distribution, which can be stale."""
-    return core_constants.CONTRACT_N
+    tag = core_seal.active_seal().tag
+    number = engine_number_of_tag(tag)
+    if number is None:
+        raise RuntimeError("the lab does not know which engine is under test: the tag of the active seal is %r and it must be a seal 'firefox-N' or 'firefox-N-candidate'" % (tag,))
+    return number
 
 
 def declaration_text(label: str, v6: bool, engine: Optional[int] = None) -> str:

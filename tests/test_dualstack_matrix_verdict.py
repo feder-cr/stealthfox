@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
@@ -33,6 +34,7 @@ import _dualstack_lab as lab
 import _dualstack_matrix as m
 import _dualstack_proxies as proxies
 import _dualstack_services as services
+from _engine_tag import engine_number_of_tag
 
 pytestmark = pytest.mark.unit
 
@@ -40,6 +42,18 @@ HERE = Path(__file__).resolve().parent
 SITE_PORT, HINT_PORT, STUN_PORT, ECHO_PORT = 40001, 443, 40002, 40003
 FAKE_HOST = lab.PROXY_LAN4
 IDS = [c.id for c in m.cells_catalogue()]
+
+
+def sealed_tag(monkeypatch, tag: str) -> None:
+    """The seal the process runs under has ``tag``, as ``active_seal()`` gives it (the number of the engine under test comes from it)."""
+    from invisible_core import seal
+
+    monkeypatch.setattr(seal, "active_seal", lambda: SimpleNamespace(tag=tag))
+
+
+def sealed_to(monkeypatch, number: int) -> None:
+    """The seal of the engine ``number`` under test: a tag ``firefox-<number>``."""
+    sealed_tag(monkeypatch, "firefox-%d" % number)
 
 
 def fake_ports() -> m.Ports:
@@ -193,11 +207,12 @@ def test_the_declaration_of_the_engine_74_has_two_fields_and_no_p6_and_the_engin
         assert m.declaration_text("cli46", False, engine=engine) == "v4=%s;v6=0;p6=" % home
 
 
-def test_the_engine_of_a_declaration_is_the_number_the_installed_core_derives_from_its_seal():
-    from invisible_core import constants, seal
+def test_the_engine_of_a_declaration_is_the_number_of_the_tag_of_the_active_seal():
+    from invisible_core import seal
 
-    assert m.engine_number() == constants.CONTRACT_N == seal.active_seal().contract_n and m.engine_number() > 0
-    assert m.declaration_text("cli46", True) == m.declaration_text("cli46", True, engine=constants.CONTRACT_N)
+    number = engine_number_of_tag(seal.active_seal().tag)
+    assert number is not None and m.engine_number() == number and m.engine_number() > 0
+    assert m.declaration_text("cli46", True) == m.declaration_text("cli46", True, engine=m.engine_number())
     assert m.declaration_text("cli46", False) == m.declaration_text("cli46", False, engine=m.engine_number())
     forced = [c for c in m.cells_catalogue() if c.declaration is not None]
     assert forced and all(c.declaration.startswith("v4=") and (";p6=" in c.declaration) == (m.engine_number() < m.ENGINE_WITHOUT_P6) for c in forced)
@@ -1147,8 +1162,38 @@ def test_an_entry_without_until_engine_holds_for_every_engine(engine):
 def test_the_engine_under_test_is_the_one_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
     closed = entry(until_engine=74)
     for number, red in ((73, 0), (74, 1)):
-        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        sealed_to(monkeypatch, number)
         assert len(m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red) == red
+
+
+@pytest.mark.parametrize("tag, number", [("firefox-74-candidate", 74), ("firefox-73", 73)])
+def test_the_engine_number_is_the_one_of_the_tag_of_the_active_seal_a_candidate_included(monkeypatch, tag, number):
+    from invisible_core import constants
+
+    monkeypatch.setattr(constants, "CONTRACT_N", 0)  # the core's own number for the seal of a candidate (core seal.py, ``Seal.contract_n``): it is not the engine under test
+    sealed_tag(monkeypatch, tag)
+    assert m.engine_number() == number
+
+
+def test_a_seal_with_no_engine_number_is_an_error_that_names_its_tag_and_never_engine_0(monkeypatch):
+    sealed_tag(monkeypatch, "local")
+    with pytest.raises(RuntimeError) as refused:
+        m.engine_number()
+    assert "'local'" in str(refused.value) and "firefox-N-candidate" in str(refused.value)
+
+
+def test_under_the_seal_of_the_candidate_74_the_cells_that_ask_it_launch_with_the_stun_of_the_lab_and_an_entry_until_engine_74_does_not_apply(monkeypatch):
+    from invisible_core import constants
+
+    monkeypatch.setattr(constants, "CONTRACT_N", 0)
+    stun_cell = next(c for c in m.cells_catalogue() if c.exit_stun and c.id.startswith("e1"))
+    closed = entry(until_engine=74)
+    sealed_tag(monkeypatch, "firefox-73")
+    assert "udp_stun" not in m.build_case(stun_cell, fake_ports(), "ca.pem", "geoip.mmdb")
+    assert m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red == []
+    sealed_tag(monkeypatch, "firefox-74-candidate")
+    assert m.build_case(stun_cell, fake_ports(), "ca.pem", "geoip.mmdb")["udp_stun"] == cells.exit_stun_servers(fake_ports().stun)
+    assert len(m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red) == 1
 
 
 @pytest.mark.parametrize("value", [73, 0, -1, "74", 74.0, True, None, [74]])
@@ -1415,7 +1460,7 @@ def test_the_raw_authority_of_the_engine_74_is_the_origin_as_mozilla_writes_it_f
 
 def test_the_expected_authority_is_the_one_of_the_engine_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
     for number, expected in ((73, "bracketed"), (74, "unbracketed")):
-        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        sealed_to(monkeypatch, number)
         assert m.h2_expected_form("lit6") == expected and m.h2_expected_form("v6only") == "bracketed"
         assert [d.signature for d in m.check_h2_authority([bracketed(), bracketed()], SITE_PORT)] == ([] if number == 73 else [LIT6_BRACKETED_74])
         assert [d.signature for d in m.check_h2_authority([bare(), bracketed()], SITE_PORT)] == ([LIT6_UNBRACKETED] if number == 73 else [])
@@ -1436,7 +1481,7 @@ def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_destinat
 def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_verdict(monkeypatch):
     import inspect
 
-    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 73)
+    sealed_to(monkeypatch, 73)
 
     diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
     assert list(inspect.signature(m.judge_diagnosis).parameters) == ["diagnosis", "ours", "ports"], "no retail argument: the retail run is reported and never judged"
@@ -1459,7 +1504,7 @@ def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_v
 
 
 def test_the_diagnosis_of_the_engine_74_judges_the_literal_unbracketed_and_the_known_differences_of_the_engine_73_no_longer_apply(monkeypatch):
-    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 74)
+    sealed_to(monkeypatch, 74)
     diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
     good = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bare(), bracketed()]), fake_ports())
     assert good.differences == [] and good.readings_ours == {"h2.authority.lit6": "unbracketed", "h2.authority.v6only": "bracketed"}
@@ -1470,7 +1515,7 @@ def test_the_diagnosis_of_the_engine_74_judges_the_literal_unbracketed_and_the_k
     known = [e for e in m.read_known()["differences"] if e["cell"] == diagnosis.id]
     assert {e["signature"] for e in known} == {LIT6_UNBRACKETED, V6ONLY_NAME} and all(e["until_engine"] == 74 for e in known)
     assert len(m.judge([old], known, {}, [diagnosis.id], engine=74).red) >= 2
-    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 73)
+    sealed_to(monkeypatch, 73)
     bad73 = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bare(), named()]), fake_ports())
     assert [d.signature for d in bad73.differences] == [LIT6_UNBRACKETED, V6ONLY_NAME]
     assert m.judge([bad73], known, {}, [diagnosis.id], engine=73).red == []
