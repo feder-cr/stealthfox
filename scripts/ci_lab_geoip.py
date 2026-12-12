@@ -176,12 +176,14 @@ def fallback_networks() -> list:
     return sorted(left, key=lambda n: (int(n.network_address), n.prefixlen))
 
 
-#: The exit of the fake proxy of the tests (tests/_socks_servers.py EXIT, which tests/test_ci_lab_geoip.py imports). A launch or a context behind a proxy follows
-#: the exit of that proxy and looks it up here (invisible_core._udp_exit own_proxy_context, then _geo.ip_to_timezone), and refuses an exit that is not in the
-#: database. It is ONE address (a /32) of 192.0.2.0/24 (TEST-NET-1, RFC 5737), a reserved range the fallback does not cover: the rest of the range, the DoH
-#: bootstrap 192.0.2.53 among it, stays "not in the database". Not 203.0.113.7: the lab keeps that one absent (test_ci_lab_geoip.py).
+#: The exits of the fake proxies of the tests (tests/_socks_servers.py EXIT and SECOND_EXIT, which tests/test_ci_lab_geoip.py imports): the proxy of the session and
+#: the proxy of a second context. A launch or a context behind a proxy follows the exit of that proxy and looks it up here (invisible_core._udp_exit
+#: own_proxy_context, then _geo.ip_to_timezone), and refuses an exit that is not in the database. Each is ONE address (a /32) of 192.0.2.0/24 (TEST-NET-1,
+#: RFC 5737), a reserved range the fallback does not cover: the rest of the range, the DoH bootstrap 192.0.2.53 among it, stays "not in the database". The
+#: two sit in different countries and zones, so that the two contexts stay distinguishable. Not 203.0.113.7 nor 198.51.100.77: the lab keeps those absent.
 FAKE_PROXY_EXITS = {
     addr(192, 0, 2, 7) + "/32": FALLBACK,
+    addr(192, 0, 2, 8) + "/32": ("GB", "Europe/London", 51.5074, -0.1278),
 }
 
 

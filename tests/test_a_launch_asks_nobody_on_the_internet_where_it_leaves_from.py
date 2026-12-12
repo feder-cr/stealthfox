@@ -276,10 +276,10 @@ def test_a_declared_exit_is_answered_without_asking_anyone_and_is_forgotten_with
         return "203.0.113.9"
 
     exit_ = _lab_egress.DeclaredExit(before)
-    _socks_servers.declare_exit("socks5://127.0.0.1:61999", "198.51.100.77")
+    _socks_servers.declare_exit("socks5://127.0.0.1:61999", _socks_servers.SECOND_EXIT)
     try:
-        assert exit_({"server": "socks5://127.0.0.1:61999"}) == "198.51.100.77"
-        assert exit_({"server": "http://user:pw@127.0.0.1:61999"}) == "198.51.100.77", "the scheme and the credentials are not the identity of a proxy"
+        assert exit_({"server": "socks5://127.0.0.1:61999"}) == _socks_servers.SECOND_EXIT
+        assert exit_({"server": "http://user:pw@127.0.0.1:61999"}) == _socks_servers.SECOND_EXIT, "the scheme and the credentials are not the identity of a proxy"
         assert asked == [] and len(exit_.proxied_questions) == 2
     finally:
         _socks_servers.forget_exit("socks5://127.0.0.1:61999")

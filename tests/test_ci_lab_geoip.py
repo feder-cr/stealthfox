@@ -146,22 +146,40 @@ def test_the_fallback_cuts_out_every_network_of_the_table_and_every_reserved_ran
     assert sum(n.num_addresses for n in cut) + sum(ipaddress.ip_network(c).num_addresses for c in lab.NETWORKS) + sum(n.num_addresses for n in lab.RESERVED) == 1 << 32
 
 
-def test_the_exit_of_the_fake_proxy_is_in_the_database_with_a_country_a_zone_and_a_position(database):
+def _exits_of_the_fake_proxies():
+    from _socks_servers import EXIT, SECOND_EXIT
+
+    return [pytest.param(EXIT, id="exit"), pytest.param(SECOND_EXIT, id="second_exit")]
+
+
+@pytest.mark.parametrize("exit_ip", _exits_of_the_fake_proxies())
+def test_the_exit_of_the_fake_proxy_is_in_the_database_with_a_country_a_zone_and_a_position(database, exit_ip):
     """The core follows the exit of the proxy of a context and looks it up in the database (``_udp_exit.own_proxy_context`` to ``_geo.ip_to_timezone``), and
-    refuses an exit that is not there ("egress IP ... not present in the geoip database": 14 reds of ``wrapper.e2e.context.egress`` in run 48882421045). The
-    exit of the fake proxy of the tests (``_socks_servers.EXIT``, imported, not written again here) is a record of the database, and the zone is a valid IANA one."""
+    refuses an exit that is not there ("egress IP ... not present in the geoip database": 14 reds of ``wrapper.e2e.context.egress`` in run 48882421045 for the
+    exit of the session, and the second proxy of ``test_webrtc_realness.py`` in the same run). Both exits of the fake proxies of the tests
+    (``_socks_servers.EXIT`` and ``SECOND_EXIT``, imported, not written again here) are a record of the database, and the zone is a valid IANA one."""
     import zoneinfo
 
-    from _socks_servers import EXIT
     from invisible_core._geo import ip_to_coordinates, ip_to_country, ip_to_timezone
 
-    zone = ip_to_timezone(EXIT, database)
-    assert zone == lab.FAKE_PROXY_EXITS[EXIT + "/32"][1]
-    zoneinfo.ZoneInfo(zone)
-    country = ip_to_country(EXIT, database)
+    country = ip_to_country(exit_ip, database)
+    assert country is not None, "%s is not in the database: a context behind the proxy that leaves from it is refused" % exit_ip
     assert isinstance(country, str) and len(country) == 2 and country.isupper()
-    latitude, longitude = ip_to_coordinates(EXIT, database)
+    zone = ip_to_timezone(exit_ip, database)
+    assert zone == lab.FAKE_PROXY_EXITS[exit_ip + "/32"][1]
+    zoneinfo.ZoneInfo(zone)
+    latitude, longitude = ip_to_coordinates(exit_ip, database)
     assert -90 <= latitude <= 90 and -180 <= longitude <= 180
+
+
+def test_the_two_fake_proxies_leave_from_a_different_country_and_a_different_zone(database):
+    """The tests with two proxies (a session and a context of its own) tell the two contexts apart by where each one leaves from."""
+    from _socks_servers import EXIT, SECOND_EXIT
+    from invisible_core._geo import ip_to_country, ip_to_timezone
+
+    assert EXIT != SECOND_EXIT
+    assert ip_to_country(EXIT, database) != ip_to_country(SECOND_EXIT, database)
+    assert ip_to_timezone(EXIT, database) != ip_to_timezone(SECOND_EXIT, database)
 
 
 def test_the_exits_of_the_fake_proxies_are_single_documentation_addresses_that_no_other_record_covers():

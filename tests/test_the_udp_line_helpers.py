@@ -15,7 +15,7 @@ import ipaddress
 import pytest
 
 import _turn_chain as chain_mod
-from _socks_servers import EXIT, MEASURE_NUMBER, STUN_NUMBER, STUN_PORT, coherent, mismatched, silent_udp, tcp_only
+from _socks_servers import EXIT, MEASURE_NUMBER, SECOND_EXIT, STUN_NUMBER, STUN_PORT, coherent, mismatched, silent_udp, tcp_only
 from _udp_line import declared_udp, egress_by_proxy, measure_servers
 from invisible_core import _geo, _udp_exit
 
@@ -84,10 +84,10 @@ def test_the_chain_answers_the_core_measurement_coherent():
 
 
 def test_each_proxy_has_the_tcp_exit_of_its_own_gateway():
-    with coherent(exit_ip=EXIT) as first, coherent(exit_ip="198.51.100.77") as second:
+    with coherent(exit_ip=EXIT) as first, coherent(exit_ip=SECOND_EXIT) as second:
         discover = egress_by_proxy(first, second)
         assert discover(first.proxy) == EXIT
-        assert discover(dict(second.proxy, username="x")) == "198.51.100.77"
+        assert discover(dict(second.proxy, username="x")) == SECOND_EXIT
         assert discover(first.proxy, timeout=3) == EXIT
         with pytest.raises(AssertionError):
             discover({"server": "socks5://127.0.0.1:1"})
@@ -97,7 +97,7 @@ def test_each_proxy_has_the_tcp_exit_of_its_own_gateway():
 
 
 def test_what_the_launch_declared_is_what_the_core_rendered_and_an_absent_declaration_is_not_unmeasured(monkeypatch):
-    with silent_udp() as mute, coherent(exit_ip="198.51.100.77") as good:
+    with silent_udp() as mute, coherent(exit_ip=SECOND_EXIT) as good:
         monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(mute, good))
         with pytest.raises(AssertionError):
             declared_udp(mute.proxy)          # nothing declared yet

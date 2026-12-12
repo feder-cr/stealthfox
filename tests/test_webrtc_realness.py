@@ -1134,10 +1134,10 @@ def test_two_contexts_with_two_proxies_each_gets_the_srflx_of_its_own(monkeypatc
         pytest.skip("no patched binary (set STEALTHFOX_E2E_BINARY)")
     from invisible_core import _geo
 
-    from _socks_servers import STUN_NUMBER, STUN_PORT, coherent
+    from _socks_servers import SECOND_EXIT, STUN_NUMBER, STUN_PORT, coherent
     stun = f"stun:{STUN_NUMBER}:{STUN_PORT}"
     host = this_host_address()
-    with coherent(exit_ip=EXIT, user="alice", password="s3cret", relay_host=host) as first,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as second:
+    with coherent(exit_ip=EXIT, user="alice", password="s3cret", relay_host=host) as first,             coherent(exit_ip=SECOND_EXIT, user="bob", password="hunter2", relay_host=host) as second:
         # Each gateway reports the TCP exit of its own: the context proxy is measured against ITS exit, not the session's.
         monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(first, second))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
@@ -1166,11 +1166,11 @@ def test_the_turn_over_tcp_of_a_context_goes_through_the_proxy_of_that_context(m
         pytest.skip("no patched binary (set STEALTHFOX_E2E_BINARY)")
     from invisible_core import _geo
 
-    from _socks_servers import coherent
+    from _socks_servers import SECOND_EXIT, coherent
     from _waits import wait_until
     host = this_host_address()
     turn_host, turn_port = "198.51.100.9", 3478
-    with coherent(exit_ip=EXIT, user="alice", password="s3cret", relay_host=host) as session,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as context:
+    with coherent(exit_ip=EXIT, user="alice", password="s3cret", relay_host=host) as session,             coherent(exit_ip=SECOND_EXIT, user="bob", password="hunter2", relay_host=host) as context:
         monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(session, context))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
         with _launch_behind(session, binary_path=binary, extra_prefs=extra_prefs) as browser:
