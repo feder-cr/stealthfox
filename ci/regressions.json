@@ -207,5 +207,16 @@
   "fix": "oss-invisible/playwright@0579dcd6dcd0b29217245b72f5288c17f5daa279",
   "pr": "oss-invisible/playwright#659",
   "added": "2026-12-10"
+ },
+ {
+  "test": "tests/test_a_stop_during_a_start_stops_the_engine_screencast.py::test_a_stop_during_a_start_stops_the_screencast_the_engine_started",
+  "os": [
+   "linux",
+   "windows"
+  ],
+  "defect": "op_screencast_stop read the screencast id before op_screencast_start had stored it and returned without Page.stopScreencast, so the engine kept capturing and the next start() raised \"already running\"; the stop now waits, on a condition of the screencast lock notified from both exits of the start, for a start in progress, and a stop from the reader thread leaves a flag that makes the start stop the engine itself",
+  "fix": "oss-invisible/playwright@9ba6bec369857e43e263d6c7b6639e8b9f6040de",
+  "pr": "oss-invisible/playwright#669",
+  "added": "2026-12-12"
  }
 ]
