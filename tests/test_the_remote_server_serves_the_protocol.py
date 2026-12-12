@@ -8,7 +8,8 @@ defaults a context gets.
 Known-bad, run before this file was trusted: with no `remote.py` the import fails; with
 `_process_request` comparing nothing (every path accepted) the wrong-token test goes red;
 with `route` sending every message to every client, the isolation test goes red; with
-`RemoteEndpoint.host` defaulting to 0.0.0.0 the bind test goes red.
+`RemoteEndpoint.host` defaulting to 0.0.0.0 the bind test goes red; with `post_message`
+sending an object key whose value is None, the null test goes red.
 """
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ pytestmark = pytest.mark.unit
 
 class FakeContext(Dispatcher):
     TYPE = "BrowserContext"
-    METHODS = {"close": "op_close", "ping": "op_ping"}
+    METHODS = {"close": "op_close", "ping": "op_ping",
+               "nullFrame": "op_null_frame"}
     closed: list = []
 
     def op_close(self, params):
@@ -43,6 +45,10 @@ class FakeContext(Dispatcher):
     def op_ping(self, params):
         self.emit("pong", {"n": 1})
         return {"ok": True}
+
+    def op_null_frame(self, params):
+        """The shape of `elementHandle.contentFrame()` on a non-frame."""
+        return {"frame": None}
 
 
 class FakeBrowser(Dispatcher):
@@ -215,6 +221,29 @@ def test_a_leaving_client_closes_its_contexts_and_not_the_browser(served):
         time.sleep(0.05)
     assert FakeContext.closed == [guid]
     assert not served.browser.disposed
+
+
+def test_a_null_in_a_reply_never_reaches_the_client(served):
+    """A stock client refuses a null where this package's own client reads one.
+
+    Known-bad: the reply is `{"result": {"frame": null}}`, and playwright-core 1.61 validates an
+    optional channel with `tOptional(tChannel(["Frame"]))`, which skips a key that is ABSENT and
+    refuses a null ("frame: expected channel Frame"), so `elementHandle.contentFrame()` on a
+    non-frame fails there instead of answering null. The same null in a frame `__create__`'s
+    `parentFrame` is what made `browser.newPage()` from a stock Node client answer
+    `Cannot find object to "__adopt__": page@N`.
+    """
+    async def go():
+        async with connect(served.ws_endpoint) as ws:
+            await call(ws, 1, "", "initialize", {})
+            _, made = await call(ws, 2, served.browser.guid, "newContext", {})
+            guid = made["result"]["context"]["guid"]
+            await ws.send(json.dumps({"id": 3, "guid": guid, "method": "nullFrame",
+                                      "params": {}, "metadata": {}}))
+            return await ws.recv()
+    raw = run(go())
+    assert "null" not in raw
+    assert json.loads(raw) == {"id": 3, "result": {}}
 
 
 def test_a_new_context_gets_the_sessions_defaults_where_the_client_says_nothing(served):
