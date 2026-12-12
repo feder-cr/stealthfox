@@ -822,7 +822,10 @@ class Gateway:
 #: Documentation addresses (RFC 5737): never a real host, so nothing in a test
 #: can be mistaken for the machine's own address. EXIT, the exit of the fake proxy, is the one address of the lab GeoIP database that is a record inside a
 #: documentation range (``FAKE_PROXY_EXITS`` of scripts/ci_lab_geoip.py): the core looks the exit of a proxy up there and refuses one that is absent.
+#: SECOND_EXIT is the exit of the second fake proxy of a test (a context whose proxy is not the proxy of the session): the second record of that table, in
+#: another country and another zone, so that the two contexts stay distinguishable.
 EXIT = "192.0.2.7"
+SECOND_EXIT = "192.0.2.8"
 OTHER_EXIT = "198.51.100.4"
 
 
