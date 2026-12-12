@@ -9,7 +9,7 @@ database is the latest on every call, from the python of the test, and a resolve
 browser's. A CI leg reaches no site for its data and uses no licensed one: the database is made here, from the table below, with nothing but the
 standard library. It holds the networks the tests look up (the six exits of tests/_realness_support.py EXITS) and the fields the core reads
 (``country.iso_code``, ``location.latitude`` / ``longitude`` / ``time_zone``); an address that is not in it (the documentation ranges the lab uses,
-loopback, any IPv6) is "not in the database", as in the real one. ``ci/geoip.json`` holds the sha256 of the file: ``build`` refuses to go on when
+loopback; IPv6 outside the lab's own networks), apart from the one address of each fake proxy exit (FAKE_PROXY_EXITS), is "not in the database", as in the real one. ``ci/geoip.json`` holds the sha256 of the file: ``build`` refuses to go on when
 what it wrote is not that, ``evidence`` says which file a launch ran with, and ``scripts/ci_verdict.py judge --geoip`` turns a leg that ran with
 anything else red. The real database is looked at only by the release (scripts/ci_real_geoip_check.py).
 
@@ -152,7 +152,7 @@ def encode(value) -> bytes:
 #: runs a test is not known in advance (a runner of any provider, any region) and a launch with no proxy asks the database for it. Without this
 #: record such a launch ends in "egress IP not present in the geoip database" (run 43351424907 of PR 486: 495 errors of one cause). The record is
 #: declared here, so it is the same on every machine, which a download of the real database is not. The reserved ranges stay "not in the
-#: database", as in the real one: the lab's own exits (the documentation addresses) must not resolve to anything.
+#: database", as in the real one: the lab's own exits (the documentation addresses) must not resolve to anything, but for FAKE_PROXY_EXITS below.
 FALLBACK = ("US", "America/New_York", 40.7128, -74.006)
 RESERVED = tuple(ipaddress.ip_network(n) for n in (
     addr(0, 0, 0, 0) + "/8", addr(10, 0, 0, 0) + "/8", addr(100, 64, 0, 0) + "/10", addr(127, 0, 0, 0) + "/8", addr(169, 254, 0, 0) + "/16",
@@ -176,12 +176,22 @@ def fallback_networks() -> list:
     return sorted(left, key=lambda n: (int(n.network_address), n.prefixlen))
 
 
+#: The exit of the fake proxy of the tests (tests/_socks_servers.py EXIT, which tests/test_ci_lab_geoip.py imports). A launch or a context behind a proxy follows
+#: the exit of that proxy and looks it up here (invisible_core._udp_exit own_proxy_context, then _geo.ip_to_timezone), and refuses an exit that is not in the
+#: database. It is ONE address (a /32) of 192.0.2.0/24 (TEST-NET-1, RFC 5737), a reserved range the fallback does not cover: the rest of the range, the DoH
+#: bootstrap 192.0.2.53 among it, stays "not in the database". Not 203.0.113.7: the lab keeps that one absent (test_ci_lab_geoip.py).
+FAKE_PROXY_EXITS = {
+    addr(192, 0, 2, 7) + "/32": FALLBACK,
+}
+
+
 def records() -> dict:
     def one(country, zone, lat, lon):
         return {"country": {"iso_code": country}, "location": {"latitude": lat, "longitude": lon, "time_zone": zone}}
 
     table = {cidr: one(*row) for cidr, row in NETWORKS.items()}
     table.update({cidr: one(*row) for cidr, row in NETWORKS6.items()})
+    table.update({cidr: one(*row) for cidr, row in FAKE_PROXY_EXITS.items()})
     table.update({str(net): one(*FALLBACK) for net in fallback_networks()})
     return table
 

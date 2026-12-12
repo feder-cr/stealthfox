@@ -105,10 +105,10 @@ def test_a_bare_launch_behind_a_proxy_is_composed_through_it(firefox_binary, mon
     from invisible_core._geo import SessionGeo
     from invisible_playwright import _session
     from invisible_playwright._pw.sync_api import sync_playwright
-    from _socks_servers import STUN_NUMBER, STUN_PORT, Socks5TcpOnly
+    from _socks_servers import EXIT, STUN_NUMBER, STUN_PORT, Socks5TcpOnly
     from test_webrtc_realness import _PROBE_JS, candidates, host_is_mdns
 
-    egress = "203.0.113.7"
+    egress = EXIT
     monkeypatch.delenv("STEALTHFOX_WEBRTC_NETWORK", raising=False)
     measured = []
 

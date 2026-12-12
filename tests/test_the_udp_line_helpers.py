@@ -84,11 +84,11 @@ def test_the_chain_answers_the_core_measurement_coherent():
 
 
 def test_each_proxy_has_the_tcp_exit_of_its_own_gateway():
-    with coherent(exit_ip="203.0.113.7") as first, coherent(exit_ip="198.51.100.77") as second:
+    with coherent(exit_ip=EXIT) as first, coherent(exit_ip="198.51.100.77") as second:
         discover = egress_by_proxy(first, second)
-        assert discover(first.proxy) == "203.0.113.7"
+        assert discover(first.proxy) == EXIT
         assert discover(dict(second.proxy, username="x")) == "198.51.100.77"
-        assert discover(first.proxy, timeout=3) == "203.0.113.7"
+        assert discover(first.proxy, timeout=3) == EXIT
         with pytest.raises(AssertionError):
             discover({"server": "socks5://127.0.0.1:1"})
         with pytest.raises(AssertionError):

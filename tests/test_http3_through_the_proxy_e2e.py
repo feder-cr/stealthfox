@@ -54,14 +54,15 @@ import pytest
 
 from _evidence_with_files import FailureEvidenceWithFiles
 from _host_address import this_host_address
+from _socks_servers import EXIT
 from _waits import wait_until
 from _udp_line import (declared_udp, egress_by_proxy, expected_protocols, h3_attempts, judge_visits, measure_servers,
                        no_https_record, relay_activity, visits_for)
 
 pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("the_udp_line")]
 
-#: What the product's own probe of the egress is told when there is no proxy: RFC 5737 TEST-NET-3.
-EXIT_DIRECT = "203.0.113.7"
+#: What the product's own probe of the egress is told when there is no proxy: the exit of the fake proxy (RFC 5737 TEST-NET-1).
+EXIT_DIRECT = EXIT
 #: What the core is expected to have measured, by road.
 _DECLARED = {"socks5_coherent": "coherent", "socks5_no_udp": "no", "socks5_mismatched": "no", "socks5_unmeasured": "unmeasured"}
 #: The pause after each load (the retail method), and the nextHopProtocol of the document.

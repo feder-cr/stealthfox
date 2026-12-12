@@ -36,7 +36,7 @@ import pytest
 from _evidence_on_failure import FailureEvidence
 from _far_away_probes import FarAwayProbes
 from _host_address import this_host_address
-from _socks_servers import MEASURE_NUMBER, STUN_NUMBER, STUN_PORT, Socks5TcpOnly
+from _socks_servers import EXIT, MEASURE_NUMBER, STUN_NUMBER, STUN_PORT, Socks5TcpOnly
 from _udp_line import bench_report, declared_udp, declared_udp_or_absent, egress_by_proxy, measure_servers
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -295,7 +295,7 @@ _PROBE_JS = r"""async (stun) => {
   return { candidates: cands, sdp };
 }"""
 
-_FAKE_EGRESS = "203.0.113.7"  # RFC 5737 TEST-NET-3
+_FAKE_EGRESS = EXIT  # RFC 5737 TEST-NET-1: the exit of the fake proxy, a record of the lab GeoIP database
 
 
 def _e2e_binary():
@@ -1137,7 +1137,7 @@ def test_two_contexts_with_two_proxies_each_gets_the_srflx_of_its_own(monkeypatc
     from _socks_servers import STUN_NUMBER, STUN_PORT, coherent
     stun = f"stun:{STUN_NUMBER}:{STUN_PORT}"
     host = this_host_address()
-    with coherent(exit_ip="203.0.113.7", user="alice", password="s3cret", relay_host=host) as first,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as second:
+    with coherent(exit_ip=EXIT, user="alice", password="s3cret", relay_host=host) as first,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as second:
         # Each gateway reports the TCP exit of its own: the context proxy is measured against ITS exit, not the session's.
         monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(first, second))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
@@ -1170,7 +1170,7 @@ def test_the_turn_over_tcp_of_a_context_goes_through_the_proxy_of_that_context(m
     from _waits import wait_until
     host = this_host_address()
     turn_host, turn_port = "198.51.100.9", 3478
-    with coherent(exit_ip="203.0.113.7", user="alice", password="s3cret", relay_host=host) as session,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as context:
+    with coherent(exit_ip=EXIT, user="alice", password="s3cret", relay_host=host) as session,             coherent(exit_ip="198.51.100.77", user="bob", password="hunter2", relay_host=host) as context:
         monkeypatch.setattr(_geo, "discover_egress_ip", egress_by_proxy(session, context))
         extra_prefs = {"media.peerconnection.ice.obfuscate_host_addresses": True}
         with _launch_behind(session, binary_path=binary, extra_prefs=extra_prefs) as browser:

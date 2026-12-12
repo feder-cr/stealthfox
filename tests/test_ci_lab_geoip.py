@@ -83,8 +83,8 @@ def test_the_core_reads_the_ipv6_networks_of_the_lab_and_they_are_global_unicast
         assert not network.overlaps(ipaddress.ip_network(lab.addr6(0x2001, 0xDB8, 0, 0, 0, 0, 0, 0) + "/32")), "%s overlaps the documentation range" % cidr
 
 
-@pytest.mark.parametrize("address", ["198.51.100.4", "198.51.100.5", "198.51.100.6", "198.51.100.9", "203.0.113.7", "127.0.0.1",
-                                     "2001:db8::1", "::1"])
+@pytest.mark.parametrize("address", ["198.51.100.4", "198.51.100.5", "198.51.100.6", "198.51.100.9", "203.0.113.7", "192.0.2.1", "192.0.2.53",
+                                     "192.0.2.77", "127.0.0.1", "2001:db8::1", "::1"])
 def test_an_address_that_is_not_in_it_is_not_in_the_database_and_never_an_error(database, address):
     from invisible_core._geo import GeoTimezoneError, ip_to_country, ip_to_timezone
 
@@ -144,3 +144,39 @@ def test_the_fallback_cuts_out_every_network_of_the_table_and_every_reserved_ran
     for net in [ipaddress.ip_network(c) for c in lab.NETWORKS] + list(lab.RESERVED):
         assert not any(n.overlaps(net) for n in cut), "%s is covered by the fallback" % net
     assert sum(n.num_addresses for n in cut) + sum(ipaddress.ip_network(c).num_addresses for c in lab.NETWORKS) + sum(n.num_addresses for n in lab.RESERVED) == 1 << 32
+
+
+def test_the_exit_of_the_fake_proxy_is_in_the_database_with_a_country_a_zone_and_a_position(database):
+    """The core follows the exit of the proxy of a context and looks it up in the database (``_udp_exit.own_proxy_context`` to ``_geo.ip_to_timezone``), and
+    refuses an exit that is not there ("egress IP ... not present in the geoip database": 14 reds of ``wrapper.e2e.context.egress`` in run 48882421045). The
+    exit of the fake proxy of the tests (``_socks_servers.EXIT``, imported, not written again here) is a record of the database, and the zone is a valid IANA one."""
+    import zoneinfo
+
+    from _socks_servers import EXIT
+    from invisible_core._geo import ip_to_coordinates, ip_to_country, ip_to_timezone
+
+    zone = ip_to_timezone(EXIT, database)
+    assert zone == lab.FAKE_PROXY_EXITS[EXIT + "/32"][1]
+    zoneinfo.ZoneInfo(zone)
+    country = ip_to_country(EXIT, database)
+    assert isinstance(country, str) and len(country) == 2 and country.isupper()
+    latitude, longitude = ip_to_coordinates(EXIT, database)
+    assert -90 <= latitude <= 90 and -180 <= longitude <= 180
+
+
+def test_the_exits_of_the_fake_proxies_are_single_documentation_addresses_that_no_other_record_covers():
+    """A fake proxy exit sits in a reserved range (the documentation addresses of the lab) and is the only address of its record: the rest of the range
+    stays "not in the database" (the DoH bootstrap 192.0.2.53, the servers of the tests), the six exits of the lab keep their /24, and the fallback
+    covers none of it."""
+    import ipaddress
+
+    cut = lab.fallback_networks()
+    assert lab.FAKE_PROXY_EXITS, "no fake proxy exit in the lab database"
+    for cidr, (country, zone, _lat, _lon) in lab.FAKE_PROXY_EXITS.items():
+        network = ipaddress.ip_network(cidr)
+        assert network.prefixlen == 32, "%s is more than one address" % cidr
+        assert any(network.subnet_of(reserved) for reserved in lab.RESERVED), "%s is not in a reserved (documentation) range" % cidr
+        assert not any(network.overlaps(ipaddress.ip_network(other)) for other in lab.NETWORKS), "%s overlaps a network of the lab" % cidr
+        assert not any(n.overlaps(network) for n in cut), "%s is covered by the fallback" % cidr
+        assert network.network_address != ipaddress.ip_address("192.0.2.53"), "%s is the DoH bootstrap of the tests" % cidr
+        assert network.network_address != ipaddress.ip_address(lab.addr(198, 51, 100, 9)), "%s is the address the lab holds on lo" % cidr
