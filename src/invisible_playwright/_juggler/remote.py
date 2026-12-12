@@ -97,6 +97,30 @@ def _channel_guids(value: Any, depth: int = 4):
             yield from _channel_guids(item, depth - 1)
 
 
+def _without_nulls(value: Any) -> Any:
+    """`value` with every object key whose value is None left out.
+
+    ⛔ A STOCK CLIENT REFUSES A NULL WHERE THIS PACKAGE'S OWN CLIENT DOES NOT.
+    Playwright's protocol has no null: a field it does not carry is ABSENT, and
+    the driver's own server never sends the key. A stock client validates an
+    optional channel with `tOptional(tChannel(...))`, which skips a missing key
+    and refuses a null ("parentFrame: expected channel Frame"): the frame's
+    `__create__` throws inside the client, its connection closes, and the call
+    it was making answers `Cannot find object to "__adopt__": page@N`; the same
+    null is why `elementHandle.contentFrame()` on a non-frame and `page.goBack()`
+    at the start of history answer "expected channel Frame/Response" there.
+    Playwright's own server builds those fields with `undefined`, which is this.
+    A null inside an array stays: JSON has no "absent" for an element, and this
+    server never builds one.
+    """
+    if isinstance(value, dict):
+        return {key: _without_nulls(item) for key, item in value.items()
+                if item is not None}
+    if isinstance(value, (list, tuple)):
+        return [_without_nulls(item) for item in value]
+    return value
+
+
 class RemoteClient:
     """One WebSocket connection."""
 
@@ -123,7 +147,7 @@ class RemoteClient:
 
     def post_message(self, message: Dict) -> None:
         try:
-            self.post(wire.dumps(message))
+            self.post(wire.dumps(_without_nulls(message)))
         except wire.WireError as problem:
             self.endpoint.wire_errors.append(problem)
             msg_id = message.get("id") if isinstance(message, dict) else None
