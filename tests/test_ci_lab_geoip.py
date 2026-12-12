@@ -146,22 +146,18 @@ def test_the_fallback_cuts_out_every_network_of_the_table_and_every_reserved_ran
     assert sum(n.num_addresses for n in cut) + sum(ipaddress.ip_network(c).num_addresses for c in lab.NETWORKS) + sum(n.num_addresses for n in lab.RESERVED) == 1 << 32
 
 
-def _exits_of_the_fake_proxies():
-    from _socks_servers import EXIT, SECOND_EXIT
-
-    return [pytest.param(EXIT, id="exit"), pytest.param(SECOND_EXIT, id="second_exit")]
-
-
-@pytest.mark.parametrize("exit_ip", _exits_of_the_fake_proxies())
-def test_the_exit_of_the_fake_proxy_is_in_the_database_with_a_country_a_zone_and_a_position(database, exit_ip):
+@pytest.mark.parametrize("exit_name", [pytest.param("EXIT", id="exit"), pytest.param("SECOND_EXIT", id="second_exit")])
+def test_the_exit_of_the_fake_proxy_is_in_the_database_with_a_country_a_zone_and_a_position(database, exit_name):
     """The core follows the exit of the proxy of a context and looks it up in the database (``_udp_exit.own_proxy_context`` to ``_geo.ip_to_timezone``), and
     refuses an exit that is not there ("egress IP ... not present in the geoip database": 14 reds of ``wrapper.e2e.context.egress`` in run 48882421045 for the
     exit of the session, and the second proxy of ``test_webrtc_realness.py`` in the same run). Both exits of the fake proxies of the tests
     (``_socks_servers.EXIT`` and ``SECOND_EXIT``, imported, not written again here) are a record of the database, and the zone is a valid IANA one."""
     import zoneinfo
 
+    import _socks_servers
     from invisible_core._geo import ip_to_coordinates, ip_to_country, ip_to_timezone
 
+    exit_ip = getattr(_socks_servers, exit_name)       # by name, in the body: a collection that imports SECOND_EXIT is an import error on the code before it existed
     country = ip_to_country(exit_ip, database)
     assert country is not None, "%s is not in the database: a context behind the proxy that leaves from it is refused" % exit_ip
     assert isinstance(country, str) and len(country) == 2 and country.isupper()
