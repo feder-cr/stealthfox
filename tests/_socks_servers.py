@@ -307,8 +307,9 @@ class LabGuard:
                      "host_interfaces": {"read_by": self.host_interfaces_read_by, "read_at": "when the gateway was made",
                                          "interfaces": self.host_interfaces}}, **(extra or {}))
 
-    def write_evidence(self, extra: Optional[dict] = None) -> Optional[pathlib.Path]:
-        """Write the record, once (a gateway may be closed twice): the file written, or None off a runner (no ``$RUNNER_TEMP``) or when already written."""
+    def write_evidence(self, extra: Optional[dict] = None, files: Optional[Dict[str, object]] = None) -> Optional[pathlib.Path]:
+        """Write the record, once (a gateway may be closed twice): the file written, or None off a runner (no ``$RUNNER_TEMP``) or when already written.
+        ``files`` are other records of the same gateway (file name -> JSON value), written next to it, in the same folder and under the same rule."""
         runner_temp = os.environ.get("RUNNER_TEMP")
         with self._lock:
             if self._written:
@@ -320,16 +321,28 @@ class LabGuard:
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / "refused-destinations.json"
             path.write_text(json.dumps(self.evidence(extra), indent=2), encoding="utf-8")
+            for name, value in (files or {}).items():
+                (folder / name).write_text(json.dumps(value, indent=2), encoding="utf-8")
         return path
+
+
+def _is_binding(payload: bytes) -> bool:
+    """Whether a datagram is a STUN Binding request (what :class:`FakeStun` answers)."""
+    return len(payload) >= 20 and payload[0:2] == b"\x00\x01"
 
 
 class FakeStun:
     """A UDP STUN server that answers every binding request with ``mapped_ip``: an IPv4 or an IPv6 address (the answer then carries family 2 and 16 bytes, XORed
     with the cookie and the transaction id). ``bind_host`` is where it listens: an IPv4 address, or an IPv6 one (``::1``) for a client that sends direct over IPv6."""
 
-    def __init__(self, mapped_ip: str, mapped_port: int = 40000, bind_host: str = "127.0.0.1"):
+    def __init__(self, mapped_ip: str, mapped_port: int = 40000, bind_host: str = "127.0.0.1",
+                 on_binding: Optional[Callable[[bytes, Tuple, Optional[Tuple[str, int]]], None]] = None):
         self.mapped_ip = mapped_ip
         self.mapped_port = mapped_port
+        #: Told of every Binding request this server reads, as ``(transaction id, peer, (mapped ip, mapped port))``, before the answer is sent (a client that
+        #: has the answer finds it recorded); and again with ``None`` in place of the mapped address if the answer could not be sent. Only a record: it
+        #: changes neither the answer nor when it goes.
+        self.on_binding = on_binding
         self.requests = 0
         self._family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
         self._sock = socket.socket(self._family, socket.SOCK_DGRAM)
@@ -365,9 +378,13 @@ class FakeStun:
             xaddr = bytes(a ^ b for a, b in zip(raw, _MAGIC + txid if v6 else _MAGIC))
             attr = struct.pack("!HH", 0x0020, 4 + len(raw)) + (b"\x00\x02" if v6 else b"\x00\x01") + xport + xaddr
             resp = b"\x01\x01" + struct.pack("!H", len(attr)) + _MAGIC + txid + attr
+            if self.on_binding is not None:
+                self.on_binding(txid, peer, (self.mapped_ip, self.mapped_port))
             try:
                 self._sock.sendto(resp, peer)
             except OSError:
+                if self.on_binding is not None:
+                    self.on_binding(txid, peer, None)
                 if self._closing:
                     return
                 continue                # a send that failed (the peer is gone) does not end the server for the next client
@@ -442,11 +459,20 @@ class Gateway:
         self.tcp_data_delay = tcp_data_delay
         self.tcp_exit = tcp_exit
         self.user, self.password = user, password
-        self.stun = FakeStun(udp_exit, bind_host="127.0.0.1" if exit_host.startswith("127.") else exit_host)
+        #: Every Binding request the fake STUN servers received, in order, as the dicts of :meth:`stun_bindings` (written at the close to ``stun-bindings.json``).
+        self._stun_bindings: List[dict] = []
+        #: The records still waiting for the server's word on them, by transaction id (a retransmission has the same id: first in, first answered).
+        self._stun_pending: Dict[bytes, List[dict]] = {}
+        #: The record each transaction id was answered on last (to say so if that answer did not leave).
+        self._stun_last: Dict[bytes, dict] = {}
+        self._stun_lock = threading.Lock()
+        self.stun = FakeStun(udp_exit, bind_host="127.0.0.1" if exit_host.startswith("127.") else exit_host,
+                             on_binding=lambda txid, peer, mapped: self._stun_answered(4, txid, peer, mapped))
         #: The IPv6 exit of this gateway, when it has that family too (a dual-stack network): the echoes of IPv6 answer it, and the fake STUN server a client
         #: names by the IPv6 literal :data:`V6_STUN_NUMBER` (ATYP 4) answers with it, as an IPv6 mapped address. A datagram to any other IPv6 destination goes nowhere.
         self.exit_ip6 = exit_ip6
-        self.stun6 = (FakeStun(exit_ip6, bind_host="127.0.0.1" if exit_host.startswith("127.") else exit_host)
+        self.stun6 = (FakeStun(exit_ip6, bind_host="127.0.0.1" if exit_host.startswith("127.") else exit_host,
+                               on_binding=lambda txid, peer, mapped: self._stun_answered(6, txid, peer, mapped))
                       if exit_ip6 is not None else None)
         #: Every CONNECT, as (host, port), in order.
         self.connects: List[Tuple[str, int]] = []
@@ -525,7 +551,48 @@ class Gateway:
         self.stun.close()
         if self.stun6 is not None:
             self.stun6.close()
-        self.guard.write_evidence(self._evidence())
+        self.guard.write_evidence(self._evidence(), {"stun-bindings.json": {"gateway": self.evidence_name, "bindings": self.stun_bindings()}})
+
+    def stun_bindings(self) -> List[dict]:
+        """Every Binding request the fake STUN servers of this gateway received (a copy), in order, one dict each: ``t`` (seconds since the gateway started),
+        ``server_family`` (4: the IPv4 server, 6: the IPv6 one), ``destination`` and ``port`` (what the client named through the relay: :data:`STUN_NAME`,
+        :data:`STUN_NUMBER`, :data:`MEASURE_NUMBER` or :data:`V6_STUN_NUMBER`; None for a request that came to the server direct), ``origin`` (``association``: the
+        index in ``associations`` of the UDP ASSOCIATE it came on, and ``client``: ``host:port`` of the peer that sent it; or ``direct`` and the peer) and
+        ``response``: ``{"mapped_ip", "mapped_port"}``, or ``"mute"`` when the server does not answer (``stun_answers`` False) or the answer did not leave."""
+        with self._stun_lock:
+            return [dict(r) for r in self._stun_bindings]
+
+    def _stun_received(self, family: int, host: str, port: int, payload: bytes, client) -> None:
+        """The relay read a Binding request for a fake STUN server (answered or mute): one record, ``mute`` until the server says it answered."""
+        record = {"t": round(time.monotonic() - self.t0, 3), "server_family": family, "destination": host, "port": port,
+                  "origin": {"association": getattr(self._dgram, "index", None), "client": "%s:%d" % tuple(client[:2]) if client else None},
+                  "response": "mute"}
+        with self._stun_lock:
+            self._stun_bindings.append(record)
+            if self.stun_answers:
+                self._stun_pending.setdefault(payload[8:20], []).append(record)
+
+    def _stun_answered(self, family: int, txid: bytes, peer, mapped: Optional[Tuple[str, int]]) -> None:
+        """A fake STUN server read a Binding request and answered it (``mapped``), or says the answer did not leave (None: the record it answered is muted again).
+        A request it was not carried to by the relay is a record of its own."""
+        with self._stun_lock:
+            if mapped is None:
+                record = self._stun_last.get(txid)
+                if record is not None:
+                    record["response"] = "mute"
+                return
+            response = {"mapped_ip": mapped[0], "mapped_port": mapped[1]}
+            waiting = self._stun_pending.get(txid)
+            if waiting:
+                record = waiting.pop(0)
+                if not waiting:
+                    del self._stun_pending[txid]
+                record["response"] = response
+            else:
+                record = {"t": round(time.monotonic() - self.t0, 3), "server_family": family, "destination": None, "port": None,
+                          "origin": {"association": None, "client": "direct %s:%d" % tuple(peer[:2])}, "response": response}
+                self._stun_bindings.append(record)
+            self._stun_last[txid] = record
 
     def _evidence(self) -> dict:
         """What a subclass adds to the record of the refusals written at the close (a dict of JSON values)."""
@@ -753,8 +820,12 @@ class Gateway:
         mapped and everything else is forwarded when it is the lab's (``_admits``); a datagram to any other destination is dropped and recorded."""
         if atyp == 4 and self.stun6 is not None and (host, dport) == (V6_STUN_NUMBER, STUN_PORT):
             # The IPv6 STUN server: an IPv6 literal the relay carries to the fake STUN server of the exit's IPv6 address, answered as from the asked literal.
+            if _is_binding(payload):
+                self._stun_received(6, host, dport, payload, getattr(self._dgram, "client", None))
             return (self.stun6.address, (host, dport)) if self.stun_answers else None
         if (host, dport) in ((STUN_NAME, STUN_PORT), (STUN_NUMBER, STUN_PORT), (MEASURE_NUMBER, STUN_PORT)):
+            if _is_binding(payload):
+                self._stun_received(4, host, dport, payload, getattr(self._dgram, "client", None))
             if not self.stun_answers:
                 return None
             # A real server answers from the address it was asked at; the fake STUN server is mapped, so its reply is
@@ -827,6 +898,7 @@ class Gateway:
                     self.datagram_log.append((host, dport, atyp, time.monotonic() - self.t0))
                     self.datagram_via.append((host, dport, index, time.monotonic() - self.t0))
                     self._dgram.index = index
+                    self._dgram.client = peer
                     routed = self._route(host, dport, atyp, payload, out_port, answer)
                     if routed is None:
                         continue
