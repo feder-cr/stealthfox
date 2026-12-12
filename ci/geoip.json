@@ -2,6 +2,6 @@
   "comment": "The GeoIP database every CI leg launches with (STEALTHFOX_GEOIP_MMDB): made by scripts/ci_lab_geoip.py, the same bytes on every run, no download and no licensed data. One record answers every public address that is not one of the lab's networks and not reserved (the runner's own egress address is not known in advance). To change it (a network, a field): change the table of the script and mmdb_sha256 here in one commit; `build` refuses to go on when they differ.",
   "generator": "scripts/ci_lab_geoip.py",
   "mmdb": "geoip-aio-all.mmdb",
-  "mmdb_sha256": "d02825fd0336afa72ad7b7573769f1d9efddea447133f99ae3008c56d5308929",
-  "mmdb_bytes": 2706
+  "mmdb_sha256": "a3d860e45ad2104134958bb89d39fa557266742df7ca1e660c586836b18a718d",
+  "mmdb_bytes": 3560
 }

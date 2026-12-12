@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from _socks_servers import Socks5TcpOnly
+from _socks_servers import EXIT, Socks5TcpOnly
 from test_webrtc_realness import _e2e_binary, _launch  # noqa: F401
 
 # Bound to the engine that carries the UDP line: red before the declared network (firefox-63): skips on the published engine; runs on the candidate.
@@ -145,7 +145,7 @@ def test_a_turn_server_over_tcp_is_connected_to_and_waited_for(local_page, monke
     socks = Socks5TcpOnly() if through_socks5 else None
     kw = {}
     if socks:
-        monkeypatch.setenv("STEALTHFOX_WEBRTC_PUBLIC_IP", "203.0.113.7")
+        monkeypatch.setenv("STEALTHFOX_WEBRTC_PUBLIC_IP", EXIT)
         kw = {"proxy": {"server": "socks5://127.0.0.1:%d" % socks.port},
               "extra_prefs": {"network.proxy.allow_hijacking_localhost": True, "network.proxy.no_proxies_on": "",
                               "media.peerconnection.ice.obfuscate_host_addresses": True}}

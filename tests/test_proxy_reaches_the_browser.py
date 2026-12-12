@@ -255,8 +255,9 @@ def _geo_declared(monkeypatch):
     and the pages."""
     from invisible_core import SessionGeo, decide_session_locale
     from invisible_playwright import InvisiblePlaywright
+    from _socks_servers import EXIT
 
-    geo = SessionGeo("America/New_York", "203.0.113.7", latitude=40.7128, longitude=-74.0060,
+    geo = SessionGeo("America/New_York", EXIT, latitude=40.7128, longitude=-74.0060,
                      locale=decide_session_locale("en-US"))
     monkeypatch.setattr("invisible_playwright.launcher.prepare_session_geo", lambda tz, proxy, locale, **_kw: geo)
     monkeypatch.setattr(InvisiblePlaywright, "_assert_uscita_invariata", lambda self: None)
