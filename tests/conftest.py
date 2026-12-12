@@ -447,7 +447,7 @@ def firefox_binary():
 #
 # No new pytest marker: the marker vocabulary is shared with invisible_core
 # and a marker only here would make the two drift.
-from _engine_tag import engine_number_of_tag as _engine_number  # noqa: E402  (the one parser: tests/_engine_tag.py)
+from _engine_tag import _ENGINE_TAG, engine_number_of_tag as _engine_number  # noqa: E402,F401  (the one parser: tests/_engine_tag.py)
 
 
 def _skip_unless_engine_at_least(minimum, tag):
