@@ -9,7 +9,7 @@ database is the latest on every call, from the python of the test, and a resolve
 browser's. A CI leg reaches no site for its data and uses no licensed one: the database is made here, from the table below, with nothing but the
 standard library. It holds the networks the tests look up (the six exits of tests/_realness_support.py EXITS) and the fields the core reads
 (``country.iso_code``, ``location.latitude`` / ``longitude`` / ``time_zone``); an address that is not in it (the documentation ranges the lab uses,
-loopback, any IPv6) is "not in the database", as in the real one. ``ci/geoip.json`` holds the sha256 of the file: ``build`` refuses to go on when
+loopback; IPv6 outside the lab's own networks), apart from the one address of each fake proxy exit (FAKE_PROXY_EXITS), is "not in the database", as in the real one. ``ci/geoip.json`` holds the sha256 of the file: ``build`` refuses to go on when
 what it wrote is not that, ``evidence`` says which file a launch ran with, and ``scripts/ci_verdict.py judge --geoip`` turns a leg that ran with
 anything else red. The real database is looked at only by the release (scripts/ci_real_geoip_check.py).
 
@@ -57,6 +57,35 @@ NETWORKS = {
     net(1, 0, 4): ("AU", "Australia/Melbourne", -37.8136, 144.9631),    # australia
     net(1, 178, 32): ("BR", "America/Sao_Paulo", -23.5505, -46.6333),   # brazil
     net(1, 32, 239): ("US", "America/Los_Angeles", 34.0522, -118.2437), # united_states
+}
+
+
+def addr6(*groups: int) -> str:
+    """The compressed text of an IPv6 address from its eight 16-bit groups (no address is written out as text here either)."""
+    if len(groups) != 8:
+        raise ValueError("an IPv6 address has eight groups, got %d" % len(groups))
+    value = 0
+    for group in groups:
+        value = (value << 16) | group
+    return str(ipaddress.IPv6Address(value))
+
+
+def net6(a: int, b: int, c: int) -> str:
+    """The /48 of a:b:c::."""
+    return addr6(a, b, c, 0, 0, 0, 0, 0) + "/48"
+
+
+#: The IPv6 networks of the dual-stack lab (tests/_dualstack_lab.py takes its public IPv6 prefixes from here, by country). They are in 3000::/5: IANA's registry "IPv6 Global
+#: Unicast Address Assignments" lists 3000::/5 as RESERVED, held by IANA since 1999-07-01 and never assigned, so it is global unicast that no real network uses. Our engine takes it
+#: as a public prefix (nr_stealth_network.cpp, which refuses the documentation range 2001:db8::/32) and so does the core (``prefix6_of``: global unicast, not Teredo, 6to4 or
+#: documentation). Each country is NOT the country of the IPv4 exit of the same home (Portugal against Germany, Spain against India, Korea against Brazil), so a test sees which of the two
+#: addresses the core used.
+NETWORKS6 = {
+    net6(0x3000, 0x651, 0x46): ("PT", "Europe/Lisbon", 38.7223, -9.1393),      # the dual-stack home
+    net6(0x3000, 0x651, 0x47): ("ES", "Europe/Madrid", 40.4168, -3.7038),      # the dual-stack home that filters UDP
+    net6(0x3000, 0x651, 0x6): ("CA", "America/Toronto", 43.6532, -79.3832),    # the IPv6-only client
+    net6(0x3000, 0x651, 0xA): ("KR", "Asia/Seoul", 37.5665, 126.978),          # the proxies
+    net6(0x3000, 0x651, 0xB): ("AU", "Australia/Melbourne", -37.8136, 144.9631),  # the proxies of context A (their IPv4 exit is the network of AU too: one zone for both)
 }
 
 
@@ -123,7 +152,7 @@ def encode(value) -> bytes:
 #: runs a test is not known in advance (a runner of any provider, any region) and a launch with no proxy asks the database for it. Without this
 #: record such a launch ends in "egress IP not present in the geoip database" (run 43351424907 of PR 486: 495 errors of one cause). The record is
 #: declared here, so it is the same on every machine, which a download of the real database is not. The reserved ranges stay "not in the
-#: database", as in the real one: the lab's own exits (the documentation addresses) must not resolve to anything.
+#: database", as in the real one: the lab's own exits (the documentation addresses) must not resolve to anything, but for FAKE_PROXY_EXITS below.
 FALLBACK = ("US", "America/New_York", 40.7128, -74.006)
 RESERVED = tuple(ipaddress.ip_network(n) for n in (
     addr(0, 0, 0, 0) + "/8", addr(10, 0, 0, 0) + "/8", addr(100, 64, 0, 0) + "/10", addr(127, 0, 0, 0) + "/8", addr(169, 254, 0, 0) + "/16",
@@ -147,11 +176,24 @@ def fallback_networks() -> list:
     return sorted(left, key=lambda n: (int(n.network_address), n.prefixlen))
 
 
+#: The exits of the fake proxies of the tests (tests/_socks_servers.py EXIT and SECOND_EXIT, which tests/test_ci_lab_geoip.py imports): the proxy of the session and
+#: the proxy of a second context. A launch or a context behind a proxy follows the exit of that proxy and looks it up here (invisible_core._udp_exit
+#: own_proxy_context, then _geo.ip_to_timezone), and refuses an exit that is not in the database. Each is ONE address (a /32) of 192.0.2.0/24 (TEST-NET-1,
+#: RFC 5737), a reserved range the fallback does not cover: the rest of the range, the DoH bootstrap 192.0.2.53 among it, stays "not in the database". The
+#: two sit in different countries and zones, so that the two contexts stay distinguishable. Not 203.0.113.7 nor 198.51.100.77: the lab keeps those absent.
+FAKE_PROXY_EXITS = {
+    addr(192, 0, 2, 7) + "/32": FALLBACK,
+    addr(192, 0, 2, 8) + "/32": ("GB", "Europe/London", 51.5074, -0.1278),
+}
+
+
 def records() -> dict:
     def one(country, zone, lat, lon):
         return {"country": {"iso_code": country}, "location": {"latitude": lat, "longitude": lon, "time_zone": zone}}
 
     table = {cidr: one(*row) for cidr, row in NETWORKS.items()}
+    table.update({cidr: one(*row) for cidr, row in NETWORKS6.items()})
+    table.update({cidr: one(*row) for cidr, row in FAKE_PROXY_EXITS.items()})
     table.update({str(net): one(*FALLBACK) for net in fallback_networks()})
     return table
 
@@ -171,10 +213,8 @@ def build_bytes() -> bytes:
     # the trie: nodes are [left, right]; a child is None (no data), ("node", index) or ("data", offset)
     nodes = [[None, None]]
     for net, offset in leaves:
-        if net.version != 4:
-            raise ValueError("this writer takes IPv4 networks: %s" % net)
         bits = int(net.network_address)
-        prefix = 96 + net.prefixlen  # the IPv4 space sits under ::/96
+        prefix = 96 + net.prefixlen if net.version == 4 else net.prefixlen  # the IPv4 space sits under ::/96
         index = 0
         for depth in range(prefix):
             bit = (bits >> (127 - depth)) & 1

@@ -84,6 +84,7 @@ import _trap_policy
 from _doh_servers import DOH_BOOTSTRAP, DOH_HOST, DOH_PORT, DOH_PROVIDER_PREFS, QTYPE_A, DohGateway, FakeDoh
 from _http_proxy import HttpProxy, basic
 from _leaks import ResolverTrap, Watcher
+from _socks_servers import EXIT
 from _doh_support import ZONE, Pages  # noqa: F401  (Pages and ZONE are imported by name by the sibling tests)
 from _servers import LocalServer  # noqa: F401
 
@@ -95,7 +96,7 @@ pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("the_udp_line")]
 PREFS = {"network.proxy.allow_hijacking_localhost": True, "network.proxy.no_proxies_on": "", **DOH_PROVIDER_PREFS}
 #: The helper processes of Firefox that a session behind a proxy must never start (match on the executable's stem).
 HELPERS = ("crashreporter", "default-browser-agent", "maintenanceservice", "updater", "pingsender")
-GEO = SessionGeo("America/New_York", "203.0.113.7", latitude=40.7128, longitude=-74.0060,
+GEO = SessionGeo("America/New_York", EXIT, latitude=40.7128, longitude=-74.0060,
                  locale=decide_session_locale("en-US"))
 
 
