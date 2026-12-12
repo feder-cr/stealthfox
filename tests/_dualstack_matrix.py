@@ -25,7 +25,7 @@ address, a page cannot tell and neither does this). A value that was not measure
 THE VISITS. A destination gets the extra visits that look for HTTP/3 (``H3_VISITS``, and one QUIC wait after the first visit) only where UDP reaches the site (``quic_road``: the network of the UDP reference carries UDP and has
 no proxy road). On cli46u and behind a proxy without a UDP relay HTTP/3 cannot arrive and ``tcp.<dest>`` reads the first visit, so a case there visits each destination once (``extra_visits``).
 
-THE KNOWN DIFFERENCES (``tests/gates/dualstack_known_differences.json``): one entry per difference, ``cell``, ``signature`` (the text ``judge`` recomputes from the records), ``why``, ``closes``, and ``until_engine`` where an engine closes it (the entry declares nothing from that engine on). A difference no entry declares
+THE KNOWN DIFFERENCES (``tests/gates/dualstack_known_differences.json``): one entry per difference, ``cell``, ``signature`` (the text ``judge`` recomputes from the records), ``why``, ``closes``, ``until_engine`` where an engine closes it (the entry declares nothing from that engine on) and ``os`` (``linux`` or ``windows``) where only one system has the difference (the entry declares nothing on the other). A difference no entry declares
 is red; an entry whose difference is no longer seen is red; the file may only shorten against ``origin/main`` (``known_problems``).
 Each known difference is measured against retail in the same run: stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared.
 """
@@ -1496,7 +1496,10 @@ def control_problems(runs: Dict[str, RunData], references: Sequence[Reference]) 
 KNOWN_KEYS = ("cell", "signature", "why", "closes")
 #: ``until_engine`` is the number of the first engine that closes the difference: an entry that has it declares nothing for an engine at or after that number (the difference is red there if it is seen, and
 #: the entry is not "no longer seen"); an entry without it holds for every engine. It is explicit, never read from the text of ``closes``.
-OPTIONAL_KEYS = ("until_engine",)
+#: ``os`` is the one system the entry holds on, ``linux`` or ``windows`` (``OS_VALUES``): on the other system the entry declares nothing (the difference is red there if it is seen, and the entry is not "no
+#: longer seen"); an entry without it holds on every system. It is explicit, and a difference that one system has and the other does not is declared with it.
+OPTIONAL_KEYS = ("until_engine", "os")
+OS_VALUES = ("linux", "windows")
 FIRST_UNTIL_ENGINE = 74
 #: The form of ``closes``: the number of the engine that closes the difference, a colon, one space, the line.
 CLOSES_FORM = re.compile(r"([0-9]+): (.*\S.*)", re.DOTALL)
@@ -1506,15 +1509,25 @@ def read_known(path: Path = KNOWN_PATH) -> Dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def entry_applies(entry: Dict[str, Any], engine: Optional[int] = None) -> bool:
-    """Whether ``entry`` declares its difference for ``engine`` (the one the installed core is sealed to when None, ``engine_number``): an entry with ``until_engine`` does not, from that engine on."""
+def system_name() -> str:
+    """The system this process runs on, as the entries of the known file name it: ``windows`` or ``linux``."""
+    return "windows" if sys.platform == "win32" else "linux"
+
+
+def entry_applies(entry: Dict[str, Any], engine: Optional[int] = None, system: Optional[str] = None) -> bool:
+    """Whether ``entry`` declares its difference for ``engine`` (the one the installed core is sealed to when None, ``engine_number``) on ``system`` (this one when None, ``system_name``): an entry with
+    ``until_engine`` does not, from that engine on, and an entry with ``os`` does not on the other system."""
     until = entry.get("until_engine")
-    return until is None or (engine_number() if engine is None else engine) < until
+    if until is not None and (engine_number() if engine is None else engine) >= until:
+        return False
+    only = entry.get("os")
+    return only is None or only == (system_name() if system is None else system)
 
 
 def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, Any]], main_status: str = "present") -> List[str]:
     """What is wrong with the file of known differences ``raw``: its shape, an entry without a reason, a cell the catalogue lacks, a difference nobody can declare (one that was not measured), a duplicate,
-    and (``main`` is the file of ``origin/main``, None when main has none) an entry main does not have: the file may only shorten, and the pull request that introduces it is free.
+    and (``main`` is the file of ``origin/main``, None when main has none) an entry main does not have: the file may only shorten, and the pull request that introduces it is free. An entry is
+    (cell, signature, os): one that adds, drops or changes ``os`` against main's is not main's, so it is a new entry, never a shortening.
     stock-test: tests/test_dualstack_matrix_e2e.py::test_every_cell_reads_what_retail_reads_or_its_difference_is_declared
     """
     if main_status == "unknown":
@@ -1523,7 +1536,7 @@ def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, A
     entries = raw.get("differences") if isinstance(raw, dict) and set(raw) == {"differences"} else None
     if not isinstance(entries, list):
         return ["%s must be {\"differences\": [...]}, one entry (%s) per difference" % (KNOWN_RELATIVE, ", ".join(KNOWN_KEYS))]
-    seen: List[Tuple[str, str]] = []
+    seen: List[Tuple[str, str, Optional[str]]] = []
     for index, entry in enumerate(entries):
         where = "%s entry %d" % (KNOWN_RELATIVE, index)
         if not isinstance(entry, dict) or not set(KNOWN_KEYS) <= set(entry) <= set(KNOWN_KEYS + OPTIONAL_KEYS):
@@ -1531,6 +1544,8 @@ def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, A
             continue
         if "until_engine" in entry and (type(entry["until_engine"]) is not int or entry["until_engine"] < FIRST_UNTIL_ENGINE):
             problems.append("%s: until_engine must be an integer of at least %d (the number of the engine that closes the difference), not %r" % (where, FIRST_UNTIL_ENGINE, entry["until_engine"]))
+        if "os" in entry and entry["os"] not in OS_VALUES:
+            problems.append("%s: os must be one of %s (the one system the entry holds on; without it the entry holds on both), not %r" % (where, " or ".join(OS_VALUES), entry["os"]))
         for key in KNOWN_KEYS:
             if not isinstance(entry[key], str) or not entry[key].strip():
                 problems.append("%s: %s is empty: say why the difference is known and which line of the list of 74 closes it" % (where, key))
@@ -1545,14 +1560,16 @@ def known_problems(raw: Any, cell_ids: Sequence[str], main: Optional[Dict[str, A
         if UNMEASURED in str(entry["signature"]):
             problems.append("%s: a difference that was not measured cannot be declared" % where)
         key_pair = (entry["cell"], entry["signature"])
-        if key_pair in seen:
+        only = entry.get("os")
+        if any(c == key_pair[0] and s == key_pair[1] and (o is None or only is None or o == only) for c, s, o in seen):      # two entries that hold on the same system
             problems.append("%s: %r is declared twice" % (where, key_pair))
-        seen.append(key_pair)
+        seen.append((key_pair[0], key_pair[1], only))
     if main is not None:
-        theirs = {(e.get("cell"), e.get("signature")) for e in main.get("differences", []) if isinstance(e, dict)}
-        for cell_id, signature in seen:
-            if (cell_id, signature) not in theirs:
-                problems.append("%s: (%s, %s) is not in the file of main: this file may only shorten, a new difference is fixed in the product, not declared" % (KNOWN_RELATIVE, cell_id, signature))
+        theirs = {(e.get("cell"), e.get("signature"), e.get("os")) for e in main.get("differences", []) if isinstance(e, dict)}
+        for cell_id, signature, only in seen:
+            if (cell_id, signature, only) not in theirs:
+                problems.append("%s: (%s, %s%s) is not in the file of main: this file may only shorten, a new difference (or one that adds, drops or changes its os) is fixed in the product, not declared"
+                                % (KNOWN_RELATIVE, cell_id, signature, "" if only is None else ", os %s" % only))
     return problems
 
 
@@ -1580,12 +1597,12 @@ class Verdict:
     known: List[Dict[str, Any]] = field(default_factory=list)
 
 
-def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perimeters: Dict[str, Perimeter], executed: Sequence[str], engine: Optional[int] = None) -> Verdict:
+def judge(results: Sequence[CellResult], known: Sequence[Dict[str, Any]], perimeters: Dict[str, Perimeter], executed: Sequence[str], engine: Optional[int] = None, system: Optional[str] = None) -> Verdict:
     """The one verdict "same outcome as retail": red for a difference no entry declares, a difference that cannot be declared (not measured), a reference that was not measured, and an entry of a cell
     that ran whose difference is no longer seen. ``perimeters`` says which slots a system could not read (an entry of such a column is not judged there). An entry the engine under test has closed
-    (``until_engine``, see ``entry_applies``; ``engine`` is ``engine_number`` when None) declares nothing."""
+    (``until_engine``, see ``entry_applies``; ``engine`` is ``engine_number`` when None) and an entry of the other system (``os``; ``system`` is ``system_name`` when None) declare nothing."""
     verdict = Verdict()
-    known = [e for e in known if entry_applies(e, engine)]
+    known = [e for e in known if entry_applies(e, engine, system)]
     index = {(e["cell"], e["signature"]): e for e in known}
     used: set = set()
     seen: set = set()

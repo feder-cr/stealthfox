@@ -361,7 +361,7 @@ def judge_all(measured: Measured) -> Outcome:
     status, main = matrix.main_known()
     file_problems = matrix.known_problems(raw, matrix.judged_ids(), main, status)
     verdict = matrix.judge(results, raw.get("differences", []) if isinstance(raw, dict) else [], measured.perimeters,
-                           [c.id for c in measured.selected] + [d.id for d in judged])
+                           [c.id for c in measured.selected] + [d.id for d in judged], system=world.platform)
     return Outcome(measured, controls, verdict, file_problems, results)
 
 
