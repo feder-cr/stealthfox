@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
@@ -33,6 +34,7 @@ import _dualstack_lab as lab
 import _dualstack_matrix as m
 import _dualstack_proxies as proxies
 import _dualstack_services as services
+from _engine_tag import engine_number_of_tag
 
 pytestmark = pytest.mark.unit
 
@@ -40,6 +42,18 @@ HERE = Path(__file__).resolve().parent
 SITE_PORT, HINT_PORT, STUN_PORT, ECHO_PORT = 40001, 443, 40002, 40003
 FAKE_HOST = lab.PROXY_LAN4
 IDS = [c.id for c in m.cells_catalogue()]
+
+
+def sealed_tag(monkeypatch, tag: str) -> None:
+    """The seal the process runs under has ``tag``, as ``active_seal()`` gives it (the number of the engine under test comes from it)."""
+    from invisible_core import seal
+
+    monkeypatch.setattr(seal, "active_seal", lambda: SimpleNamespace(tag=tag))
+
+
+def sealed_to(monkeypatch, number: int) -> None:
+    """The seal of the engine ``number`` under test: a tag ``firefox-<number>``."""
+    sealed_tag(monkeypatch, "firefox-%d" % number)
 
 
 def fake_ports() -> m.Ports:
@@ -193,11 +207,12 @@ def test_the_declaration_of_the_engine_74_has_two_fields_and_no_p6_and_the_engin
         assert m.declaration_text("cli46", False, engine=engine) == "v4=%s;v6=0;p6=" % home
 
 
-def test_the_engine_of_a_declaration_is_the_number_the_installed_core_derives_from_its_seal():
-    from invisible_core import constants, seal
+def test_the_engine_of_a_declaration_is_the_number_of_the_tag_of_the_active_seal():
+    from invisible_core import seal
 
-    assert m.engine_number() == constants.CONTRACT_N == seal.active_seal().contract_n and m.engine_number() > 0
-    assert m.declaration_text("cli46", True) == m.declaration_text("cli46", True, engine=constants.CONTRACT_N)
+    number = engine_number_of_tag(seal.active_seal().tag)
+    assert number is not None and m.engine_number() == number and m.engine_number() > 0
+    assert m.declaration_text("cli46", True) == m.declaration_text("cli46", True, engine=m.engine_number())
     assert m.declaration_text("cli46", False) == m.declaration_text("cli46", False, engine=m.engine_number())
     forced = [c for c in m.cells_catalogue() if c.declaration is not None]
     assert forced and all(c.declaration.startswith("v4=") and (";p6=" in c.declaration) == (m.engine_number() < m.ENGINE_WITHOUT_P6) for c in forced)
@@ -1144,11 +1159,115 @@ def test_an_entry_without_until_engine_holds_for_every_engine(engine):
     assert verdict.red == [] and verdict.rows[0]["status"] == "declared"
 
 
+def test_an_entry_with_os_windows_declares_its_difference_on_windows():
+    windows_only = entry(os="windows")
+    seen = m.judge([result("proxy-http-v4first", SIG)], [windows_only], {}, ["proxy-http-v4first"], system="windows")
+    assert seen.red == [] and seen.rows[0]["status"] == "declared" and seen.known[0]["status"] == "seen"
+    gone = m.judge([result("proxy-http-v4first")], [windows_only], {}, ["proxy-http-v4first"], system="windows")
+    assert len(gone.red) == 1 and "no longer seen" in gone.red[0] and gone.rows[0]["status"] == "no longer seen", "on its own system the entry is judged as any entry: not seen is red"
+
+
+def test_an_entry_with_os_windows_declares_nothing_on_linux_the_difference_is_red_and_the_absent_one_is_not_no_longer_seen():
+    windows_only = entry(os="windows")
+    seen = m.judge([result("proxy-http-v4first", SIG)], [windows_only], {}, ["proxy-http-v4first"], system="linux")
+    assert len(seen.red) == 1 and seen.rows[0]["status"] == "differs" and "Where:" in seen.red[0] and seen.known == [], "the same line is red on Linux"
+    gone = m.judge([result("proxy-http-v4first")], [windows_only], {}, ["proxy-http-v4first"], system="linux")
+    assert gone.red == [] and gone.rows == [] and gone.known == [], "an entry of the other system is not no longer seen"
+    linux_only = entry(os="linux")
+    assert m.judge([result("proxy-http-v4first", SIG)], [linux_only], {}, ["proxy-http-v4first"], system="windows").red != []
+    assert m.judge([result("proxy-http-v4first")], [linux_only], {}, ["proxy-http-v4first"], system="windows").red == []
+
+
+@pytest.mark.parametrize("system", PLATFORMS)
+def test_an_entry_without_os_holds_on_both_systems(system):
+    verdict = m.judge([result("proxy-http-v4first", SIG)], [entry()], {}, ["proxy-http-v4first"], system=system)
+    assert verdict.red == [] and verdict.rows[0]["status"] == "declared"
+    gone = m.judge([result("proxy-http-v4first")], [entry()], {}, ["proxy-http-v4first"], system=system)
+    assert len(gone.red) == 1 and gone.rows[0]["status"] == "no longer seen"
+
+
+@pytest.mark.parametrize("platform, system", [("win32", "windows"), ("linux", "linux"), ("linux2", "linux")])
+def test_the_system_of_the_judge_is_the_one_the_process_runs_on_unless_the_call_names_one(monkeypatch, platform, system):
+    monkeypatch.setattr(m.sys, "platform", platform)
+    assert m.system_name() == system
+    windows_only = entry(os="windows")
+    assert m.entry_applies(windows_only) is (system == "windows")
+    assert (m.judge([result("proxy-http-v4first", SIG)], [windows_only], {}, ["proxy-http-v4first"]).red == []) is (system == "windows")
+
+
+@pytest.mark.parametrize("value", ["macos", "Windows", "win32", "", "both", None, 1, True, ["windows"]])
+def test_the_file_check_refuses_an_os_that_is_not_linux_or_windows(value):
+    problems = m.known_problems(file_of(entry(os=value)), IDS, None, "absent")
+    assert any("os must be one of linux or windows" in p and "entry 0" in p for p in problems), problems
+
+
+def test_the_file_check_accepts_linux_and_windows_and_two_entries_of_one_difference_for_the_two_systems_and_refuses_the_ones_that_overlap():
+    assert m.known_problems(file_of(entry(os="linux"), entry(cell="proxy-https-v4first", os="windows")), IDS, None, "absent") == []
+    assert m.known_problems(file_of(entry(os="linux"), entry(os="windows")), IDS, None, "absent") == [], "the same difference on two systems, each with its own reason"
+    for first, second in (({}, {"os": "windows"}), ({"os": "windows"}, {}), ({"os": "windows"}, {"os": "windows"})):
+        problems = m.known_problems(file_of(entry(**first), entry(**second)), IDS, None, "absent")
+        assert any("declared twice" in p and "entry 1" in p for p in problems), (first, second, problems)
+
+
+def test_an_entry_that_adds_drops_or_changes_its_os_against_main_is_a_new_entry_and_the_file_may_only_shorten():
+    plain, windows, linux = file_of(entry()), file_of(entry(os="windows")), file_of(entry(os="linux"))
+    assert m.known_problems(windows, IDS, windows, "present") == [] and m.known_problems(plain, IDS, plain, "present") == []
+    assert m.known_problems(plain, IDS, file_of(entry(), entry(cell="proxy-https-v4first", os="windows")), "present") == [], "dropping an entry is a shortening"
+    for mine, main in ((windows, plain), (plain, windows), (linux, windows), (windows, linux)):
+        problems = m.known_problems(mine, IDS, main, "present")
+        assert len(problems) == 1 and "may only shorten" in problems[0] and "proxy-http-v4first" in problems[0], (mine, main, problems)
+    assert "os windows" in m.known_problems(windows, IDS, plain, "present")[0]
+
+
+def test_the_entries_of_the_file_that_name_an_os_are_ones_the_system_runs_and_write_the_difference_the_comparison_writes():
+    named = [e for e in m.read_known()["differences"] if "os" in e]
+    assert {(e["cell"], e["signature"], e["os"]) for e in named} == (
+        {(c, m.difference_of("https_rr.h3hint", "yes", "no").signature, "windows")
+         for c in ("proxy-socks5-none-v4first", "proxy-socks5-none-v6first", "proxy-socks5-both-v4first", "proxy-socks5-both-v6first", "proxy-socks5-v4-v4first", "proxy-socks5-v4-v6first")}
+        | {(c, m.difference_of("h3.lit6", "no-h3", "h3/6").signature, "windows") for c in ("proxy-socks5-both-v4first", "proxy-socks5-both-v6first")})
+    for e in named:
+        assert m.perimeter(m.cell_by_id(e["cell"]), e["os"]).runs, e
+        assert e["closes"].startswith("75: ") and e["why"].strip(), e
+    assert [e for e in named if e["signature"].startswith("h3.lit6")][0]["closes"] == "75: Happy Eyeballs attraverso il nostro proxy"
+    assert all("IsWin11OrLater" in e["why"] for e in named if e["signature"].startswith("https_rr."))
+    assert all("nsHttpChannel.cpp:8359-8361" in e["why"] for e in named if e["signature"].startswith("h3.lit6"))
+
+
 def test_the_engine_under_test_is_the_one_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
     closed = entry(until_engine=74)
     for number, red in ((73, 0), (74, 1)):
-        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        sealed_to(monkeypatch, number)
         assert len(m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red) == red
+
+
+@pytest.mark.parametrize("tag, number", [("firefox-74-candidate", 74), ("firefox-73", 73)])
+def test_the_engine_number_is_the_one_of_the_tag_of_the_active_seal_a_candidate_included(monkeypatch, tag, number):
+    from invisible_core import constants
+
+    monkeypatch.setattr(constants, "CONTRACT_N", 0)  # the core's own number for the seal of a candidate (core seal.py, ``Seal.contract_n``): it is not the engine under test
+    sealed_tag(monkeypatch, tag)
+    assert m.engine_number() == number
+
+
+def test_a_seal_with_no_engine_number_is_an_error_that_names_its_tag_and_never_engine_0(monkeypatch):
+    sealed_tag(monkeypatch, "local")
+    with pytest.raises(RuntimeError) as refused:
+        m.engine_number()
+    assert "'local'" in str(refused.value) and "firefox-N-candidate" in str(refused.value)
+
+
+def test_under_the_seal_of_the_candidate_74_the_cells_that_ask_it_launch_with_the_stun_of_the_lab_and_an_entry_until_engine_74_does_not_apply(monkeypatch):
+    from invisible_core import constants
+
+    monkeypatch.setattr(constants, "CONTRACT_N", 0)
+    stun_cell = next(c for c in m.cells_catalogue() if c.exit_stun and c.id.startswith("e1"))
+    closed = entry(until_engine=74)
+    sealed_tag(monkeypatch, "firefox-73")
+    assert "udp_stun" not in m.build_case(stun_cell, fake_ports(), "ca.pem", "geoip.mmdb")
+    assert m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red == []
+    sealed_tag(monkeypatch, "firefox-74-candidate")
+    assert m.build_case(stun_cell, fake_ports(), "ca.pem", "geoip.mmdb")["udp_stun"] == cells.exit_stun_servers(fake_ports().stun)
+    assert len(m.judge([result("proxy-http-v4first", SIG)], [closed], {}, ["proxy-http-v4first"]).red) == 1
 
 
 @pytest.mark.parametrize("value", [73, 0, -1, "74", 74.0, True, None, [74]])
@@ -1415,7 +1534,7 @@ def test_the_raw_authority_of_the_engine_74_is_the_origin_as_mozilla_writes_it_f
 
 def test_the_expected_authority_is_the_one_of_the_engine_the_core_is_sealed_to_unless_the_call_names_one(monkeypatch):
     for number, expected in ((73, "bracketed"), (74, "unbracketed")):
-        monkeypatch.setattr(m.core_constants, "CONTRACT_N", number)
+        sealed_to(monkeypatch, number)
         assert m.h2_expected_form("lit6") == expected and m.h2_expected_form("v6only") == "bracketed"
         assert [d.signature for d in m.check_h2_authority([bracketed(), bracketed()], SITE_PORT)] == ([] if number == 73 else [LIT6_BRACKETED_74])
         assert [d.signature for d in m.check_h2_authority([bare(), bracketed()], SITE_PORT)] == ([LIT6_UNBRACKETED] if number == 73 else [])
@@ -1436,7 +1555,7 @@ def test_the_authority_is_read_whatever_the_text_of_the_address_and_the_destinat
 def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_verdict(monkeypatch):
     import inspect
 
-    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 73)
+    sealed_to(monkeypatch, 73)
 
     diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
     assert list(inspect.signature(m.judge_diagnosis).parameters) == ["diagnosis", "ours", "ports"], "no retail argument: the retail run is reported and never judged"
@@ -1459,7 +1578,7 @@ def test_the_diagnosis_is_judged_for_ours_and_the_retail_run_never_reaches_the_v
 
 
 def test_the_diagnosis_of_the_engine_74_judges_the_literal_unbracketed_and_the_known_differences_of_the_engine_73_no_longer_apply(monkeypatch):
-    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 74)
+    sealed_to(monkeypatch, 74)
     diagnosis = m.diagnosis_by_id("d-h2-authority-of-an-ipv6-literal")
     good = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bare(), bracketed()]), fake_ports())
     assert good.differences == [] and good.readings_ours == {"h2.authority.lit6": "unbracketed", "h2.authority.v6only": "bracketed"}
@@ -1470,7 +1589,7 @@ def test_the_diagnosis_of_the_engine_74_judges_the_literal_unbracketed_and_the_k
     known = [e for e in m.read_known()["differences"] if e["cell"] == diagnosis.id]
     assert {e["signature"] for e in known} == {LIT6_UNBRACKETED, V6ONLY_NAME} and all(e["until_engine"] == 74 for e in known)
     assert len(m.judge([old], known, {}, [diagnosis.id], engine=74).red) >= 2
-    monkeypatch.setattr(m.core_constants, "CONTRACT_N", 73)
+    sealed_to(monkeypatch, 73)
     bad73 = m.judge_diagnosis(diagnosis, m.RunData(record(), proxy_log=[bare(), named()]), fake_ports())
     assert [d.signature for d in bad73.differences] == [LIT6_UNBRACKETED, V6ONLY_NAME]
     assert m.judge([bad73], known, {}, [diagnosis.id], engine=73).red == []
@@ -1688,7 +1807,8 @@ def test_the_exits_with_only_ipv6_declare_what_run_48654348789_read_and_name_the
     host = "74: da assegnare (macchina dichiarata con IPv4 privato anche con uscita solo IPv6)"
     declared: Dict[str, Dict[str, str]] = {}
     for e in m.read_known()["differences"]:
-        declared.setdefault(e["cell"], {})[e["signature"]] = e["closes"]
+        if "os" not in e:      # the entries that hold on both systems; those of one system (os) are the exact set of test_the_entries_of_the_file_that_name_an_os_are_ones_the_system_runs_and_write_the_difference_the_comparison_writes
+            declared.setdefault(e["cell"], {})[e["signature"]] = e["closes"]
     for cell, h3 in (("proxy-socks5-both-v6", "h3/6"), ("proxy-socks5-none-v6", "no-h3"), ("proxy-socks5-v4-v6", "no-h3")):      # the protocol of the first visit to h3hint (a destination with an HTTPS record) is no longer in the signature
         wanted = {"tcp.dual ours=error retail=ok/6/h2": bootstrap, "tcp.h3hint ours=error retail=ok/6": bootstrap, "tcp.v6only ours=error retail=ok/6/h2": bootstrap,
                   "doh.types ours=none expected=A+AAAA": bootstrap, "webrtc.host +host/tcp/-/mdns +host/udp/-/mdns": host}

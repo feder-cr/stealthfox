@@ -337,6 +337,37 @@ def test_the_dns_answers_a_aaaa_and_https_over_udp_and_the_rest_as_it_did():
         server.stop()
 
 
+def test_the_dns_leaves_no_thread_alive_the_moment_stop_returns():
+    """On Linux ``close`` leaves a thread blocked in ``recvfrom`` or ``accept`` where it is: ``stop`` must wake the loops and the connections, and wait for them."""
+    before = {t.ident for t in threading.enumerate()}
+    server = dns.ZoneServer([LOOP4], 0, services.build_zone(), None, "unit")
+    server.start()
+    started = [t for t in threading.enumerate() if t.ident not in before]
+    assert len(started) == 2, "one loop for UDP and one for TCP were expected: %s" % [t.name for t in started]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(DEAD_MAN)
+        client.sendto(encode_query(lab.NAMES["dual"], QTYPE_A), (LOOP4, server.ports[(LOOP4, "udp")]))
+        assert read_message(client.recvfrom(4096)[0])[0] == 0
+    with socket.create_connection((LOOP4, server.ports[(LOOP4, "tcp")]), timeout=DEAD_MAN) as stream:     # left open: its thread is waiting for the next question
+        query = encode_query(lab.NAMES["dual"], QTYPE_A)
+        stream.sendall(struct.pack(">H", len(query)) + query)
+        size = struct.unpack(">H", _read_stream(stream, 2))[0]
+        assert read_message(_read_stream(stream, size))[0] == 0
+        assert len([t for t in threading.enumerate() if t.ident not in before]) == 3, "the connection must have a thread of its own"
+        server.stop()
+        alive = sorted(t.name for t in threading.enumerate() if t.ident not in before)
+    assert alive == [], "threads of the DNS still alive the moment stop returned: %s" % alive
+
+
+def _read_stream(stream: socket.socket, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = stream.recv(size - len(data))
+        assert chunk, "the DNS closed the connection before the answer was complete"
+        data += chunk
+    return data
+
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------- the sites
 
 @pytest.mark.parametrize("address", [LOOP4, LOOP6])

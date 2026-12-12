@@ -425,7 +425,8 @@ def test_the_record_is_written_when_the_gateway_is_closed_under_the_evidence_fol
     gateway.close()
     gateway.close()
     files = sorted((tmp_path / "invpw-evidence").rglob("*.json"))
-    assert len(files) == 1, files
+    assert sorted(f.name for f in files) == ["refused-destinations.json", "stun-bindings.json"], files   # one folder, once: the record and the STUN bindings next to it
+    files = [f for f in files if f.name == "refused-destinations.json"]
     assert files[0].parent.parent.name == "socks5-gateway" and files[0].name == "refused-destinations.json"
     written = json.loads(files[0].read_text(encoding="utf-8"))
     assert written["gateway"] == "socks5-gateway"

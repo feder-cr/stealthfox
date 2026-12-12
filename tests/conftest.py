@@ -1,7 +1,6 @@
 import http.server
 import os
 import random
-import re
 import sys
 import tempfile
 import threading
@@ -448,13 +447,7 @@ def firefox_binary():
 #
 # No new pytest marker: the marker vocabulary is shared with invisible_core
 # and a marker only here would make the two drift.
-_ENGINE_TAG = re.compile(r"^firefox-(\d+)(?:-candidate)?$")
-
-
-def _engine_number(tag):
-    """N of `firefox-N` or `firefox-N-candidate`, or None."""
-    m = _ENGINE_TAG.match(tag or "")
-    return int(m.group(1)) if m else None
+from _engine_tag import _ENGINE_TAG, engine_number_of_tag as _engine_number  # noqa: E402,F401  (the one parser: tests/_engine_tag.py)
 
 
 def _skip_unless_engine_at_least(minimum, tag):

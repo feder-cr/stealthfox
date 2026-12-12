@@ -625,3 +625,49 @@ def test_the_netsh_text_before_and_after_is_saved_in_the_folder_of_the_report_of
     _Machine(monkeypatch, _real_netsh(), {}, refusals=[[]], after=NETSH_EMPTY)
     lab.WindowsLab()._free_http_port()
     assert sorted(path.name for path in (tmp_path / "report").iterdir()) == ["netsh-requestq-after.txt", "netsh-requestq-before.txt"], "nothing is written when the variable is not set"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the proof of the Windows DNS (printed by the job, never judged)
+
+def _proof_machine(monkeypatch: pytest.MonkeyPatch, answers: Optional[Dict[str, Any]] = None) -> List[str]:
+    """powershell replaced by a recorder: each script is kept, and answered by the first key of ``answers`` it contains (a text, or an exception to raise)."""
+    scripts: List[str] = []
+    wanted = answers or {}
+
+    def recorded(script: str, check: bool = True, timeout: float = 180.0) -> "subprocess.CompletedProcess[str]":
+        scripts.append(script)
+        assert check is False, "the proof is a reading: a failing command is its text, not a stop"
+        for key, value in wanted.items():
+            if key in script:
+                if isinstance(value, BaseException):
+                    raise value
+                return subprocess.CompletedProcess([script], 0, value, "")
+        return subprocess.CompletedProcess([script], 0, "", "")
+
+    monkeypatch.setattr(lab, "powershell", recorded)
+    return scripts
+
+
+def test_the_dns_proof_asks_for_the_rule_and_for_a_and_aaaa_of_dual_test_and_clears_the_cache_after_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job prints what Windows says of dual.test once the rule is in (rosso windows.3): the rule that was added, A and AAAA of the name, and then the cache of the DNS client is emptied again so no browser finds the name in it."""
+    assert hasattr(lab.WindowsLab, "dns_proof"), "the Windows lab has no proof of what the system resolves for dual.test"
+    scripts = _proof_machine(monkeypatch, {"Get-DnsClientNrptRule": "Namespace : {.test}", "-Type AAAA": '{"IPAddress":"2001:db8::1"}', "-Type A ": '{"IPAddress":"192.0.2.1"}'})
+    windows = lab.WindowsLab()
+    windows.nrpt_rule = "rule-7"
+    text = windows.dns_proof()
+    assert len(scripts) == 4, scripts
+    assert "Get-DnsClientNrptRule -Name 'rule-7'" in scripts[0]
+    assert "Resolve-DnsName -Name 'dual.test' -Type A " in scripts[1] and "Resolve-DnsName -Name 'dual.test' -Type AAAA " in scripts[2]
+    assert scripts[3] == "Clear-DnsClientCache", "the cache is emptied after the questions, last"
+    assert "Namespace : {.test}" in text and "192.0.2.1" in text and "2001:db8::1" in text and "rule-7" in text, text
+
+
+def test_a_reading_of_the_dns_proof_that_fails_is_said_in_its_text_and_the_others_and_the_cache_clearing_still_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert hasattr(lab.WindowsLab, "dns_proof"), "the Windows lab has no proof of what the system resolves for dual.test"
+    scripts = _proof_machine(monkeypatch, {"-Type A ": OSError("the shell is gone"), "Clear-DnsClientCache": RuntimeError("no cache")})
+    windows = lab.WindowsLab()
+    windows.nrpt_rule = "rule-7"
+    text = windows.dns_proof()
+    assert len(scripts) == 4 and scripts[-1] == "Clear-DnsClientCache", scripts
+    assert "dual.test A: error: OSError: the shell is gone" in text, text
+    assert "Clear-DnsClientCache: error: RuntimeError: no cache" in text, text

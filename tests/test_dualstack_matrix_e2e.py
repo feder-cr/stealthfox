@@ -75,12 +75,14 @@ class World:
     dns_log: Optional[Path] = None
     #: The compressed Firefox logs of the runs of ``mozlog.SELECTED_RUNS`` that ran, by run (an empty list: the run left no file). Diagnosis only.
     mozlogs: Dict[str, List[Path]] = field(default_factory=dict)
+    #: For a log, the number of its first records that are the lab's own diagnosis (the questions of ``WindowsLab.dns_proof``), not of any run: no run reads them, whatever its mark is.
+    diagnostic: Dict[Path, int] = field(default_factory=dict)
 
     def marks(self) -> Dict[Path, int]:
-        return {path: len(lab.read_jsonl(path)) for path in [self.services_log] + self.proxy_logs + ([self.dns_log] if self.dns_log is not None else [])}
+        return {path: max(len(lab.read_jsonl(path)), self.diagnostic.get(path, 0)) for path in [self.services_log] + self.proxy_logs + ([self.dns_log] if self.dns_log is not None else [])}
 
     def since(self, marks: Dict[Path, int], path: Path) -> List[Dict[str, Any]]:
-        return lab.read_jsonl(path)[marks.get(path, 0):]
+        return lab.read_jsonl(path)[max(marks.get(path, 0), self.diagnostic.get(path, 0)):]
 
 
 def _start(stack: contextlib.ExitStack, name: str, prefix: Sequence[str], argv: Sequence[str], folder: Path) -> lab.ServerProcess:
@@ -110,8 +112,24 @@ def _trust_of_the_lab(work: Path, *bundles: Path) -> Path:
     return joined
 
 
-def build_world(stack: contextlib.ExitStack, work: Path) -> World:
-    """Builds the lab of this system and starts everything in it; ``stack`` closes it all, the lab last. Raises ``lab.LabError`` (or the error of a server) when something cannot be made."""
+def prove_the_dns(windows: Any, dns_log: Path, description: Dict[str, Any], say: Callable[[str], None]) -> Dict[Path, int]:
+    """The proof of the Windows DNS (``WindowsLab.dns_proof``: the rule, A and AAAA of dual.test, the cache cleared again), made once the lab's DNS answers and before any run: the text is printed with ``say`` and
+    kept in ``description``; what comes back is the number of records of the lab's DNS log that the proof made (``World.diagnostic``), which no run reads. Never raises: it is a reading, not a judgement."""
+    try:
+        proof = windows.dns_proof()
+    except Exception as failure:      # noqa: BLE001
+        proof = "the proof could not be made: %s: %s" % (type(failure).__name__, failure)
+    description["dns_proof"] = proof
+    try:
+        say("[dns proof] Windows, with the rule in and the DNS of the lab answering:\n" + proof)
+    except Exception as failure:      # noqa: BLE001
+        description["dns_proof_print_error"] = "%s: %s" % (type(failure).__name__, failure)
+    return {dns_log: len(lab.read_jsonl(dns_log))}
+
+
+def build_world(stack: contextlib.ExitStack, work: Path, say: Callable[[str], None] = lambda text: None) -> World:
+    """Builds the lab of this system and starts everything in it; ``stack`` closes it all, the lab last. Raises ``lab.LabError`` (or the error of a server) when something cannot be made. ``say`` prints a line
+    of the diagnosis where the job's log shows it (on Windows, what the system answers for ``dual.test`` once the rule and the lab's DNS are up)."""
     platform = LINUX if sys.platform.startswith("linux") else WINDOWS
     work.mkdir(parents=True, exist_ok=True)
     description: Dict[str, Any] = {"platform": sys.platform}
@@ -136,6 +154,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
     lab.run([sys.executable, str(SERVICES_SCRIPT), "zone", "--out", str(zone)])
     dns_log = work / "dns-log.jsonl"
     _start(stack, "dns", server_prefix, lab.dns_argv(server_ns, dns_log) + ["--zone", str(zone)], work)
+    diagnostic = prove_the_dns(windows, dns_log, description["windows"], say) if platform == WINDOWS else {}
     out, ports_file = work / "services", work / "services-ports.json"
     _start(stack, "services", server_prefix, [sys.executable, str(SERVICES_SCRIPT), "serve", "--out", str(out), "--ports-file", str(ports_file), "--namespace", server_ns] + extra_services, work)
     _start(stack, "echo", server_prefix, lab.echo_argv(work / "echo-log.jsonl", work / "echo-port.json"), work)
@@ -165,7 +184,7 @@ def build_world(stack: contextlib.ExitStack, work: Path) -> World:
     geoip = work / "geoip-aio-all.mmdb"
     geoip.write_bytes(_lab_egress.lab_database_bytes())
     ports = matrix.Ports(site=int(published["site"]), hint=int(published["hint"]), stun=int(published["stun"]), echo=lab.read_echo_port(work / "echo-port.json"), proxies=proxy_ports)
-    return World(platform, work, ports, _trust_of_the_lab(work, out / services.CA_BUNDLE_NAME, authority.bundle), geoip, prefix_of, out / services.LOG_NAME, proxy_logs, trap_log, description, dns_log)
+    return World(platform, work, ports, _trust_of_the_lab(work, out / services.CA_BUNDLE_NAME, authority.bundle), geoip, prefix_of, out / services.LOG_NAME, proxy_logs, trap_log, description, dns_log, diagnostic=diagnostic)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------- one run
@@ -361,7 +380,7 @@ def judge_all(measured: Measured) -> Outcome:
     status, main = matrix.main_known()
     file_problems = matrix.known_problems(raw, matrix.judged_ids(), main, status)
     verdict = matrix.judge(results, raw.get("differences", []) if isinstance(raw, dict) else [], measured.perimeters,
-                           [c.id for c in measured.selected] + [d.id for d in judged])
+                           [c.id for c in measured.selected] + [d.id for d in judged], system=world.platform)
     return Outcome(measured, controls, verdict, file_problems, results)
 
 
@@ -380,8 +399,9 @@ def write_records(measured: Measured, folder: Path) -> None:
 
 
 def write_diagnostic_logs(world: World, folder: Path, stem: str) -> Dict[str, Any]:
-    """The Firefox logs of the selected runs (``mozlog``) and the raw log of the DNS trap, copied to ``<stem>.mozlog/`` of the report folder (so into the artifact of the part); what the report says of them: the
-    modules, the runs selected, and for each run that ran its files (or ``no file``). Diagnosis only: a run with no file does not turn anything red."""
+    """The Firefox logs of the selected runs (``mozlog``), the raw log of the DNS trap and the record of each process of the fake proxies (``proxy_logs``: one JSON line per request, with its ``target_kind``,
+    ``target``, ``family`` and ``outcome``, so who resolved a name is read there), copied to ``<stem>.mozlog/`` of the report folder (so into the artifact of the part); what the report says of them: the
+    modules, the runs selected, and for each run that ran its files (or ``no file``), where the trap's and each proxy's log is. Diagnosis only: a run with no file does not turn anything red."""
     target = folder / (stem + ".mozlog")
     target.mkdir(parents=True, exist_ok=True)
     ran: Dict[str, Any] = {}
@@ -395,7 +415,16 @@ def write_diagnostic_logs(world: World, folder: Path, stem: str) -> Dict[str, An
         with open(world.trap_log, "rb") as source, gzip.open(target / name, "wb") as sink:
             shutil.copyfileobj(source, sink)
         trap = stem + ".mozlog/" + name
-    return {"modules": mozlog.MOZ_LOG, "selected": sorted(mozlog.SELECTED_RUNS), "ran": ran, "dns_trap_log": trap}
+    proxy_logs: Dict[str, Any] = {}
+    for path in world.proxy_logs:
+        key = path.name[:-len("-log.jsonl")] if path.name.endswith("-log.jsonl") else path.name
+        proxy_logs[key] = mozlog.NO_FILE
+        if path.is_file():
+            name = path.name + ".gz"
+            with open(path, "rb") as source, gzip.open(target / name, "wb") as sink:
+                shutil.copyfileobj(source, sink)
+            proxy_logs[key] = stem + ".mozlog/" + name
+    return {"modules": mozlog.MOZ_LOG, "selected": sorted(mozlog.SELECTED_RUNS), "ran": ran, "dns_trap_log": trap, "proxy_logs": proxy_logs}
 
 
 def write_report(outcome: Outcome, part: Tuple[int, int]) -> Path:
@@ -456,8 +485,20 @@ def _inputs_missing() -> List[str]:
     return missing
 
 
+def _say_in_the_log(request: Any) -> Callable[[str], None]:
+    """A line printed where the log of the job shows it: pytest redirects the descriptors 1 and 2 while a fixture runs, so the capture is suspended for the line."""
+    def say(text: str) -> None:
+        manager = request.config.pluginmanager.getplugin("capturemanager")
+        if manager is None:
+            print(text, flush=True)
+            return
+        with manager.global_and_fixture_disabled():
+            print(text, flush=True)
+    return say
+
+
 @pytest.fixture(scope="module")
-def measured(tmp_path_factory: pytest.TempPathFactory) -> Any:
+def measured(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> Any:
     """Everything of this part, measured once: the lab built, the references run, ours run, the lab closed."""
     missing = _inputs_missing()
     if missing:
@@ -468,7 +509,7 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> Any:
         pytest.fail(str(failure), pytrace=False)
     with contextlib.ExitStack() as stack:
         try:
-            world = build_world(stack, tmp_path_factory.mktemp("dualstack-matrix-" + lab.ns_prefix()))
+            world = build_world(stack, tmp_path_factory.mktemp("dualstack-matrix-" + lab.ns_prefix()), _say_in_the_log(request))
         except Exception as failure:      # noqa: BLE001  the lab that was not built is a red run with its words, and the stack tears down what was made
             pytest.fail("the lab was not built, no finding about ours: %s: %s" % (type(failure).__name__, failure), pytrace=False)
         yield run_matrix(world, part), part

@@ -1342,3 +1342,71 @@ def test_the_report_says_which_file_each_selected_run_made_or_no_file_and_keeps_
     assert json.loads(gzip.open(folder / "dns-trap-log.jsonl.gz").read())["name"] == "a.test"
     world.trap_log = None
     assert e2e.write_diagnostic_logs(world, report, "dualstack-matrix-windows-1of3")["dns_trap_log"] == mozlog.NO_FILE
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------- the proof of the Windows DNS and the record of the fake proxies are in the artifact
+
+def test_the_questions_of_the_dns_proof_are_in_the_log_before_every_run_and_no_run_reads_them(tmp_path):
+    """The proof asks the lab's DNS for dual.test: those two records are the lab's own diagnosis. Whatever mark a run takes (none included), its slice of the log starts after them."""
+    import test_dualstack_matrix_e2e as e2e
+
+    assert "diagnostic" in e2e.World.__dataclass_fields__ and hasattr(e2e, "prove_the_dns"), "the world does not know which records of the DNS log are the lab's own"
+    log = tmp_path / "dns-log.jsonl"
+    log.write_text("", encoding="utf-8")
+    said: List[str] = []
+
+    class Windows:
+        def dns_proof(self) -> str:
+            with open(log, "a", encoding="utf-8") as file:
+                file.write('{"name": "dual.test", "type": "A"}\n{"name": "dual.test", "type": "AAAA"}\n')
+            return "dual.test A: ok"
+
+    description: Dict[str, Any] = {}
+    diagnostic = e2e.prove_the_dns(Windows(), log, description, said.append)
+    assert diagnostic == {log: 2} and description["dns_proof"] == "dual.test A: ok" and "dual.test A: ok" in said[0]
+    world = e2e.World("windows", tmp_path, None, tmp_path / "ca", tmp_path / "geo", lambda net: [], tmp_path / "s.jsonl", [], None, {}, log, diagnostic=diagnostic)
+    marks = world.marks()
+    assert marks[log] == 2
+    with open(log, "a", encoding="utf-8") as file:
+        file.write('{"name": "dual.test", "type": "HTTPS"}\n')
+    assert [r["type"] for r in world.since(marks, log)] == ["HTTPS"]
+    assert [r["type"] for r in world.since({}, log)] == ["HTTPS"], "a run with no mark of its own does not read the proof either"
+
+
+def test_a_dns_proof_that_fails_or_cannot_be_printed_is_said_in_the_description_and_the_lab_goes_on(tmp_path):
+    import test_dualstack_matrix_e2e as e2e
+
+    assert hasattr(e2e, "prove_the_dns"), "the lab has no proof of the Windows DNS"
+    log = tmp_path / "dns-log.jsonl"
+    log.write_text('{"name": "dual.test", "type": "A"}\n', encoding="utf-8")
+
+    class Broken:
+        def dns_proof(self) -> str:
+            raise RuntimeError("powershell is gone")
+
+    def no_print(text: str) -> None:
+        raise OSError("closed")
+
+    description: Dict[str, Any] = {}
+    assert e2e.prove_the_dns(Broken(), log, description, no_print) == {log: 1}
+    assert "RuntimeError: powershell is gone" in description["dns_proof"] and "OSError: closed" in description["dns_proof_print_error"], description
+
+
+def test_the_report_keeps_the_record_of_every_proxy_process_and_says_where_it_is(tmp_path):
+    """In proxy-http-v6 and proxy-https-v6 the record (command, target_kind, target, family, outcome of each request) tells who resolved dual.test; it goes into <stem>.mozlog/ of the artifact like the trap's."""
+    import gzip
+    import _dualstack_mozlog as mozlog
+    import test_dualstack_matrix_e2e as e2e
+
+    work, report = tmp_path / "work", tmp_path / "report"
+    work.mkdir()
+    line = '{"command": "CONNECT", "family": null, "outcome": "no_address", "target": "dual.test", "target_kind": "name"}\n'
+    px, pxa = work / "proxies-px-log.jsonl", work / "proxies-pxa-log.jsonl"
+    px.write_bytes(line.encode("utf-8"))      # pxa never started a request: its file does not exist
+    world = e2e.World("linux", work, None, work / "ca", work / "geo", lambda net: [], work / "s.jsonl", [px, pxa], None, {}, None)
+    said = e2e.write_diagnostic_logs(world, report, "dualstack-matrix-linux-2of4")
+    assert said.get("proxy_logs") == {"proxies-px": "dualstack-matrix-linux-2of4.mozlog/proxies-px-log.jsonl.gz", "proxies-pxa": mozlog.NO_FILE}, said
+    assert gzip.open(report / "dualstack-matrix-linux-2of4.mozlog" / "proxies-px-log.jsonl.gz").read().decode("utf-8") == line
+    px.write_text("", encoding="utf-8")
+    said = e2e.write_diagnostic_logs(world, report, "dualstack-matrix-linux-2of4")
+    assert gzip.open(report / "dualstack-matrix-linux-2of4.mozlog" / "proxies-px-log.jsonl.gz").read() == b"", "a proxy that saw nothing leaves an empty record: that is a reading too"

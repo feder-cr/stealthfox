@@ -143,6 +143,8 @@ class ZoneServer:
         self.binds, self.port, self.zone, self.log, self.namespace = list(binds), port, zone, log, namespace
         self._sockets: List[socket.socket] = []
         self._threads: List[threading.Thread] = []
+        self._connections: List[Tuple[threading.Thread, socket.socket]] = []
+        self._lock = threading.Lock()
         self._closing = threading.Event()
         #: The port each socket got (a ``port`` of 0 is the system's pick): ``(address, "udp" | "tcp")`` -> port, filled by ``start``.
         self.ports: Dict[Tuple[str, str], int] = {}
@@ -174,12 +176,17 @@ class ZoneServer:
         self._threads.append(thread)
 
     def stop(self) -> None:
+        """Closes every socket and returns when no thread of the server is alive. On Linux ``close`` does not wake a thread blocked in ``recvfrom`` or ``accept`` on that socket, ``shutdown`` does: it comes first.
+        The loops end, then the threads of the connections they accepted; a thread that does not end within ``STOP_DEADLINE`` is an error naming it."""
         self._closing.set()
         for sock in self._sockets:
-            try:
-                sock.close()
-            except OSError:
-                pass
+            _release(sock)
+        _join_all(self._threads, "the loop")
+        with self._lock:
+            connections = list(self._connections)
+        for _thread, connection in connections:
+            _release(connection)
+        _join_all([thread for thread, _connection in connections], "the connection")
 
     def _tag(self, query: "Query") -> Dict[str, object]:
         """Fields a subclass adds to the record of a query (none here)."""
@@ -204,6 +211,8 @@ class ZoneServer:
                 packet, peer = sock.recvfrom(4096)
             except OSError:
                 return
+            if self._closing.is_set() or peer is None:      # ``shutdown`` woke the read with nothing in it
+                return
             response = self._handle(packet, peer[0], False)
             if response is not None:
                 try:
@@ -217,7 +226,13 @@ class ZoneServer:
                 connection, peer = listener.accept()
             except OSError:
                 return
-            self._spawn(self._tcp_connection, connection, peer[0])
+            with self._lock:
+                if self._closing.is_set():
+                    connection.close()
+                    return
+                thread = threading.Thread(target=self._tcp_connection, args=(connection, peer[0]), daemon=True)
+                self._connections.append((thread, connection))
+            thread.start()
 
     def _tcp_connection(self, connection: socket.socket, source: str) -> None:
         with connection:
@@ -236,6 +251,29 @@ class ZoneServer:
                     connection.sendall(struct.pack(">H", len(response)) + response)
             except OSError:
                 return
+
+
+#: How long ``ZoneServer.stop`` waits for a thread to end after its socket was shut down: a bound for a thread that is stuck, never the condition of a wait that works.
+STOP_DEADLINE = 30.0
+
+
+def _release(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)      # wakes the thread blocked on it (Linux); an unconnected datagram socket answers ENOTCONN and wakes it all the same
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _join_all(threads: Sequence[threading.Thread], what: str) -> None:
+    for thread in threads:
+        thread.join(STOP_DEADLINE)
+    alive = [thread.name for thread in threads if thread.is_alive()]
+    if alive:
+        raise RuntimeError("%s of the lab DNS did not end after stop: %s" % (what, alive))
 
 
 def _read_exactly(connection: socket.socket, size: int) -> Optional[bytes]:
