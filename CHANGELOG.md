@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.2] - 2026-12-11
+
+### Fixed
+- The frame that arrives with the reply to `page.screencast.start()` is now handed up and acknowledged before a
+  `page.screencast.stop()` on another thread can return. Before, a stop that landed between the two let that one frame and
+  its acknowledgement go out after `stop()` had returned. The effect was small: the bundled client clears `on_frame` before
+  it sends the stop, so the frame never reached the callback, and the engine ignores the acknowledgement of a screencast
+  that is no longer running.
+- A `page.screencast.stop()`, a page close or a detach that arrives while `page.screencast.start()` is still waiting for the
+  engine's reply now stops the engine's screencast. Before, it returned without stopping it, the engine kept capturing, and the
+  next `start()` raised "a screencast is already running".
+
 ## [0.63.1] - 2026-12-10
 
 ### Changed
